@@ -14,6 +14,8 @@ export const MeSchema = z.object({
   developerMode: z.boolean().optional(),
   managedServices: z.boolean().optional(),
   meetingsEnabled: z.boolean().optional(),
+  /** Whether the caller can view and manage call requests in their current Space. */
+  canManageCallRequests: z.boolean().optional(),
   /** The public origin outside services post webhooks to, when the deployment publishes one. */
   inboundOrigin: z.string().optional(),
   maxUploadSizeBytes: z.number().int().positive().optional(),

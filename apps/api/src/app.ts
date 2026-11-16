@@ -112,6 +112,8 @@ import { mountUserDeviceRoutes } from "./auth/user-devices.js";
 import { createBillingService } from "./billing/billing.js";
 import { mountBillingRoutes } from "./billing/billing-webhook.js";
 import { mountBotAccess } from "./bot-access/public-api-routes.js";
+import { CallRequestService } from "./call-requests.js";
+import { mountCallRequestHttp } from "./call-requests-http.js";
 import { createSpeechSummarizer } from "./calls/speech-summary.js";
 import { mountVoiceHttpRoutes } from "./calls/voice.js";
 import { homeRetentionSweep } from "./computers/home-retention.js";
@@ -671,7 +673,9 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       enabled: (spaceId) => meetings.enabled(spaceId),
     });
 
+  const callRequests = new CallRequestService(prisma);
   const routerDeps: RouterDeps = {
+    callRequests,
     organizationLoginBrowser: await organizationLoginBrowser(env.encryptionKey),
     // Only computers people paired: nothing clears a routine's "Use my computer" when this
     // server's own screen is turned off and on again.
@@ -862,6 +866,12 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     verifyPassword: async (request, password) =>
       (await auth.api.verifyPassword({ body: { password }, headers: request.headers })).status ===
       true,
+  });
+  mountCallRequestHttp(app, {
+    service: callRequests,
+    actor: sessionActor,
+    webOrigin: env.webOrigin,
+    additionalWebOrigins: env.additionalWebOrigins,
   });
   mountRpcRoute(app, router, requestSession, env);
   mountBotAccess(app, { prisma, auth, router, jobs, encryptionKey: env.encryptionKey });

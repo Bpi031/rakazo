@@ -887,6 +887,8 @@ model Space {
   /// so its rollback and handover touch only rows still carrying its own attempt id.
   deletionAttemptId           String?
   memberships                 SpaceMember[]
+  callDoctors                 CallDoctor[]
+  callRequests                CallRequest[]
   invites                     SpaceInvite[]
   bots                        Bot[]
   botSections                 BotSection[]
@@ -959,6 +961,50 @@ model SpaceKey {
   @@unique([spaceId, version])
   @@index([masterKeyId])
   @@map("space_keys")
+}
+
+/// Historical roster retained for deployments that used the original email sign-in flow.
+model CallDoctor {
+  id        String        @id @default(cuid())
+  spaceId   String
+  space     Space         @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  code      String
+  name      String
+  email     String
+  active    Boolean       @default(true)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+  requests  CallRequest[]
+
+  @@unique([spaceId, code])
+  @@unique([spaceId, email])
+  @@unique([id, spaceId])
+  @@map("call_doctors")
+}
+
+model CallRequest {
+  id                  String      @id @default(cuid())
+  spaceId             String
+  space               Space       @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  doctorId            String?
+  doctor              CallDoctor? @relation(fields: [doctorId, spaceId], references: [id, spaceId], onDelete: Cascade)
+  name                String
+  nameKey             String
+  date                String
+  type                String
+  shift               String      @default("")
+  text                String      @default("")
+  withdrawalTokenHash String?
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
+  deletedAt           DateTime?
+  deletedByUserId     String?
+
+  @@index([spaceId, date, deletedAt])
+  @@index([doctorId, date, deletedAt])
+  @@index([spaceId, nameKey, date, deletedAt])
+  @@index([spaceId, deletedAt, createdAt, id])
+  @@map("call_requests")
 }
 
 model SpaceMember {

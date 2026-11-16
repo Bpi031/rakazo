@@ -10,7 +10,7 @@ import {
   InputGroupInput,
   Sidebar,
 } from "@rakazo/ui-web";
-import { Search, SlidersHorizontal } from "lucide-react";
+import { ListChecks, Search, SlidersHorizontal } from "lucide-react";
 import type { ReactNode, Ref, UIEvent } from "react";
 import { useState } from "react";
 import { PasskeyOffer } from "../../../components/account/PasskeyOffer";
@@ -86,6 +86,7 @@ export function ShellSidebar({
   boardEnabled,
   navLinks,
   openSettings,
+  openCallRequests,
   openIntegrations,
   openSkills,
   openSpaceChat,
@@ -118,6 +119,7 @@ export function ShellSidebar({
   boardEnabled: boolean;
   navLinks: NavLink[];
   openSettings: (section: SettingsSection) => void;
+  openCallRequests?: () => void;
   openIntegrations: () => void;
   openSkills: () => void;
   openSpaceChat: (spaceId: string, path: string) => void;
@@ -314,6 +316,23 @@ export function ShellSidebar({
         <div className={mini ? "hidden" : "contents"}>
           <PasskeyOffer />
         </div>
+        {openCallRequests && (
+          <Button
+            variant="ghost"
+            size={mini ? "icon" : "lg"}
+            className={
+              mini ? "mx-auto shrink-0" : "mx-2.5 shrink-0 justify-start gap-2.5 font-normal"
+            }
+            aria-label={t`Call requests`}
+            onClick={() => {
+              setMobileOpen(false);
+              openCallRequests();
+            }}
+          >
+            <ListChecks className="text-muted-foreground" strokeWidth={1.75} />
+            {!mini && <Trans>Call requests</Trans>}
+          </Button>
+        )}
         <ShellSidebarFooter
           mini={mini}
           logos={footerLogos}
