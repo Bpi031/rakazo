@@ -4,7 +4,9 @@ import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { canonicalToolPaths } from "./bot-path-contract.mjs";
 import { CodexProtocolRuntime } from "./codex-protocol.mjs";
+import { ConfiguredSandbox } from "./computers/sandbox/configured-sandbox.js";
 import { safeNativeDiff } from "./native-protocol.mjs";
+import { FakeSandboxProvider } from "./providers/computer/fake/fake-sandbox.js";
 
 const params = (frame?: Record<string, unknown>) =>
   z.record(z.string(), z.unknown()).parse(frame?.params);
@@ -74,6 +76,23 @@ it.each([false, true])(
   "runs Team Codex with scoped cwd and shared writes (native=%s)",
   async (native) => {
     const session = protocolSession();
+    const primary = Object.assign(new FakeSandboxProvider(), {
+      openRuntimeSession: vi.fn(async () => session),
+    });
+    const sandbox = new ConfiguredSandbox(primary, async () => ({
+      provider: "default",
+      settings: null,
+    }));
+    const context = {
+      operationId: "run",
+      traceId: "run",
+      runId: "run",
+      botId: "a",
+      userId: "u",
+      spaceId: "s",
+      signal: new AbortController().signal,
+    };
+    const computer = await primary.provision({ botId: "a", homePath: "/h" }, context);
     const workspace = {
       cwd: "/home/rakazo/bots/a",
       roots: ["/home/rakazo/bots/a", "/home/rakazo/shared"],
@@ -110,10 +129,12 @@ it.each([false, true])(
         instructions: "test",
         history: [],
         tools: [],
-        openRuntimeSession: async () => session,
+        openRuntimeSession: sandbox.openRuntimeSession
+          ? (request) => sandbox.openRuntimeSession!(computer, request, context)
+          : undefined,
         ...(native ? { nativeControl: control } : {}),
       },
-      { runId: "run", botId: "a", userId: "u", spaceId: "s" },
+      context,
     ))
       events.push(event);
     const frames = session.send.mock.calls.map(([frame]) => frame);
@@ -127,6 +148,11 @@ it.each([false, true])(
       writableRoots: workspace.roots,
     });
     expect(events.at(-1)?.type).toBe("done");
+    expect(primary.openRuntimeSession).toHaveBeenCalledWith(
+      computer,
+      expect.objectContaining({ runtime: "codex", runId: context.runId }),
+      context,
+    );
     if (native) {
       expect(
         frames.filter((frame) => frame.method === "fs/watch").map((frame) => params(frame).path),

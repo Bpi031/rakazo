@@ -1,4 +1,4 @@
-import type { ComputerRef } from "@rakazo/adapter-kit";
+import type { ComputerRef, RuntimeSessionRequest, SandboxProvider } from "@rakazo/adapter-kit";
 import type { PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import { FakeSandboxProvider } from "../../providers/computer/fake/fake-sandbox.js";
@@ -385,6 +385,41 @@ it("refuses a desktop reference belonging to another account connection", async 
   await expect(sandbox.prepare({ ...computer, providerRef: "ecd-another" }, ctx)).rejects.toThrow(
     "no longer configured",
   );
+});
+
+it("opens the managed session on its owning provider and never falls back to another computer", async () => {
+  const session = {
+    send: vi.fn(async () => {}),
+    close: vi.fn(async () => {}),
+    messages: (async function* () {})(),
+  };
+  const open = vi
+    .fn<NonNullable<SandboxProvider["openRuntimeSession"]>>()
+    .mockResolvedValue(session);
+  const primary = Object.assign(new FakeSandboxProvider(), { openRuntimeSession: open });
+  const desktop = new TestDesktop();
+  const sandbox = new ConfiguredSandbox(primary, async () => ({ provider: "desktop", settings }), {
+    createProvider: async () => desktop.provider(),
+  });
+  const request: RuntimeSessionRequest = {
+    runtime: "codex",
+    runId: "r",
+    model: "test",
+    capability: "synthetic",
+    inferenceBaseUrl: "https://test.invalid",
+  };
+  const owned = await primary.provision({ botId: "a", homePath: "/h" }, ctx);
+  expect(await sandbox.openRuntimeSession!(owned, request, ctx)).toBe(session);
+  expect(open).toHaveBeenCalledExactlyOnceWith(owned, request, ctx);
+  const remote = await sandbox.provision({ botId: "a", homePath: "/h" }, ctx);
+  await expect(sandbox.openRuntimeSession!(remote, request, ctx)).rejects.toThrow(
+    "Managed runtime sessions are not supported on this computer",
+  );
+  await expect(
+    sandbox.openRuntimeSession!({ ...remote, providerRef: "another-account" }, request, ctx),
+  ).rejects.toThrow("no longer configured");
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(setup({ provider: "default", settings: null }).sandbox.openRuntimeSession).toBeUndefined();
 });
 
 it("keeps computers the primary started as another of its kinds on the primary", async () => {

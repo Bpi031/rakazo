@@ -172,6 +172,7 @@ export async function refreshComputerProvider(sandbox: SandboxProvider) {
 /** Resolve settings per operation; retain only the adapter for each current ciphertext. */
 export class ConfiguredSandbox implements SandboxProvider {
   readonly pageBrowser?: SandboxProvider["pageBrowser"];
+  readonly openRuntimeSession?: SandboxProvider["openRuntimeSession"];
   private selection: ComputerProviderSelection = { provider: "default", settings: null };
   private selectionLoadedAt = 0;
   private selected?: SandboxProvider;
@@ -213,6 +214,14 @@ export class ConfiguredSandbox implements SandboxProvider {
               fallback: "computer_act",
               error: "Page browser is unavailable on this computer.",
             };
+      };
+    if (primary.openRuntimeSession)
+      this.openRuntimeSession = async (computer, request, context) => {
+        // Open only on the provider that owns this exact computer reference.
+        const provider = await this.route(computer);
+        if (!provider.openRuntimeSession)
+          throw new Error("Managed runtime sessions are not supported on this computer");
+        return provider.openRuntimeSession(computer, request, context);
       };
   }
   /** Rereads everything now; a save on this instance calls it so its change applies at once. */

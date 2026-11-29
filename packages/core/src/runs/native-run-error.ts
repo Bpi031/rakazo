@@ -8,7 +8,18 @@ const modelReplies = new Map([
 
 /** Classify managed Codex failures without exposing raw diagnostics. */
 export function nativeRunError(details: string): { summary: string; details: string } | null {
-  const [code = ""] = details.trim().split(":", 1);
+  const reason = details.trim();
+  const [code = ""] = reason.split(":", 1);
+  if (
+    reason === "Authorized managed computer is required" ||
+    reason === "Managed runtime sessions are not supported on this computer"
+  ) {
+    return {
+      summary: "Rakazo could not open the bot's computer.",
+      details:
+        "The agent did not reach the model for this turn. Check the bot's computer connection and any existing job before retrying.",
+    };
+  }
   const summary = modelReplies.get(code);
   if (summary) {
     return {
@@ -17,10 +28,7 @@ export function nativeRunError(details: string): { summary: string; details: str
         "No automatic retry or model change was made. Check any existing roster job before continuing.",
     };
   }
-  if (
-    details.trim() !== "Native session already owned" &&
-    !details.trim().startsWith("ROST_NATIVE_SESSION_BUSY:")
-  )
+  if (reason !== "Native session already owned" && !reason.startsWith("ROST_NATIVE_SESSION_BUSY:"))
     return null;
   return {
     summary: "Another agent turn was using this private session.",

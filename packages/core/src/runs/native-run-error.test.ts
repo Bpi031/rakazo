@@ -16,6 +16,15 @@ it("does not relabel unrelated provider failures", () => {
   );
 });
 it.each([
+  "Authorized managed computer is required",
+  "Managed runtime sessions are not supported on this computer",
+])("shows a local computer startup error for %s", (details) => {
+  const error = normalizeRunError(details);
+  expect(error.summary).toBe("Rakazo could not open the bot's computer.");
+  expect(error.details).toContain("The agent did not reach the model");
+  expect(error.recovery).toBeUndefined();
+});
+it.each([
   ["ROST_MODEL_OUTPUT_LIMIT", "The model reached its output limit before finishing."],
   ["ROST_MODEL_RESPONSE_FILTERED", "The model service did not deliver a complete reply."],
   ["ROST_MODEL_RESPONSE_INVALID", "The model service returned a reply Rost could not use."],
