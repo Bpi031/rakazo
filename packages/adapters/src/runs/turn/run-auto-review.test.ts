@@ -1,6 +1,10 @@
+import { createHmac } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AgentRunRequest, AutoReviewRequest } from "@rakazo/adapter-kit";
 import { createLogger, createTestSink, installLogger } from "@rakazo/logging";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AutoReviewCandidate } from "../../approvals/auto-review-backups.js";
 import { reviewWithBackups } from "../../approvals/auto-review-backups.js";
 import type * as ModelSelection from "../../models/model-selection.js";
@@ -393,6 +397,203 @@ const reviewScope = {
   threadId: "thread",
   operationId: "auto-review:run:effect",
 };
+
+describe("deployment-managed shell checker", () => {
+  const modelId = "approved-checker";
+  const signingKey = "fixture-only-signing-key".repeat(2);
+  const shell = {
+    ...reviewRequest,
+    toolName: "shell",
+    connectorKind: "shell",
+    args: { command: "ls -la workspace/sample && rost job status --out workspace/sample/job" },
+  };
+  let privateDir: string | undefined;
+  afterEach(() => {
+    if (privateDir) rmSync(privateDir, { recursive: true });
+    privateDir = undefined;
+  });
+
+  async function setup(responder: typeof fetch, model = modelId) {
+    privateDir = mkdtempSync(join(tmpdir(), "review-key-"));
+    const keyPath = join(privateDir, "fixture-key");
+    writeFileSync(keyPath, signingKey, { mode: 0o600 });
+    vi.stubEnv("CODEX_CAPABILITY_KEY_FILE", keyPath);
+    vi.stubEnv("CODEX_DEPLOYMENTS", `primary-agent, ${modelId}`);
+    vi.stubEnv("CODEX_INFERENCE_BASE_URL", "http://rost-inference:8080/v1");
+    vi.stubEnv(
+      "CODEX_MODEL_REASONING",
+      JSON.stringify({ [modelId]: { default: "medium", levels: ["low", "medium"] } }),
+    );
+    vi.mocked(findConnectedModelCredential).mockClear();
+    const fetcher = vi.fn(responder);
+    vi.stubGlobal("fetch", fetcher);
+    const run = vi.fn(() => {
+      throw new Error("Authorized managed computer is required");
+    });
+    const createUsage = vi.fn();
+    const deps = {
+      runtime: { describe: () => ({ id: "codex" }), run },
+      prisma: {
+        $transaction: async (work: (tx: unknown) => unknown) =>
+          work({
+            usageRecord: { createMany: createUsage },
+            modelCreditEntry: { findUnique: async () => null },
+          }),
+      },
+    } as unknown as ExecutorDeps;
+    const provider = await autoReviewCheckerProvider(
+      deps,
+      reviewScope,
+      { memberChecker: false, registerSecrets: vi.fn() },
+      { provider: "codex-foundry", model, thinkingLevel: "low" },
+    );
+    return { provider, fetcher, run, createUsage };
+  }
+
+  const reply = (text: string, extra = {}) =>
+    Response.json({
+      status: "completed",
+      output: [
+        { type: "reasoning" },
+        { type: "message", role: "assistant", content: [{ type: "output_text", text }] },
+      ],
+      usage: {
+        input_tokens: 20,
+        input_tokens_details: { cached_tokens: 7 },
+        output_tokens: 4,
+        total_tokens: 24,
+      },
+      ...extra,
+    });
+
+  it("reviews the exact read-only request without opening a computer and accounts for the call", async () => {
+    const { provider, fetcher, run, createUsage } = await setup(async () =>
+      reply('{"decision":"pass","reason":"Read-only status check."}'),
+    );
+    await expect(provider.review(shell, reviewContext)).resolves.toEqual({
+      decision: "pass",
+      reason: "Read-only status check.",
+      model: `codex-foundry/${modelId}`,
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(findConnectedModelCredential).not.toHaveBeenCalled();
+    expect(fetcher).toHaveBeenCalledOnce();
+    const [url, init] = fetcher.mock.calls[0]!;
+    expect(url).toBe("http://rost-inference:8080/v1/responses");
+    expect(init?.redirect).toBe("error");
+    const body = JSON.parse(String(init?.body));
+    expect(body).toMatchObject({
+      model: modelId,
+      stream: false,
+      store: false,
+      tools: [],
+      reasoning: { effort: "low" },
+    });
+    expect(body.input).toEqual([
+      {
+        role: "user",
+        content: expect.stringContaining(shell.args.command.replaceAll("&", "&amp;")),
+      },
+    ]);
+    expect(body).not.toHaveProperty("previous_response_id");
+    const [payload, signature] = new Headers(init?.headers)
+      .get("authorization")!
+      .slice(7)
+      .split(".");
+    expect(createHmac("sha256", signingKey).update(payload!).digest("base64url")).toBe(signature);
+    expect(JSON.parse(Buffer.from(payload!, "base64url").toString())).toMatchObject({
+      run: reviewScope.runId,
+      user: reviewScope.userId,
+      space: reviewScope.spaceId,
+      bot: reviewScope.botId,
+      model: modelId,
+      effort: "low",
+    });
+    expect(createUsage).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({
+          provider: "codex-foundry",
+          model: modelId,
+          fundingSource: "customer",
+          runId: reviewScope.runId,
+          parentRunId: reviewScope.runId,
+          operationKind: "setup",
+          operationId: reviewScope.operationId,
+          inputTokens: 13,
+          cacheReadTokens: 7,
+          outputTokens: 4,
+          totalTokens: 24,
+        }),
+      ],
+      skipDuplicates: true,
+    });
+  });
+
+  it.each([
+    ["explicit ask", () => reply('{"decision":"ask","reason":"Needs approval."}'), "ask"],
+    ["duplicate verdict keys", () => reply('{"decision":"ask","decision":"pass"}'), "ask"],
+    ["malformed verdict", () => reply("not a verdict"), "error"],
+    ["invalid reason", () => reply('{"decision":"pass","reason":"bad\\u0000text"}'), "error"],
+    [
+      "tool output",
+      () => reply("", { output: [{ type: "function_call", name: "shell" }] }),
+      "error",
+    ],
+    ["incomplete reply", () => reply('{"decision":"pass"}', { status: "incomplete" }), "error"],
+    [
+      "unavailable upstream",
+      () => new Response("private upstream error", { status: 503 }),
+      "error",
+    ],
+  ])("cannot approve on %s", async (_case, responder, decision) => {
+    const { provider, fetcher, run } = await setup(async () => responder());
+    const verdict = await provider.review(shell, reviewContext);
+    expect(verdict.decision).toBe(decision);
+    expect(verdict.reason).not.toBe("private upstream error");
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("does not contact inference when the review is cancelled or too large", async () => {
+    const { provider, fetcher, run } = await setup(async () => reply('{"decision":"pass"}'));
+    await expect(
+      provider.review(shell, { ...reviewContext, signal: AbortSignal.abort() }),
+    ).resolves.toMatchObject({ decision: "error" });
+    await expect(
+      provider.review({ ...shell, args: { command: "x".repeat(8_001) } }, reviewContext),
+    ).resolves.toMatchObject({ decision: "ask" });
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("does not send review input to a model that is not allowlisted", async () => {
+    const { provider, fetcher } = await setup(
+      async () => reply('{"decision":"pass"}'),
+      "not-approved",
+    );
+    await expect(provider.review(shell, reviewContext)).resolves.toMatchObject({
+      decision: "error",
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("ends a stalled review at the configured deadline without retrying", async () => {
+    vi.stubEnv("RAKAZO_AUTO_REVIEW_TIMEOUT_MS", "200");
+    const { provider, fetcher, run } = await setup(
+      async (_url, options) =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = options?.signal;
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    );
+    await expect(provider.review(shell, reviewContext)).resolves.toMatchObject({
+      decision: "error",
+      reason: "Checker timed out.",
+    });
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(run).not.toHaveBeenCalled();
+  });
+});
 
 function reviewEachCandidate(deps: ExecutorDeps) {
   return async (candidate: AutoReviewCandidate) => {

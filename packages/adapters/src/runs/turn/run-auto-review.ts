@@ -11,6 +11,7 @@ import { createAutoReviewProvider } from "../../approvals/auto-review-factory.js
 import { CheckerConnectionUnavailableError } from "../../approvals/auto-review-failures.js";
 import { DecisionAutoReviewProvider } from "../../approvals/decision-auto-review.js";
 import { decisionModel } from "../../approvals/decision-models.js";
+import { ManagedAutoReviewProvider } from "../../approvals/managed-auto-review.js";
 import { operatorReviewObserver } from "../../approvals/operator-review-usage.js";
 import { DataRetentionRefusedError } from "../../models/endpoints/data-retention.js";
 import {
@@ -50,6 +51,27 @@ export async function autoReviewCheckerProvider(
   const { injectedReview, memberChecker, registerSecrets } = options;
   if (injectedReview) return injectedReview;
   const deploymentChoice = !memberChecker && !checker.credentialId && !checker.creditOfferingId;
+  const accountUsage = (
+    event: Extract<AgentRuntimeEvent, { type: "usage" }>,
+    operatorFunded: boolean,
+  ) =>
+    recordUsage(deps.prisma, event, {
+      spaceId,
+      userId,
+      botId,
+      parentRunId: runId,
+      runId,
+      operationId,
+      operationKind: "setup",
+      fundingSource: operatorFunded ? "operator" : "customer",
+    });
+  if (
+    deploymentChoice &&
+    checker.provider === "codex-foundry" &&
+    deps.runtime?.describe().id === "codex"
+  ) {
+    return new ManagedAutoReviewProvider(scope, checker, (event) => accountUsage(event, false));
+  }
   const kind =
     memberChecker || (checker.provider !== "jev" && checker.provider !== "scripted")
       ? "llm"
@@ -89,16 +111,7 @@ export async function autoReviewCheckerProvider(
       })
     : undefined;
   const onUsage = (event: Extract<AgentRuntimeEvent, { type: "usage" }>) =>
-    recordUsage(deps.prisma, event, {
-      spaceId,
-      userId,
-      botId,
-      parentRunId: runId,
-      runId,
-      operationId,
-      operationKind: "setup",
-      fundingSource: operatorFunded ? "operator" : "customer",
-    });
+    accountUsage(event, operatorFunded);
   if (kind === "jev" || kind === "scripted") {
     return createAutoReviewProvider(kind, {
       callObserver: operatorObserver,

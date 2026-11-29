@@ -5,6 +5,11 @@ import type {
   AgentRuntimeEvent,
 } from "@rakazo/adapter-kit";
 import type { ManagedReasoning } from "./managed-reasoning.mjs";
+export function issueCapability(
+  key: string,
+  scope: { user: string; space: string; bot: string; run: string; model: string; effort?: string },
+  now?: number,
+): string;
 export function runtimeConfig(env?: NodeJS.ProcessEnv): {
   baseUrl: string;
   models: string[];
