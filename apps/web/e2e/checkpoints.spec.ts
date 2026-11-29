@@ -398,7 +398,7 @@ test("a checkpoint can be renamed without restoring or moving it", async ({ page
   ]);
 });
 
-test("many branches stay inside the panel at narrow widths", async ({ page }) => {
+test("many branches stay inside the panel at narrow widths", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 430, height: 800 });
   await page.goto("/e2e/fixtures/checkpoints.html?demo=branches");
   const history = page.getByRole("region", { name: "Checkpoint history" });
@@ -407,6 +407,26 @@ test("many branches stay inside the panel at narrow widths", async ({ page }) =>
     .poll(() => history.evaluate((element) => element.scrollWidth <= element.clientWidth))
     .toBe(true);
   await expect(history.getByRole("button", { name: /Inspect checkpoint/ }).first()).toBeVisible();
+  await captureScreenshot(page, testInfo, "checkpoint-narrow-branches");
+});
+
+test("the checkpoint toolbar and timeline fit mobile in both themes", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.route("**/api/checkpoints**", (route) => route.fulfill({ json: view }));
+  await page.goto("/e2e/fixtures/checkpoints.html");
+  await expect(page.getByRole("button", { name: "Set a checkpoint" })).toBeEnabled();
+  for (const theme of ["light", "dark"]) {
+    await page.locator("html").evaluate((element, value) => {
+      element.dataset.theme = value;
+    }, theme);
+    await expect
+      .poll(() => page.locator("main").evaluate((el) => el.scrollWidth <= el.clientWidth))
+      .toBe(true);
+    await expect(page.getByRole("region", { name: "Checkpoint history" })).toBeVisible();
+    await captureScreenshot(page, testInfo, `checkpoint-mobile-${theme}`);
+  }
 });
 
 test("restore identifies the exact checkpoint and cannot silently change targets", async ({

@@ -104,16 +104,23 @@ export function useComposerLayout(draft: string, hasChips: boolean) {
 
     syncHeight();
     let lastWidth = el.getBoundingClientRect().width;
+    let frame: number | undefined;
     const observer = new ResizeObserver(() => {
-      const textarea = textareaRef.current;
-      if (!textarea) return;
-      const width = textarea.getBoundingClientRect().width;
-      if (width === lastWidth) return;
-      lastWidth = width;
-      syncHeight();
+      if (frame !== undefined || el.getBoundingClientRect().width === lastWidth) return;
+      // Writing the observed textarea's height during delivery can start another resize loop.
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        const width = el.getBoundingClientRect().width;
+        if (width === lastWidth) return;
+        lastWidth = width;
+        syncHeight();
+      });
     });
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
   }, [draft]);
 
   useLayoutEffect(() => {

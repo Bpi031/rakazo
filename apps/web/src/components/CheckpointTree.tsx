@@ -402,7 +402,7 @@ export function CheckpointTree({
         aria-label={copy.tree}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users can scroll the history.
         tabIndex={0}
-        className="max-h-[min(62vh,760px)] overflow-x-hidden overflow-y-auto overscroll-contain rounded-lg border border-border outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="rk-scroll max-h-[min(62vh,760px)] overflow-x-hidden overflow-y-auto overscroll-contain border-y border-border/65 outline-none focus-visible:ring-2 focus-visible:ring-ring"
         onScroll={() => saveViewport()}
       >
         <ContextMenu
@@ -505,23 +505,21 @@ export function CheckpointTree({
                   style={{ height: rowHeight }}
                 >
                   <span aria-hidden="true" className="shrink-0" style={{ width: layout.width }} />
-                  <span className="min-w-0 flex-1 space-y-0.5 pe-3">
+                  <span className="min-w-0 flex-1 space-y-0.5 ps-1 pe-2">
                     <span className="flex min-w-0 items-baseline gap-2">
-                      <span className="min-w-0 flex-1 truncate text-sm font-medium">{title}</span>
-                      {isCurrent && (
-                        <span className="hidden shrink-0 text-xs text-muted-foreground @min-[280px]:inline">
-                          {copy.branchTip}
-                        </span>
-                      )}
-                    </span>
-                    <span className="flex min-w-0 items-baseline gap-2 text-xs text-muted-foreground">
-                      <span className="min-w-0 flex-1 truncate">{preview}</span>
+                      <span className="min-w-0 flex-1 truncate text-body-sm font-medium">
+                        {title}
+                      </span>
+                      {isCurrent && <span className="sr-only">{copy.branchTip}</span>}
                       <time
-                        className="hidden shrink-0 whitespace-nowrap tabular-nums @min-[280px]:inline"
+                        className="hidden shrink-0 whitespace-nowrap text-caption text-muted-foreground tabular-nums @min-[280px]:inline"
                         dateTime={item.createdAt}
                       >
                         {date(item.createdAt, locale)}
                       </time>
+                    </span>
+                    <span className="block min-w-0 truncate text-label text-muted-foreground">
+                      {preview}
                     </span>
                   </span>
                 </button>

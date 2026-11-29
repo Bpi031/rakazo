@@ -101,9 +101,15 @@ export function ShellSidePanel({
           panel !== "routine" &&
           panel !== "create-group" &&
           panel !== "group-settings" ? (
-            <div className="mb-4 flex items-center justify-between">
+            <div
+              className={
+                panel === "checkpoints"
+                  ? "mb-3 flex items-center justify-between"
+                  : "mb-4 flex items-center justify-between"
+              }
+            >
               {panel === "checkpoints" ? (
-                <h2 className="text-body font-medium">{checkpointText.title}</h2>
+                <h2 className="text-body font-semibold">{checkpointText.title}</h2>
               ) : null}
               {!active && panel !== "settings" ? (
                 <span className="text-body text-muted-foreground">
@@ -112,8 +118,8 @@ export function ShellSidePanel({
               ) : null}
               <div className="ml-auto flex gap-1">
                 <Button
-                  variant="floating"
-                  size="icon"
+                  variant={panel === "checkpoints" ? "ghost" : "floating"}
+                  size={panel === "checkpoints" ? "icon-sm" : "icon"}
                   aria-label={t`Close panel`}
                   onClick={() => setPanel(null)}
                 >

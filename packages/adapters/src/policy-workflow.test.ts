@@ -34,7 +34,10 @@ type Row = {
   status: string;
   digest: string;
   expiresAt: Date | null;
-  payload: { receipt?: unknown; review?: { managerRequest?: unknown; reason?: string } };
+  payload: {
+    receipt?: unknown;
+    review?: { helperDigest?: string; managerRequest?: unknown; reason?: string };
+  };
 };
 type Lookup = {
   id?: string;
@@ -461,6 +464,30 @@ it("rejects nonmanagers, wrong users/spaces, tampering and stale decisions", asy
   role = "admin";
   row!.payload.review!.reason = "tampered";
   await expect(service.get(actor, review.id)).rejects.toThrow("identity");
+});
+it("shows an old approval as history without reviving its authority", async () => {
+  const review = await proposed();
+  await service.decide(actor, review.id, review.digest, "approve");
+  row!.payload.review!.helperDigest = "f".repeat(64);
+  row!.digest = teamDigest(row!.payload.review);
+  execute.mockClear();
+  const historical = await service.get(actor, review.id);
+  expect(historical).toMatchObject({
+    historical: true,
+    status: "historical",
+    recordedStatus: "approved",
+    policyApprovalGranted: false,
+    solveStarted: false,
+  });
+  expect(historical).not.toHaveProperty("review");
+  expect(historical).not.toHaveProperty("receipt");
+  await expect(service.get({ ...actor, spaceId: "other" }, review.id)).rejects.toThrow();
+  await expect(service.status(actor, review.id)).rejects.toThrow("version changed");
+  await expect(service.decide(actor, review.id, historical.digest, "approve")).rejects.toThrow(
+    "version changed",
+  );
+  expect(execute).not.toHaveBeenCalled();
+  expect(db.teamAudit.create).toHaveBeenCalledTimes(1);
 });
 it("expires and never treats rejection as approval", async () => {
   const review = await proposed();

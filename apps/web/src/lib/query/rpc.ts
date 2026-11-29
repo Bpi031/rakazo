@@ -10,10 +10,10 @@ import { authClient } from "../auth/auth";
 import { i18n } from "../locale/i18n";
 import { CLIENT_BUILD } from "../platform/client-build";
 import { reportClientError } from "../platform/monitoring";
-import { pageRpcTransport } from "../rpc-lifecycle";
+import { getBrowserPageTransport } from "../rpc-lifecycle";
 
 const SPACE_STORAGE_KEY = "rakazo:space-id";
-const pageTransport = typeof window === "undefined" ? null : pageRpcTransport(window);
+const pageTransport = getBrowserPageTransport();
 export const ORGANIZATION_SPACES_STORAGE_KEY = "rakazo:org-spaces";
 
 type RpcClientContext = {

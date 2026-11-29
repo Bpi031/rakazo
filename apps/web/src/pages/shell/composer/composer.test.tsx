@@ -113,6 +113,47 @@ function rerenderComposer(overrides: Partial<ComponentProps<typeof Composer>>) {
   act(() => root?.render(<Composer {...composerProps} />));
 }
 
+it("remeasures checkpoint-panel width changes after observer delivery and cancels on unmount", () => {
+  const nextFrame = vi.fn((_callback: FrameRequestCallback) => 81);
+  const cancelFrame = vi.fn();
+  let resized: (() => void) | undefined;
+  class Observer implements ResizeObserver {
+    constructor(private callback: ResizeObserverCallback) {}
+    observe(target: Element) {
+      if (target.tagName === "TEXTAREA") resized = () => this.callback([], this);
+    }
+    unobserve() {}
+    disconnect() {}
+  }
+  vi.stubGlobal("ResizeObserver", Observer);
+  vi.stubGlobal("requestAnimationFrame", nextFrame);
+  vi.stubGlobal("cancelAnimationFrame", cancelFrame);
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  const textarea = renderComposer(async () => true);
+  const rect = vi
+    .spyOn(textarea, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, 0, 320, 32));
+  const contentHeight = vi.spyOn(textarea, "scrollHeight", "get").mockReturnValue(40);
+  nextFrame.mockClear();
+  const before = textarea.style.height;
+  act(() => {
+    resized?.();
+    resized?.();
+  });
+  expect(nextFrame).toHaveBeenCalledOnce();
+  expect(contentHeight).not.toHaveBeenCalled();
+  expect(textarea.style.height).toBe(before);
+  act(() => nextFrame.mock.calls[0]![0](0));
+  expect(textarea.style.height).toBe("40px");
+  rect.mockReturnValue(new DOMRect(0, 0, 310, 40));
+  act(() => resized?.());
+  act(() => root?.unmount());
+  root = null;
+  expect(cancelFrame).toHaveBeenCalledWith(81);
+});
+
 it("colors the send button like the bot's user bubbles", () => {
   renderComposer(async () => true, {
     sendColors: { background: "#9C47E9", foreground: "#FFFFFF" },

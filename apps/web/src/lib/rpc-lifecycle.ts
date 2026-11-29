@@ -11,6 +11,21 @@ const FINITE_READS = new Set([
   "/rpc/threads/head",
   "/rpc/spaces/list",
 ]);
+const FINITE_GETS = new Set(["/api/checkpoints", "/api/checkpoints/status"]);
+
+let browserTransport: ReturnType<typeof pageRpcTransport> | undefined;
+
+export function getBrowserPageTransport() {
+  if (typeof window === "undefined") return null;
+  browserTransport ??= pageRpcTransport(window);
+  return browserTransport;
+}
+
+export function fetchPageRead(path: string, init: RequestInit) {
+  const transport = getBrowserPageTransport();
+  if (!transport) return fetch(path, init);
+  return transport.fetch(new Request(new URL(path, window.location.origin)), init);
+}
 
 /** Retire a departing document's HTTP transport, not server-owned jobs. */
 export function pageRpcTransport(
@@ -71,7 +86,10 @@ export function pageRpcTransport(
       const captured = { ...init, headers: new Headers(init.headers ?? request.headers) };
       const path = new URL(request.url).pathname;
       const method = (captured.method ?? request.method).toUpperCase();
-      const retryable = method === "POST" && captured.body == null && FINITE_READS.has(path);
+      const retryable =
+        captured.body == null &&
+        ((method === "POST" && FINITE_READS.has(path)) ||
+          (method === "GET" && FINITE_GETS.has(path)));
       const signals = [request.signal, lifetime.signal];
       if (captured.signal) signals.push(captured.signal);
       if (retryable) signals.push(AbortSignal.timeout(RPC_READ_TIMEOUT_MS));
@@ -119,6 +137,8 @@ export function pageRpcTransport(
             "/rpc/threads/markRead",
             "/rpc/computer/updates",
             "/rpc/bootstrap",
+            "/api/checkpoints",
+            "/api/checkpoints/status",
           ].includes(path)
             ? path
             : "other";

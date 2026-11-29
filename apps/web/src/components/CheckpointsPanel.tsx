@@ -8,6 +8,7 @@ import {
   DialogTitle,
   Input,
 } from "@rakazo/ui-web";
+import { Plus } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { checkpointError, useCheckpointI18n } from "../lib/checkpoint-i18n";
 import { checkpointApi, checkpointNeedsReload } from "../lib/checkpoints";
@@ -261,7 +262,7 @@ export function CheckpointsPanel({
   }
 
   return (
-    <section aria-label={copy.title} aria-busy={refreshing || busy} className="space-y-4">
+    <section aria-label={copy.title} aria-busy={refreshing || busy} className="min-w-0 space-y-3">
       {error && (
         <p role="alert" className="break-words text-body text-destructive">
           {error}
@@ -277,26 +278,36 @@ export function CheckpointsPanel({
           {copy.loading}
         </p>
       )}
-      <div className="flex gap-2">
+      <form
+        className="@container flex flex-wrap items-center gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (view && !view.blocked)
+            submit({ kind: "save", generation: view.generation, label: name.trim() });
+        }}
+      >
         <Input
+          size="sm"
           aria-label={copy.name}
           placeholder={copy.namePlaceholder}
           value={name}
           maxLength={120}
           disabled={operationBusy || !view || view.blocked}
           onChange={(event) => setName(event.target.value)}
-          className="min-w-0 flex-1"
+          className="min-w-24 flex-1"
         />
         <Button
+          type="submit"
+          size="sm"
+          variant="secondary"
+          aria-label={copy.set}
+          title={copy.set}
           disabled={operationBusy || !view || view.blocked}
-          onClick={() => {
-            if (view && !view.blocked)
-              submit({ kind: "save", generation: view.generation, label: name.trim() });
-          }}
         >
-          {copy.set}
+          <Plus className="size-4" aria-hidden="true" />
+          <span className="hidden @min-[290px]:inline">{copy.set}</span>
         </Button>
-      </div>
+      </form>
       {target && selected && (
         <div
           role="alertdialog"

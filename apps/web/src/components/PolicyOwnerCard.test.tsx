@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
+
+import type { ReactNode } from "react";
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createQueryRoot } from "../lib/query/query-root.test-support";
+
+vi.mock("@lingui/react/macro", () => ({
+  Trans: ({ children }: { children: ReactNode }) => children,
+}));
 
 vi.mock("../lib/query/rpc", () => {
   const client = { threads: { followUp: vi.fn(async () => ({ ok: true })) } };
@@ -48,6 +54,20 @@ afterEach(async () => {
   vi.clearAllMocks();
 });
 const render = () => act(async () => root.render(<PolicyOwnerCard botId="b" reviewId={row.id} />));
+it("renders outdated approval as history with no approve or continue controls", async () => {
+  fetcher.mockResolvedValueOnce(
+    Response.json({
+      id: row.id,
+      botId: row.botId,
+      historical: true,
+      recordedStatus: "approved",
+    }),
+  );
+  await render();
+  expect(host.textContent).toContain("Prior approval");
+  expect(host.querySelector("button, input")).toBeNull();
+  expect(rpc.threads.followUp).not.toHaveBeenCalled();
+});
 it("shows exact changes and requires deliberate confirmation without a solve", async () => {
   await render();
   expect(host.textContent).toContain("corrected meaning");

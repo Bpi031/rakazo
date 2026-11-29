@@ -137,6 +137,29 @@ it.each(["threads/send", "runs/stop", "routines/create", "repair/apply", "thread
   },
 );
 
+it("keeps checkpoint reads same-origin and retries only a transient read while the page is active", async () => {
+  const page = new EventTarget();
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const perform = vi
+    .fn<typeof fetch>()
+    .mockRejectedValueOnce(new TypeError("connection lost"))
+    .mockResolvedValue(new Response("ok"));
+  const transport = pageRpcTransport(page, perform);
+  const request = new Request("https://workspace.example.test/api/checkpoints/status?botId=owned");
+  await expect(
+    transport.fetch(request, { credentials: "same-origin", redirect: "error" }),
+  ).resolves.toMatchObject({ status: 200 });
+  expect(perform).toHaveBeenCalledTimes(2);
+  expect(perform.mock.calls[1]![1]).toMatchObject({
+    credentials: "same-origin",
+    redirect: "error",
+  });
+  page.dispatchEvent(new Event("beforeunload"));
+  await expect(transport.fetch(request, {})).rejects.toMatchObject({ name: "AbortError" });
+  expect(perform).toHaveBeenCalledTimes(2);
+  transport.dispose();
+});
+
 it.each(
   [401, 403, 429, 500].flatMap((status) =>
     ["bootstrap", "spaces/list"].map((route) => ({ status, route })),

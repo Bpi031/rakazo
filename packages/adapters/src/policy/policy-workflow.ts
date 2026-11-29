@@ -7,9 +7,17 @@ import { readJsonColumn } from "@rakazo/db";
 import { z } from "zod";
 import { toComputerRef } from "../computers/screens/computer-support.js";
 import { readRostConflictStatus } from "../rost-conflict-status.js";
-import { readManagedRuntimeAsset } from "../storage/managed-runtime-assets.js";
 import { managerRole, teamDigest } from "../teams/team-policy.js";
 import { memberScope } from "../teams/team-storage.js";
+import {
+  amendmentDigest,
+  amendmentHelper,
+  helperDigest,
+  priorityHelper,
+  relaxationDigest,
+  relaxationHelper,
+  sourceReviewHelper,
+} from "./policy-workflow-helpers.js";
 
 const relative = z
   .string()
@@ -95,19 +103,6 @@ export const policyOwnerDecision = z
     confirmed: z.literal(true),
   })
   .strict();
-const sourceReviewHelper = () => readManagedRuntimeAsset("policy-workflow.py");
-const priorityHelper = () => readManagedRuntimeAsset("policy-priority-helper.py");
-const relaxationHelper = () => readManagedRuntimeAsset("policy-relaxation.py");
-const amendmentHelper = () => readManagedRuntimeAsset("policy-amendment.py");
-const helperDigest = () => teamDigest({ helper: sourceReviewHelper(), library: priorityHelper() });
-const relaxationDigest = () =>
-  teamDigest({ helper: relaxationHelper(), library: priorityHelper() });
-const amendmentDigest = () =>
-  teamDigest({
-    helper: amendmentHelper(),
-    sourceReview: sourceReviewHelper(),
-    library: priorityHelper(),
-  });
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 const workflowResult = z.record(z.string(), z.unknown());
 type Data = z.infer<typeof workflowResult>;
@@ -234,34 +229,49 @@ export class PolicyWorkflow {
       throw new Error(typeof value.error === "string" ? value.error : "Policy workflow failed");
     return { value, computerId: bot.computerId };
   }
-  private async load(actor: Actor, id: string) {
+  private async load(actor: Actor, id: string, allowHistory = false) {
     hex.parse(id);
     const row = await this.deps.prisma.agentWorkbenchRecord.findFirstOrThrow({
       where: { id, userId: actor.userId, spaceId: actor.spaceId, kind: "policy_owner_review" },
     });
     await this.owned(actor, row.botId);
     const payload = storedPayload(reviewPayload, row);
-    if (
-      row.digest !== teamDigest(payload.review) ||
-      payload.review.helperDigest !==
-        (payload.review.kind === "relaxation"
-          ? relaxationDigest()
-          : payload.review.kind === "amendment"
-            ? amendmentDigest()
-            : helperDigest())
-    )
+    if (row.digest !== teamDigest(payload.review))
       throw new Error("Review identity/version changed");
-    return { row, payload };
+    const current =
+      payload.review.helperDigest ===
+      (payload.review.kind === "relaxation"
+        ? relaxationDigest()
+        : payload.review.kind === "amendment"
+          ? amendmentDigest()
+          : helperDigest());
+    if (!current && !allowHistory) throw new Error("Review identity/version changed");
+    return { row, payload, current };
   }
   async get(actor: Actor, id: string) {
-    const { row, payload } = await this.load(actor, id);
+    const { row, payload, current } = await this.load(actor, id, true);
+    const approvalMode = managerChatPolicy() ? "manager_chat" : "owner_review";
+    if (!current)
+      return {
+        id,
+        botId: row.botId,
+        digest: row.digest,
+        expiresAt: row.expiresAt,
+        approvalMode,
+        historical: true as const,
+        status: "historical",
+        recordedStatus: row.status,
+        policyApprovalGranted: false,
+        solveStarted: false,
+      };
     return {
       id,
       botId: row.botId,
       digest: row.digest,
       status: row.status,
       expiresAt: row.expiresAt,
-      approvalMode: managerChatPolicy() ? "manager_chat" : "owner_review",
+      approvalMode,
+      historical: false as const,
       review: payload.review,
       receipt: payload.receipt ?? null,
       solveStarted: false,

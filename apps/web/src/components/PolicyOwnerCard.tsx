@@ -1,17 +1,21 @@
-import { Check, RefreshCw, X } from "lucide-react";
+import { Trans } from "@lingui/react/macro";
+import { Check, History, RefreshCw, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { RpcClient } from "../lib/query/rpc";
 import { useBoundSpaceId } from "../lib/query/space-rpc";
 import { useManagedOperation } from "../lib/query/use-managed-operation";
 import { withSpaceHeaders } from "../lib/rpc";
 
-type Review = {
+type ReviewIdentity = {
   id: string;
   botId: string;
   digest: string;
-  status: string;
   expiresAt: string | null;
   approvalMode?: "manager_chat" | "owner_review";
+};
+type CurrentReview = ReviewIdentity & {
+  historical?: false;
+  status: string;
   review: {
     reason: string;
     purpose: string;
@@ -27,6 +31,7 @@ type Review = {
     };
   };
 };
+type Review = CurrentReview | (ReviewIdentity & { historical: true; recordedStatus: string });
 async function api(path: string, body?: unknown, spaceId?: string | null) {
   const response = await fetch("/api/policy-workflow/" + path, {
     method: body ? "POST" : "GET",
@@ -76,7 +81,7 @@ export function PolicyOwnerCard({ botId, reviewId }: { botId: string; reviewId: 
     });
   }
   function decide(decision: "approve" | "reject") {
-    if (!review || busy || !confirmed) return;
+    if (!review || review.historical || busy || !confirmed) return;
     write.run(async (scope, client) => {
       setError("");
       try {
@@ -109,6 +114,19 @@ export function PolicyOwnerCard({ botId, reviewId }: { botId: string; reviewId: 
       }
     });
   }
+  if (review?.historical)
+    return (
+      <div className="flex min-w-0 items-start gap-2 text-body-sm text-muted-foreground">
+        <History className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <p>
+          {review.recordedStatus === "approved" ? (
+            <Trans>Prior approval. Review the current policy before a new run.</Trans>
+          ) : (
+            <Trans>Past policy review. No action is available on this version.</Trans>
+          )}
+        </p>
+      </div>
+    );
   if (review?.approvalMode === "manager_chat" || (!review && !error)) return null;
   const details = review && (
     <>

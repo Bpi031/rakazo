@@ -8,6 +8,7 @@ import { createQueryRoot } from "../lib/query/query-root.test-support";
 
 vi.mock("../lib/query/rpc", () => ({
   rpc: {},
+  recheckSessionOnUnauthorized: () => {},
   selectedSpaceId: () => "selected-test-space",
   rpcForSpace: () => ({}),
   withSpaceHeaders: (headers: Record<string, string>) => ({
@@ -68,6 +69,16 @@ async function chooseRestore() {
   });
 }
 
+function stubCheckpointFetch(fetcher: (path: string, init: RequestInit) => Promise<Response>) {
+  vi.stubGlobal("fetch", (request: Request | string, init: RequestInit) => {
+    const path =
+      typeof request === "string"
+        ? request
+        : new URL(request.url).pathname + new URL(request.url).search;
+    return fetcher(path, init);
+  });
+}
+
 function button(text: string) {
   return [...host.querySelectorAll<HTMLButtonElement>("button")].find(
     (element) => element.textContent === text,
@@ -84,7 +95,7 @@ async function render(
         : Response.json({ ok: true, generation: 4, branchId: "new" })
       : Response.json({ ...view, blocked: options.blocked ?? false }),
   );
-  vi.stubGlobal("fetch", fetcher);
+  stubCheckpointFetch(fetcher);
   host = document.createElement("div");
   document.body.append(host);
   root = createQueryRoot(host);
@@ -177,7 +188,7 @@ it("does not reload a different chat when an unmounted restore completes", async
   const fetcher = vi.fn((_url: string, init: RequestInit) =>
     init.method === "POST" ? completion.promise : Promise.resolve(Response.json(view)),
   );
-  vi.stubGlobal("fetch", fetcher);
+  stubCheckpointFetch(fetcher);
   const restored = vi.fn();
   const busy = vi.fn();
   host = document.createElement("div");
@@ -208,7 +219,7 @@ it("recovers from an initial load error when the next status poll succeeds", asy
         url.includes("/status") ? { generation: 3, blocked: false, revision: view.revision } : view,
       ),
     );
-  vi.stubGlobal("fetch", fetcher);
+  stubCheckpointFetch(fetcher);
   host = document.createElement("div");
   document.body.append(host);
   root = createQueryRoot(host);
@@ -301,7 +312,7 @@ it("reloads another tab only after recovery completes", async () => {
     .mockResolvedValueOnce(Response.json(view))
     .mockResolvedValueOnce(Response.json({ ...view, generation: 4, blocked: true }))
     .mockResolvedValueOnce(Response.json({ ...view, generation: 4, blocked: false }));
-  vi.stubGlobal("fetch", fetcher);
+  stubCheckpointFetch(fetcher);
   const blocked = vi.fn();
   const reload = vi.fn();
   host = document.createElement("div");
@@ -334,7 +345,7 @@ it("polls cheap status and refreshes the tree only when its revision changes", a
       url.includes("/status") ? { generation: 3, blocked: false, revision } : { ...view, revision },
     ),
   );
-  vi.stubGlobal("fetch", fetcher);
+  stubCheckpointFetch(fetcher);
   host = document.createElement("div");
   document.body.append(host);
   root = createQueryRoot(host);
