@@ -1,7 +1,7 @@
 import type { SandboxProvider } from "@rakazo/adapter-kit";
 import { describe, expect, it, vi } from "vitest";
 import { wakeRoutine } from "./runs/assembly/run-routines.js";
-import { createScheduleFromTool } from "./schedule-tools.js";
+import { createScheduleFromTool, isBoundedRostWatchRequest } from "./schedule-tools.js";
 
 vi.mock("./routines/routine-watch.js", () => ({
   nextRoutineWatchAt: vi.fn(),
@@ -110,6 +110,7 @@ function fixture(status = "running") {
     teamMemberControl: { findUnique: vi.fn(async () => null) },
     routine: {
       findUnique: vi.fn(async () => ({ ...routine })),
+      findFirst: vi.fn(async (): Promise<typeof routine | null> => null),
       updateMany: update,
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
         ...data,
@@ -269,6 +270,87 @@ describe("token-free owned Rost watch", () => {
     expect(f.runCreate).not.toHaveBeenCalled();
     expect(f.taskCreate).not.toHaveBeenCalled();
     expect(f.db.agentSkill.findMany).not.toHaveBeenCalled();
+  });
+
+  const autoInput = {
+    ...scope,
+    threadId: "thread",
+    name: "Completion",
+    prompt: "Do not persist this supplied prompt",
+    rostJobOut: watch.out,
+    autoRostCompletionWatch: true,
+    schedule: { every: 1, unit: "minutes" },
+  };
+
+  it("auto-registration stores only the fixed private completion task", async () => {
+    const f = fixture("checking");
+    await expect(createScheduleFromTool(f.deps, autoInput)).resolves.toMatchObject({
+      ok: true,
+      monitor: "token_free_rost_job",
+    });
+    expect(f.db.routine.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        threadId: "thread",
+        inChat: true,
+        prompt: expect.stringContaining("Do not start another solve"),
+        jobWatch: expect.objectContaining({ binding: observation.binding }),
+      }),
+    });
+    expect(f.db.routine.create.mock.calls[0]?.[0].data.prompt).not.toContain(autoInput.prompt);
+    expect(f.deps.jobs.enqueue).toHaveBeenCalledOnce();
+    expect(f.runCreate).not.toHaveBeenCalled();
+  });
+
+  it("does not enqueue a second automatic watch for the same active job", async () => {
+    const f = fixture();
+    f.db.routine.findFirst.mockResolvedValue(f.routine);
+    await expect(createScheduleFromTool(f.deps, autoInput)).resolves.toMatchObject({
+      ok: true,
+      monitor: "token_free_rost_job",
+      routineId: f.routine.id,
+      reused: true,
+    });
+    expect(f.db.routine.findFirst).toHaveBeenCalledWith({
+      where: expect.objectContaining({
+        ...scope,
+        threadId: "thread",
+        checkpointGeneration: 0,
+        active: true,
+        jobWatch: { path: ["binding"], equals: observation.binding },
+      }),
+    });
+    expect(f.db.routine.create).not.toHaveBeenCalled();
+    expect(f.deps.jobs.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("tells the agent to inspect a terminal job instead of waking it again", async () => {
+    const f = fixture("stopped");
+    await expect(createScheduleFromTool(f.deps, autoInput)).resolves.toMatchObject({
+      code: "ROST_JOB_WATCH_ALREADY_TERMINAL",
+      watchCreated: false,
+      solveStarted: false,
+    });
+    expect(f.db.routine.create).not.toHaveBeenCalled();
+    expect(f.deps.jobs.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("automatic shape excludes flexible timers, other destinations and arbitrary watches", () => {
+    const valid = { rostJobOut: watch.out, inChat: true, every: 1, unit: "minutes" };
+    expect(isBoundedRostWatchRequest(valid)).toBe(true);
+    for (const extra of [
+      { every: 16 },
+      { every: 1.5 },
+      { unit: "hours" },
+      { inChat: false },
+      { rostJobOut: "../job" },
+      { rostJobOut: "shared/job" },
+      { rostJobOut: "job $test" },
+      { cron: "* * * * *" },
+      { delaySeconds: 10 },
+      { on: { webhook: true } },
+      { watch: { kind: "command", command: "ls" } },
+    ])
+      expect(isBoundedRostWatchRequest({ ...valid, ...extra })).toBe(false);
   });
   it.each([
     "unknown-status",

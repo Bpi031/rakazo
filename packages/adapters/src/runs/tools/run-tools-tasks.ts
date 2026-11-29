@@ -230,11 +230,12 @@ export const taskTools: ToolHandlers = {
     if (args.rostJobOut != null) {
       const refusal = await scheduleCreateRefusal(ctx, args);
       if (refusal) return call.finish(refusal);
-      await deps.checkpoints?.captureForRun({
-        runId: run.id,
-        kind: "auto_pre_solve",
-        reason: "rost_watch_observed",
-      });
+      if (!call.autoRostCompletionWatch)
+        await deps.checkpoints?.captureForRun({
+          runId: run.id,
+          kind: "auto_pre_solve",
+          reason: "rost_watch_observed",
+        });
       const fields = scheduleCreateFields(args);
       return call.finish(
         await createRostSchedule(deps, {
@@ -246,6 +247,7 @@ export const taskTools: ToolHandlers = {
           checkpointGeneration: thread.checkpointGeneration,
           runId: run.id,
           rostJobOut: typeof args.rostJobOut === "string" ? args.rostJobOut : "",
+          autoRostCompletionWatch: call.autoRostCompletionWatch,
         }),
       );
     }

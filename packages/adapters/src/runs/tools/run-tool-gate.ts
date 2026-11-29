@@ -49,6 +49,7 @@ import { paidRequestEffect } from "../../payments/paid-request.js";
 import type { PurchaseApproval } from "../../payments/purchase-gate.js";
 import { PURCHASE_CHECKED_TOOLS, purchaseApprovalOf } from "../../payments/purchase-gate.js";
 import { asksRoutineEvents } from "../../routines/routine-triggers.js";
+import { isBoundedRostWatchRequest } from "../../schedule-tools.js";
 import { resolveCompletedSecretLeftover } from "../../secrets/run-secret.js";
 import { scheduleRunSecretsExpiry } from "../../secrets/run-secrets-expiry.js";
 import { RAKAZO_DOCS_URLS } from "../../tools/builtin-skills.prompt.js";
@@ -67,6 +68,7 @@ import {
   CATALOG_APPROVAL_TOOL,
   claimEffect,
   completeEffect,
+  isSubagentToolExecution,
   recordEffect,
   uncertainEffectError,
 } from "../lifecycle/run-effects.js";
@@ -99,6 +101,8 @@ export interface ToolCall {
   readonly nextApprovedTool: string | undefined;
   /** A gated call that policy or the reviewer allowed without asking. */
   readonly bypassApproval: boolean;
+  /** Enables only the fixed, private watch for an already-owned Rost job. */
+  readonly autoRostCompletionWatch?: boolean;
   /**
    * The approved payment this call presses, counted against the user's spending limit just before
    * the press: the handler records it then, so a call that stops earlier never uses the room.
@@ -269,6 +273,20 @@ export async function gateToolCall(
   const pageUrl = typeof pageTarget === "string" ? normalizedHttpUrl(pageTarget) : undefined;
   const pageSite = pageUrl ? urlSite(pageUrl) : undefined;
   const mode = approvalModeFromPreference(await ctx.trust.loadAutoReviewPreference());
+  const autoRostCompletionWatch =
+    mode === "auto" &&
+    name === "schedule_create" &&
+    process.env.AGENT_RUNTIME === "codex" &&
+    !ctx.thread.groupId &&
+    !ctx.source.messagingChannelRun &&
+    ctx.source.ownerStartedRun &&
+    ctx.bot.userId === run.userId &&
+    (run.trigger === "user" || run.trigger === "follow_up") &&
+    !isSubagentToolExecution(executionId) &&
+    !request.heldForApproval &&
+    !nextApprovedTool &&
+    !approvedEffectKey &&
+    isBoundedRostWatchRequest(args);
   // Only the approval model reads this, so only Auto looks for outside content here.
   const ownComputerActionReviewed = await ownComputerActionNeedsReview(name, args, {
     tainted: async () => mode === "auto" && (await isRunTainted(ctx)),
@@ -347,7 +365,7 @@ export async function gateToolCall(
       : ignoresAllowRules && resolvedRules.source === "always_allow"
         ? { ...resolvedRules, source: "default" as const }
         : resolvedRules;
-  const reviewable = mode === "auto" && !mandatoryInAnyRun;
+  const reviewable = mode === "auto" && !mandatoryInAnyRun && !autoRostCompletionWatch;
   const injectedReview = reviewable ? deps.autoReview : undefined;
   const reviewSettings = !reviewable || injectedReview ? null : await ctx.trust.loadApprovalModel();
   const memberChecker = reviewSettings?.primarySource === "member";
@@ -390,8 +408,8 @@ export async function gateToolCall(
           guardedInNeverAsk && mode === "never"
             ? !ctx.source.ownerStartedRun || (await isRunTainted(ctx))
             : undefined,
-        consequential: requiresApprovalByDefault,
-        reviewOnly,
+        consequential: requiresApprovalByDefault && !autoRostCompletionWatch,
+        reviewOnly: reviewOnly && !autoRostCompletionWatch,
         checkerConfigured,
         newDestination: siteGate === "new",
         purchase: paying,
@@ -582,6 +600,7 @@ export async function gateToolCall(
     applied,
     nextApprovedTool,
     bypassApproval: gateDecision === "allow" && gated,
+    autoRostCompletionWatch: autoRostCompletionWatch && plan === "allow",
     spend: spends,
   });
   const card = {

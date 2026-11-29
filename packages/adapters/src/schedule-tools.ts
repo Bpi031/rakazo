@@ -15,12 +15,34 @@ import {
   createRostJobWatch,
   RostJobObservationError,
   RostJobOut,
+  RostJobWatchTerminalError,
 } from "./rost-job-watch.js";
 
 export { isOneShotRoutineCron, ONCE_ROUTINE_CRON };
 
 export const SCHEDULE_TOOL_NAMES = new Set(["schedule_create", "schedule_list", "schedule_cancel"]);
 const scheduleWatchOut = z.object({ out: RostJobOut }).nullable();
+
+const ROST_COMPLETION_PROMPT =
+  "Follow up on the existing Rost job in this chat. Inspect its saved result. If the user requested deliverables, independently validate the existing candidate, verify the saved files by reading them back, and attach them in this same chat. Report any available optimality gap with its stage and limitations. If there is no valid candidate, report why. Do not start another solve, change a rule, send anything outside this chat, or approve a policy.";
+
+export function isBoundedRostWatchRequest(args: Record<string, unknown>) {
+  const out = RostJobOut.safeParse(args.rostJobOut);
+  return (
+    out.success &&
+    /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(out.data) &&
+    !out.data.startsWith("shared/") &&
+    args.inChat === true &&
+    args.unit === "minutes" &&
+    typeof args.every === "number" &&
+    Number.isInteger(args.every) &&
+    args.every >= 1 &&
+    args.every <= 15 &&
+    ["cron", "runAt", "startAt", "delayMinutes", "delaySeconds", "endAt", "watch", "on"].every(
+      (key) => args[key] == null,
+    )
+  );
+}
 
 export function filterBuiltinToolsForRun<T extends { name: string }>(
   tools: T[],
@@ -223,11 +245,12 @@ export async function createScheduleFromTool(
     prompt: string;
     timezone?: string;
     rostJobOut?: string;
+    autoRostCompletionWatch?: boolean;
     schedule: Record<string, unknown>;
   },
 ) {
   const name = input.name.trim();
-  const prompt = input.prompt.trim();
+  const prompt = input.autoRostCompletionWatch ? ROST_COMPLETION_PROMPT : input.prompt.trim();
   if (!name) return { error: "name is required." };
   if (!prompt) return { error: "prompt is required." };
 
@@ -258,9 +281,24 @@ export async function createScheduleFromTool(
   try {
     jobWatch =
       input.rostJobOut !== undefined
-        ? await createRostJobWatch(deps, input, input.rostJobOut, input.threadId)
+        ? await createRostJobWatch(
+            deps,
+            input,
+            input.rostJobOut,
+            input.threadId,
+            input.autoRostCompletionWatch,
+          )
         : undefined;
   } catch (error) {
+    if (error instanceof RostJobWatchTerminalError)
+      return {
+        code: "ROST_JOB_WATCH_ALREADY_TERMINAL",
+        error: "The existing Rost job is no longer in progress.",
+        watchCreated: false,
+        solveStarted: false,
+        action:
+          "Inspect the same job now and validate its existing result; do not schedule or restart it.",
+      };
     if (!(error instanceof RostJobObservationError)) throw error;
     return {
       code: "ROST_JOB_WATCH_OBSERVATION",
@@ -274,7 +312,7 @@ export async function createScheduleFromTool(
   }
   assertRostWatchTriggers(jobWatch, { crons: [resolved.cron] });
 
-  const row = await deps.prisma.$transaction(async (tx) => {
+  const { row, reused } = await deps.prisma.$transaction(async (tx) => {
     await checkpointThreadLock(tx, input.threadId);
     const thread = await tx.thread.findUniqueOrThrow({ where: { id: input.threadId } });
     if (
@@ -284,7 +322,21 @@ export async function createScheduleFromTool(
       (jobWatch && jobWatch.checkpointGeneration !== thread.checkpointGeneration)
     )
       throw new Error("Checkpoint branch changed; refresh before scheduling");
-    return tx.routine.create({
+    if (jobWatch && input.autoRostCompletionWatch) {
+      const existing = await tx.routine.findFirst({
+        where: {
+          spaceId: input.spaceId,
+          userId: input.userId,
+          botId: input.botId,
+          threadId: input.threadId,
+          checkpointGeneration: jobWatch.checkpointGeneration,
+          active: true,
+          jobWatch: { path: ["binding"], equals: jobWatch.binding },
+        },
+      });
+      if (existing) return { row: existing, reused: true };
+    }
+    const created = await tx.routine.create({
       data: {
         spaceId: input.spaceId,
         botId: input.botId,
@@ -298,10 +350,25 @@ export async function createScheduleFromTool(
         notify: true,
         active: true,
         nextRunAt: resolved.nextRunAt,
+        ...(input.autoRostCompletionWatch ? { inChat: true } : {}),
         ...(jobWatch ? { jobWatch } : {}),
       },
     });
+    return { row: created, reused: false };
   });
+
+  if (reused && jobWatch)
+    return {
+      ok: true as const,
+      routineId: row.id,
+      name: row.name,
+      cron: row.crons[0],
+      nextRunAt: row.nextRunAt?.toISOString() ?? null,
+      oneShot: false,
+      monitor: "token_free_rost_job",
+      rostJobOut: jobWatch.out,
+      reused: true,
+    };
 
   try {
     await deps.jobs.enqueue(routineWakeupJob(row.id, resolved.nextRunAt));

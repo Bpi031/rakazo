@@ -96,6 +96,8 @@ export class StaleRostWatchError extends Error {
   }
 }
 
+export class RostJobWatchTerminalError extends Error {}
+
 async function assertCurrentWatch(deps: Deps, threadId: string, generation: number) {
   try {
     await assertCheckpointGeneration(deps.prisma, threadId, generation);
@@ -193,11 +195,20 @@ export async function createRostJobWatch(
   scope: Scope,
   out: string,
   threadId?: string | null,
+  activeOnly = false,
 ) {
   out = RostJobOut.parse(out);
   const value = await observeRostJob(deps, scope, out);
   if (threadId && threadId !== value.threadId)
     throw new Error("A private owned bot thread is required");
+  if (
+    activeOnly &&
+    (value.observedStatus === "recovery_required" ||
+      !["reserved", "preparing", "starting", "running", "stopping", "checking"].includes(
+        value.status,
+      ))
+  )
+    throw new RostJobWatchTerminalError("The existing job is no longer in progress.");
   const thread = await deps.prisma.thread.findUniqueOrThrow({ where: { id: value.threadId } });
   if (thread.checkpointBlocked || (thread.checkpointGeneration ?? 0) !== value.checkpointGeneration)
     throw new StaleRostWatchError();

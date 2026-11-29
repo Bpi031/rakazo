@@ -55,6 +55,12 @@ vi.mock("../../tools/fleet-tools.js", async (importOriginal) => ({
   createFleetGroup: createFleetGroupMock,
 }));
 
+const createRostWatchMock = vi.hoisted(() => vi.fn());
+vi.mock("../../schedule-tools.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../schedule-tools.js")>()),
+  createScheduleFromTool: createRostWatchMock,
+}));
+
 const reviewMock = vi.fn();
 const autoReviewProvider: AutoReviewProvider = {
   describe: () => ({
@@ -124,6 +130,7 @@ function fixture({
   textBeforeCalls,
   replyMode = "chat",
   runtimeEvents = [],
+  managedRostTools = false,
 }: {
   /** The bot has an email address on this server. */
   inbox?: boolean;
@@ -131,6 +138,7 @@ function fixture({
   textBeforeCalls?: string;
   replyMode?: ReplyMode;
   runtimeEvents?: AgentRuntimeEvent[];
+  managedRostTools?: boolean;
   /** Labs on for the whole deployment, such as the ticket board. */
   deploymentLabs?: string[];
   /** The Space's semantic memory provider; none by default. */
@@ -624,15 +632,24 @@ function fixture({
       );
     }
     const executeCall = async (call: (typeof calls)[number]) => {
-      const result = call.name
-        ? await request.executeTool!(call.name, call.args, call.executionId)
-        : await request.executeTool!(
-            catalog ? "demo_execute_tool" : name,
-            catalog ? { id: catalogEntries([tool])[0]!.id, arguments: call.args } : call.args,
-            call.executionId,
-          );
-      results.push(result);
-      return result;
+      const originalRuntime = process.env.AGENT_RUNTIME;
+      if (managedRostTools) process.env.AGENT_RUNTIME = "codex";
+      try {
+        const result = call.name
+          ? await request.executeTool!(call.name, call.args, call.executionId)
+          : await request.executeTool!(
+              catalog ? "demo_execute_tool" : name,
+              catalog ? { id: catalogEntries([tool])[0]!.id, arguments: call.args } : call.args,
+              call.executionId,
+            );
+        results.push(result);
+        return result;
+      } finally {
+        if (managedRostTools) {
+          if (originalRuntime === undefined) delete process.env.AGENT_RUNTIME;
+          else process.env.AGENT_RUNTIME = originalRuntime;
+        }
+      }
     };
     if (textBeforeCalls) yield { type: "text" as const, text: textBeforeCalls };
     yield* runtimeEvents;
@@ -3366,6 +3383,97 @@ describe("HTTP watch creation approval", () => {
     expect(reviewMock).not.toHaveBeenCalled();
     expect(f.pauseRunForInput).toHaveBeenCalledOnce();
     expect(f.effects.map((effect) => effect.status)).toEqual(["intended"]);
+  });
+});
+
+describe("automatic private Rost completion watches", () => {
+  const args = {
+    name: "Completion",
+    prompt: "Prepare the draft after the run",
+    every: 1,
+    unit: "minutes",
+    inChat: true,
+    rostJobOut: "case/owned-job",
+  };
+  beforeEach(() => {
+    vi.stubEnv("CODEX_DEPLOYMENTS", "fixture-model");
+    vi.stubEnv("CODEX_CAPABILITY_KEY_FILE", "/fixture/no-key-needed");
+    reviewMock.mockReset();
+    createRostWatchMock.mockReset().mockResolvedValue({ ok: true, monitor: "token_free_rost_job" });
+  });
+  afterEach(() => vi.unstubAllEnvs());
+  it("skips the model checker for the bounded watch after reading outside content", async () => {
+    const f = fixture({
+      builtin: true,
+      sourceRole: "user",
+      autoReview: true,
+      managedRostTools: true,
+    });
+    f.setCalls([
+      { name: "web_search", args: { query: "fixture outside content" }, executionId: "call-1" },
+      { name: "schedule_create", args, executionId: "call-2" },
+    ]);
+    await f.run();
+    expect(f.results[1]).toEqual({ ok: true, monitor: "token_free_rost_job" });
+    expect(createRostWatchMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        autoRostCompletionWatch: true,
+        rostJobOut: args.rostJobOut,
+      }),
+    );
+    expect(reviewMock).not.toHaveBeenCalled();
+    expect(f.pauseRunForInput).not.toHaveBeenCalled();
+  });
+
+  it.each(["require_approval", "deny"] as const)("honors the explicit %s rule", async (effect) => {
+    const f = fixture({
+      name: "schedule_create",
+      builtin: true,
+      sourceRole: "user",
+      autoReview: true,
+      managedRostTools: true,
+      rules: [{ effect, matchKind: "tool", matchValue: "schedule_create" }],
+    });
+    f.setCalls([{ args, executionId: "call-1" }]);
+    await f.run();
+    if (effect === "require_approval") expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+    else
+      expect(f.results[0]).toEqual(
+        expect.objectContaining({ error: expect.stringContaining("is blocked") }),
+      );
+    expect(createRostWatchMock).not.toHaveBeenCalled();
+    expect(reviewMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps a normal schedule in the reviewed lane", async () => {
+    reviewMock.mockResolvedValue({ decision: "error", model: "mock", reason: "Checker failed." });
+    const f = fixture({
+      builtin: true,
+      sourceRole: "user",
+      autoReview: true,
+      managedRostTools: true,
+    });
+    f.setCalls([
+      { name: "web_search", args: { query: "fixture outside content" }, executionId: "call-1" },
+      { name: "schedule_create", args: { ...args, rostJobOut: null }, executionId: "call-2" },
+    ]);
+    await f.run();
+    expect(reviewMock).toHaveBeenCalledOnce();
+    expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+    expect(createRostWatchMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the Ask setting intact for the same watch", async () => {
+    const f = fixture({ builtin: true, sourceRole: "user", managedRostTools: true });
+    f.setCalls([
+      { name: "web_search", args: { query: "fixture outside content" }, executionId: "call-1" },
+      { name: "schedule_create", args, executionId: "call-2" },
+    ]);
+    await f.run();
+    expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+    expect(createRostWatchMock).not.toHaveBeenCalled();
+    expect(reviewMock).not.toHaveBeenCalled();
   });
 });
 
