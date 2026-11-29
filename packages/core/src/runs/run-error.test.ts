@@ -41,6 +41,14 @@ function classify(details: string) {
   return classification;
 }
 
+it("does not blame the model provider for the historical Rost review error", () => {
+  const details = "Rost check/CNL failed; inspect the policy diagnostics";
+  expect(normalizeRunError(details)).toEqual({
+    summary: "Rakazo could not display the Rost policy review.",
+    details,
+  });
+});
+
 it("returns the provider's status and the message unwrapped from its envelope", () => {
   expect(normalizeRunError('403: {"error":{"message":"Weekly key limit exceeded"}}')).toMatchObject(
     { status: 403, providerMessage: "Weekly key limit exceeded" },

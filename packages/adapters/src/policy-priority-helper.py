@@ -18,8 +18,26 @@ import time
 TIERS = ("critical", "high", "normal", "low")
 MAX_WEIGHT = 9_007_199_254_740_991
 MAX_SOURCE = 1024 * 1024
-MAX_CNL = 1024 * 1024
+MAX_CNL = 2 * 1024**2
+MAX_RESULT = 4 * 1024**2
 ID = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+
+class PriorityDiagnostic(ValueError):
+    def __init__(self, code, message, stage=None):
+        super().__init__(message)
+        self.code = code
+        self.stage = stage
+
+
+def cnl_limit():
+    return PriorityDiagnostic("ROST_RULE_PRIORITIES_CNL_LIMIT",
+                              "The controlled-language preview is too large for Rakazo to display.", "cnl")
+
+
+def cnl_format():
+    return PriorityDiagnostic("ROST_RULE_PRIORITIES_CNL_FORMAT",
+                              "Rakazo could not read the complete controlled-language rule inventory.", "cnl")
 
 
 def sha(data): return hashlib.sha256(data).hexdigest()
@@ -41,13 +59,22 @@ def checked_path(root, value, directory=False, allowed_roots=("workspace",)):
     return path
 
 
-def read_file(path, maximum=MAX_SOURCE):
+def read_file(path, maximum=MAX_SOURCE, *, too_large=None):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(fd, "rb") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode): raise ValueError("A regular file is required")
         raw = stream.read(maximum + 1)
-    if len(raw) > maximum: raise ValueError("Policy input exceeds the finite review limit")
+    if len(raw) > maximum:
+        raise too_large() if too_large else ValueError("Policy input exceeds the finite review limit")
     return raw
+
+
+def encode_result(value):
+    payload = json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf8") + b"\n"
+    if len(payload) > MAX_RESULT:
+        raise PriorityDiagnostic("ROST_RULE_PRIORITIES_RESULT_LIMIT",
+                                 "The full policy review is too large for Rakazo to display.")
+    return payload
 
 
 def changes_checked(ir, changes):
@@ -103,16 +130,34 @@ def compare_ir(before, after, changes):
 def readable_rules(cnl, ir):
     """Read the pinned compiler's CNL format, never infer semantics from identifiers."""
     result = {}
-    for block in re.finditer(r"^  rule\s+([A-Za-z_][A-Za-z0-9_]*)\s+\([^)]*\):\n(.*?)(?=^  rule(?:\s|$)|^\S|\Z)", cnl, re.M | re.S):
-        summary = " ".join(block[2].partition("    policy:")[2].partition("\n    logic:")[0].split())
-        if summary and not summary.startswith("not summarized;"):
-            text = summary
-        else:
-            logic = block[2].partition("    logic:\n")[2]
-            text = " ".join(line.strip() for line in logic.splitlines() if line.strip())
-        if not text or block[1] in result: raise ValueError("Unsupported controlled-language rule format")
-        result[block[1]] = text[:1200] + ("..." if len(text) > 1200 else "")
-    if set(result) != {rule["id"] for rule in ir["rules"]}: raise ValueError("Incomplete controlled-language rule inventory")
+    tiers = {rule["id"]: rule["tier"] for rule in ir["rules"]}
+
+    def add(name, text):
+        if not text or name in result: raise cnl_format()
+        result[name] = text[:1200] + ("..." if len(text) > 1200 else "")
+
+    if cnl.startswith("Policy\n    Format: rost.structured-cnl/2026-10-26.1\n"):
+        for block in cnl.split("\n\n"):
+            header, _, body = block.partition("\n")
+            if not header.startswith("Rule "): continue
+            rule = re.fullmatch(r"Rule ([A-Za-z_][A-Za-z0-9_]*) \[(hard|soft)\]", header)
+            if not rule or tiers.get(rule[1]) != rule[2]: raise cnl_format()
+            lines = []
+            for line in body.splitlines():
+                if line.startswith(("    Penalty:", "    Priority:", "    Aggregation:")): break
+                lines.append(line.strip())
+            if not any(line.startswith("Require:") for line in lines): raise cnl_format()
+            add(rule[1], " ".join(filter(None, lines)))
+    else:
+        for block in re.finditer(r"^  rule\s+([A-Za-z_][A-Za-z0-9_]*)\s+\([^)]*\):\n(.*?)(?=^  rule(?:\s|$)|^\S|\Z)", cnl, re.M | re.S):
+            summary = " ".join(block[2].partition("    policy:")[2].partition("\n    logic:")[0].split())
+            if summary and not summary.startswith("not summarized;"):
+                text = summary
+            else:
+                logic = block[2].partition("    logic:\n")[2]
+                text = " ".join(line.strip() for line in logic.splitlines() if line.strip())
+            add(block[1], text)
+    if len(tiers) != len(ir["rules"]) or set(result) != set(tiers): raise cnl_format()
     return result
 
 
@@ -153,7 +198,14 @@ class Workbench:
                                        start_new_session=True, preexec_fn=finite_output)
             try:
                 process.wait(timeout=min(30, remaining)); output.seek(0); raw = output.read(maximum + 1)
-                if process.returncode or len(raw) > maximum: raise ValueError("Rost check/CNL failed; inspect the policy diagnostics")
+                if process.returncode:
+                    stage = "cnl_verify" if args[0] == "cnl" and "--verify" in args else args[0]
+                    raise PriorityDiagnostic("ROST_RULE_PRIORITIES_COMPILER",
+                                             "Rost could not complete the policy check or review.", stage)
+                if len(raw) > maximum:
+                    if args[0] == "cnl": raise cnl_limit()
+                    raise PriorityDiagnostic("ROST_RULE_PRIORITIES_RESULT_LIMIT",
+                                             "The compiler output is too large for Rakazo to inspect.", args[0])
                 return raw
             finally:
                 if process.poll() is None:
@@ -213,7 +265,7 @@ class Workbench:
             cnl_path = Path(directory) / "preview.cnl"
             self.command(["cnl", str(preview), "--output", str(cnl_path)], work)
             self.command(["cnl", str(preview), "--output", str(cnl_path), "--verify"], work)
-            cnl = read_file(cnl_path, MAX_CNL).decode("utf8")
+            cnl = read_file(cnl_path, MAX_CNL, too_large=cnl_limit).decode("utf8")
         if read_file(path) != source or self.inputs(ir, work, path) != before["inputs"]: raise ValueError("Source or inputs changed during review")
         return {"policy": policy, "workingDirectory": cwd, "sourceSha256": source_sha, "inputs": before["inputs"],
                 "compilerSha256": self.version, "candidateSha256": sha(candidate), "candidateCnlSha256": sha(cnl.encode()),
@@ -242,7 +294,7 @@ class Workbench:
             with os.fdopen(fd, "wb") as stream: stream.write(candidate); stream.flush(); os.fsync(stream.fileno())
             self.command(["cnl", str(output), "--output", str(cnl_path)], cwd)
         self.command(["cnl", str(output), "--output", str(cnl_path), "--verify"], cwd)
-        if sha(read_file(cnl_path, MAX_CNL)) != review["candidateCnlSha256"] or read_file(output) != candidate:
+        if sha(read_file(cnl_path, MAX_CNL, too_large=cnl_limit)) != review["candidateCnlSha256"] or read_file(output) != candidate:
             raise ValueError("Saved revision does not match the review")
         if read_file(path) != source or self.inputs(ir, cwd, path) != review["inputs"]: raise ValueError("Baseline or inputs changed during publication")
         return {"policyPath": output.relative_to(self.root).as_posix(), "cnlPath": cnl_path.relative_to(self.root).as_posix(),
@@ -258,11 +310,14 @@ def main():
     elif request["operation"] == "review": result = work.review(request["policy"], request["workingDirectory"], request["sourceSha256"], request["changes"])
     elif request["operation"] == "apply": result = work.apply(request["review"], request["id"])
     else: raise ValueError("Unsupported priority operation")
-    print(json.dumps(result, ensure_ascii=True, allow_nan=False))
+    sys.stdout.buffer.write(encode_result(result))
 
 
 if __name__ == "__main__":
     try: main()
+    except PriorityDiagnostic as error:
+        print(json.dumps({"error": str(error), "code": error.code, "stage": error.stage}))
+        sys.exit(1)
     except Exception as error:
         print(json.dumps({"error": str(error) if isinstance(error, ValueError) else "Policy review failed; inspect private diagnostics"}))
         sys.exit(1)

@@ -35,6 +35,29 @@ IDENTITY = "e375d057-e532-4416-b617-3a6d2ab5a7c1"
 
 
 class PureTests(unittest.TestCase):
+    def test_rule_summary_keeps_scope_and_nested_requirements_in_both_formats(self):
+        ir = {'rules': [{'id': 'quota', 'tier': 'soft'}]}
+        legacy = '  rule quota (soft):\n    policy: not summarized;\n    logic:\n      at most one\n'
+        self.assertEqual(P.readable_rules(legacy, ir), {'quota': 'at most one'})
+        structured = ('Policy\n    Format: rost.structured-cnl/2026-10-26.1\n\n'
+                      'Rule quota [soft]\n    For: each worker\n    Require:\n'
+                      '        For: each window\n        Require: at most one\n'
+                      '    Penalty:\n        Weight: 10\n\n')
+        self.assertEqual(P.readable_rules(structured, ir),
+                         {'quota': 'For: each worker Require: For: each window Require: at most one'})
+        for bad in [structured.replace('[soft]', '[hard]'), structured.replace('quota', 'different'),
+                    structured + structured.split('\n\n')[1]]:
+            with self.subTest(bad=bad), self.assertRaises(P.PriorityDiagnostic):
+                P.readable_rules(bad, ir)
+
+    def test_combined_result_is_measured_in_utf8_bytes_before_transport(self):
+        with patch.object(P, 'MAX_RESULT', 30):
+            payload = P.encode_result({'summary': '\u6e2c\u8a66'})
+            self.assertEqual(json.loads(payload), {'summary': '\u6e2c\u8a66'})
+            with self.assertRaises(P.PriorityDiagnostic) as failure:
+                P.encode_result({'summary': '\u6e2c' * 7})
+            self.assertEqual(failure.exception.code, 'ROST_RULE_PRIORITIES_RESULT_LIMIT')
+
     def test_team_policy_paths_and_import_pins_are_scoped(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -144,17 +167,31 @@ class CompilerTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.w.apply(P.pins(result), IDENTITY)
         self.assertFalse(list(self.work.glob("*.priorities-*.rost")))
 
-    def test_business_size_cnl_exceeds_old_half_megabyte_limit(self):
-        rules = "".join("    soft fairness_" + str(i) + "_" + "x" * 180 + " weight=10 priority=normal:\n"
+    def test_business_size_cnl_exceeds_old_one_megabyte_limit(self):
+        rules = "".join("    soft fairness_" + str(i) + "_" + "x" * 250 + " weight=10 priority=normal:\n"
                         "        for p in people:\n"
-                        "            count({d in days where assigned(p, D, d)}) <= 1\n" for i in range(1500))
+                        "            count({d in days where assigned(p, D, d)}) <= 1\n" for i in range(1100))
         self.policy.write_text(SOURCE.split("rules:\n")[0] + "rules:\n" + rules)
         data, _, _ = self.w.inspect(self.data["policy"], self.data["workingDirectory"])
-        self.assertGreater(len(data["cnl"].encode()), 512 * 1024)
-        self.assertEqual(len(data["rules"]), 1500)
+        self.assertGreater(len(data["cnl"].encode()), 1024 * 1024)
+        self.assertEqual(len(data["rules"]), 1100)
+        self.assertEqual(json.loads(P.encode_result(data))["cnl"], data["cnl"])
         result = self.w.review(data["policy"], data["workingDirectory"], data["sourceSha256"],
             [{"id": data["rules"][0]["id"], "weight": "20", "priority": "high"}])
         self.assertNotEqual(result["beforeCnl"], result["afterCnl"])
+        self.assertEqual(json.loads(P.encode_result(result))["afterCnl"], result["afterCnl"])
+
+    def test_preview_limit_and_failed_compilation_produce_distinct_diagnostics(self):
+        with patch.object(P, 'MAX_CNL', 10), self.assertRaises(P.PriorityDiagnostic) as oversized:
+            self.w.inspect(self.data['policy'], self.data['workingDirectory'])
+        self.assertEqual((oversized.exception.code, oversized.exception.stage),
+                         ('ROST_RULE_PRIORITIES_CNL_LIMIT', 'cnl'))
+        self.policy.write_text(SOURCE.replace('assigned(p, D, d)', 'unknown(p, D, d)'))
+        with self.assertRaises(P.PriorityDiagnostic) as invalid:
+            self.w.inspect(self.data['policy'], self.data['workingDirectory'])
+        self.assertEqual((invalid.exception.code, invalid.exception.stage),
+                         ('ROST_RULE_PRIORITIES_COMPILER', 'emit'))
+        self.assertFalse(list(self.work.glob('*.cnl*')))
 
     def test_existing_partial_output_and_tampered_pins_refused(self):
         result = self.review(); bad = P.pins(result); bad["candidateSha256"] = "0" * 64

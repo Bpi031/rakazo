@@ -80,6 +80,42 @@ function readOptionalObject(value: unknown) {
 }
 type BotReader = Pick<PrismaClient, "bot">;
 export const MAX_PRIORITY_AGENT_BYTES = 48 * 1024;
+const priorityDiagnostic = z.object({
+  code: z.enum([
+    "ROST_RULE_PRIORITIES_COMPILER",
+    "ROST_RULE_PRIORITIES_CNL_LIMIT",
+    "ROST_RULE_PRIORITIES_CNL_FORMAT",
+    "ROST_RULE_PRIORITIES_RESULT_LIMIT",
+  ]),
+  error: z.string().min(1).max(300),
+  stage: z.enum(["emit", "check", "cnl", "cnl_verify"]).nullish(),
+});
+
+class PriorityInspectionError extends Error {
+  constructor(readonly diagnostic: z.infer<typeof priorityDiagnostic>) {
+    super(diagnostic.error);
+  }
+
+  agentResult() {
+    const advice = {
+      ROST_RULE_PRIORITIES_COMPILER:
+        "Read the exact Rost compiler diagnostics for this policy and input directory. Do not change the provider or infer numerical infeasibility.",
+      ROST_RULE_PRIORITIES_CNL_FORMAT:
+        "Rost generated a review, but Rakazo could not display its rule inventory. Read the review directly without editing the policy or starting a solve.",
+      ROST_RULE_PRIORITIES_CNL_LIMIT:
+        "This is a review display limit, not a failed solver or compiler check. Inspect the policy in smaller sections; do not edit it or start another solve to work around this limit.",
+      ROST_RULE_PRIORITIES_RESULT_LIMIT:
+        "Inspect the policy or review in smaller sections. This output limit does not establish numerical infeasibility; do not start another solve to work around it.",
+    };
+    return {
+      ...this.diagnostic,
+      action: advice[this.diagnostic.code],
+      solveStarted: false,
+      policyApprovalGranted: false,
+    };
+  }
+}
+
 const detailQuery = z
   .object({
     section: z.enum(["groups", "rules"]),
@@ -515,10 +551,13 @@ export class PriorityService {
     } catch {
       throw new Error("Rost rule review did not return a complete result");
     }
-    if (status !== 0 || value.error)
+    if (status !== 0 || value.error) {
+      const diagnostic = priorityDiagnostic.safeParse(value);
+      if (status === 1 && diagnostic.success) throw new PriorityInspectionError(diagnostic.data);
       throw new Error(
         typeof value.error === "string" ? value.error.slice(0, 300) : "Rost rule review failed",
       );
+    }
     return { value, computerId: bot.computerId! };
   }
   async inspect(
@@ -748,6 +787,15 @@ export class PriorityService {
     });
   }
   async agent(runId: string, args: Data) {
+    try {
+      return await this.agentOperation(runId, args);
+    } catch (error) {
+      if (error instanceof PriorityInspectionError) return error.agentResult();
+      throw error;
+    }
+  }
+
+  private async agentOperation(runId: string, args: Data) {
     const run = await this.deps.prisma.run.findUniqueOrThrow({ where: { id: runId } });
     if (run.status !== "running") throw new Error("A running owned agent turn is required");
     const direct = ["user", "follow_up"].includes(run.trigger);

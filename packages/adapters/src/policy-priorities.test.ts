@@ -539,6 +539,41 @@ it("rejects invalid review arguments before helper work and keeps current callab
     status: "not_registered",
   });
 });
+it.each([
+  ["ROST_RULE_PRIORITIES_CNL_LIMIT", "cnl", "review display limit"],
+  ["ROST_RULE_PRIORITIES_RESULT_LIMIT", null, "output limit"],
+  ["ROST_RULE_PRIORITIES_CNL_FORMAT", "cnl", "could not display its rule inventory"],
+  ["ROST_RULE_PRIORITIES_COMPILER", "emit", "exact Rost compiler diagnostics"],
+])(
+  "returns %s to the agent without failing the turn or changing the binding",
+  async (code, stage, hint) => {
+    prisma.run.findUniqueOrThrow.mockResolvedValue({
+      status: "running",
+      trigger: "user",
+      userId: "u",
+      spaceId: "s",
+      botId: "b",
+    });
+    await service.agent("run", { operation: "inspect", ...inspection });
+    const error = "Local policy review diagnostic.";
+    execute.mockImplementationOnce(async function* () {
+      yield { type: "stdout", data: JSON.stringify({ error, code, stage }) };
+      yield { type: "exit", code: 1 };
+    });
+    await expect(service.agent("run", { operation: "current" })).resolves.toEqual({
+      code,
+      stage,
+      error,
+      action: expect.stringContaining(hint),
+      policyApprovalGranted: false,
+      solveStarted: false,
+    });
+    await expect(service.agent("run", { operation: "current" })).resolves.toMatchObject({
+      policy: inspection.policy,
+      sourceSha256: source,
+    });
+  },
+);
 it("accepts the workspace root but rejects home/host roots and noncanonical paths", () => {
   expect(
     prioritySchemas.inspect.parse({ ...inspection, workingDirectory: "workspace" })

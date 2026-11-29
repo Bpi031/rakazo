@@ -283,6 +283,12 @@ export function normalizeRunError(
     rostWatchRunError(details);
   if (appError) return { ...appError, summary: translate(appError.summary) };
   const trimmed = details.trim();
+  if (trimmed === "Rost check/CNL failed; inspect the policy diagnostics") {
+    return {
+      summary: translate("Rakazo could not display the Rost policy review."),
+      details,
+    };
+  }
   if ([MODEL_IMAGE_INPUT_ERROR, MODEL_IMAGE_INPUT_UNKNOWN].includes(trimmed)) {
     return {
       summary: translate(trimmed),
