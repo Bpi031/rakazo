@@ -45,6 +45,51 @@ export const callRequestWithdrawalInput = z.strictObject({
   withdrawalToken: z.string().regex(/^[0-9a-f]{64}$/),
 });
 
+const portalUsername = z
+  .string()
+  .max(160)
+  .transform((name) => name.normalize("NFKC").trim())
+  .pipe(
+    z
+      .string()
+      .min(1)
+      .max(80)
+      .refine((name) => !/\p{Cc}/u.test(name)),
+  );
+
+const portalPassword = z
+  .string()
+  .min(12)
+  .max(128)
+  .refine((password) => !!password.trim());
+
+export const callRequestPortalInput = z.strictObject({ username: portalUsername });
+export const callRequestPortalSignInInput = z.strictObject({
+  username: portalUsername,
+  password: z.string().min(1).max(128),
+});
+export const callRequestPortalPasswordInput = z.strictObject({
+  password: portalPassword.optional(),
+});
+
+export interface CallRequestPortal {
+  id: string;
+  spaceId: string;
+  username: string;
+}
+
+export interface CallRequestPortalView {
+  portal: CallRequestPortal | null;
+}
+
+export interface CallRequestPortalPassword {
+  password: string;
+}
+
+export interface CallRequestPortalSignIn {
+  sessionToken: string;
+}
+
 /** Opaque row ID is for display correlation only; it grants no access to the request. */
 export interface CallRequestPublicRow {
   id: string;

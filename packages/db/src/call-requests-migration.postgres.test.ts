@@ -20,7 +20,9 @@ describe.skipIf(!connection)("call request migration on existing rows", () => {
     try {
       await client.query(`CREATE SCHEMA "${schema}"`);
       await client.query(`SET search_path TO "${schema}"`);
-      await client.query(`CREATE TABLE "spaces" ("id" TEXT PRIMARY KEY)`);
+      await client.query(
+        `CREATE TABLE "spaces" ("id" TEXT PRIMARY KEY); CREATE TABLE "user" ("id" TEXT PRIMARY KEY)`,
+      );
       await client.query(await migration("20261116020000_call_requests"));
       await client.query(`
         INSERT INTO "spaces" VALUES ('clinic');
@@ -63,8 +65,33 @@ describe.skipIf(!connection)("call request migration on existing rows", () => {
       ).toEqual([{ logins: null }]);
       await client.query(`
         INSERT INTO "call_requests"
-          ("id", "spaceId", "name", "nameKey", "date", "type", "updatedAt")
-          VALUES ('new', 'clinic', 'Ada Chan', call_request_name_key('Ada Chan'), '2026-12-02', 'no_round', now());
+          ("id", "spaceId", "name", "nameKey", "date", "type", "updatedAt", "withdrawalTokenHash")
+          VALUES ('anonymous', 'clinic', 'Ada Chan', call_request_name_key('Ada Chan'), '2026-12-02', 'no_round', now(), 'example-token-hash');
+      `);
+      await client.query(await migration("20270104150000_call_request_portals"));
+      expect(
+        (
+          await client.query(
+            `SELECT "id", "portalId", "withdrawalTokenHash" FROM "call_requests" ORDER BY "id"`,
+          )
+        ).rows,
+      ).toEqual([
+        { id: "anonymous", portalId: null, withdrawalTokenHash: "example-token-hash" },
+        { id: "old", portalId: null, withdrawalTokenHash: null },
+      ]);
+      await client.query(`
+        INSERT INTO "user" VALUES ('manager');
+        INSERT INTO "call_request_portals" ("id", "ownerUserId", "spaceId", "username", "passwordCiphertext")
+          VALUES ('portal', 'manager', 'clinic', 'Doctors', 'ciphertext');
+        INSERT INTO "call_requests"
+          ("id", "spaceId", "name", "nameKey", "date", "type", "updatedAt", "portalId")
+          VALUES ('new', 'clinic', 'Ada Chan', call_request_name_key('Ada Chan'), '2026-12-02', 'no_round', now(), 'portal');
+        DELETE FROM "user" WHERE "id" = 'manager';
+      `);
+      expect(
+        (await client.query(`SELECT "portalId" FROM "call_requests" WHERE "id" = 'new'`)).rows,
+      ).toEqual([{ portalId: null }]);
+      await client.query(`
         DELETE FROM "spaces" WHERE "id" = 'clinic';
       `);
       expect((await client.query(`SELECT "id" FROM "call_requests"`)).rows).toEqual([]);

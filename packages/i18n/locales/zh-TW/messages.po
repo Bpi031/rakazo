@@ -14097,7 +14097,7 @@ msgstr "選擇類別"
 msgid "Copy month table"
 msgstr "複製當月表格"
 
-#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
 msgid "Copy submission link"
 msgstr "複製提交連結"
 
@@ -14177,3 +14177,39 @@ msgstr "每月最多提交 5 項。"
 msgctxt "doctor name"
 msgid "Name"
 msgstr "姓名"
+
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Doctor submission page"
+msgstr "醫生提交頁"
+
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Copy password"
+msgstr "複製密碼"
+
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Generate doctor submission page"
+msgstr "產生醫生提交頁"
+
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Generate page"
+msgstr "產生頁面"
+
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Generate random password"
+msgstr "產生隨機密碼"
+
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Use at least 12 characters."
+msgstr "請使用至少 12 個字元。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Incorrect username or password."
+msgstr "帳號或密碼不正確。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Too many sign-in attempts. Try again later."
+msgstr "登入嘗試過多，請稍後再試。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Your session ended. Sign in again."
+msgstr "登入已失效，請重新登入。"

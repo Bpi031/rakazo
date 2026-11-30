@@ -12,6 +12,8 @@ vi.mock("../lib/call-requests", async (original) => ({
   callRequestApi: vi.fn(),
 }));
 
+vi.mock("../lib/locale/i18n", () => ({ loadUiCatalog: async () => ({}) }));
+
 vi.mock("@lingui/react/macro", async (original) => ({
   ...(await original<object>()),
   Trans: ({ children }: { children: ReactNode }) => children,
@@ -75,17 +77,27 @@ async function change(selector: string, value: string) {
   });
 }
 
-it("discards private request details if the document is put into the back-forward cache", async () => {
+it("discards the login and private request details in the back-forward cache", async () => {
   const server = vi.mocked(callRequestApi);
-  server.mockImplementation(async (path) =>
-    path.endsWith("/requests") ? fresh : { requests: [] },
-  );
+  server.mockImplementation(async (path) => {
+    if (path.endsWith("/sign-in")) return { sessionToken: "doctor-session" };
+    if (path.endsWith("/requests")) return fresh;
+    return { requests: [] };
+  });
   await act(async () =>
     root.render(
       <StrictMode>
-        <DoctorCallRequestsPage spaceId="clinic" />
+        <DoctorCallRequestsPage portalId="clinic" />
       </StrictMode>,
     ),
+  );
+  expect(server).not.toHaveBeenCalled();
+  await change("#doctor-portal-username", "clinic");
+  await change("#doctor-portal-password", "example-password");
+  await act(async () =>
+    host
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
   );
   await change("#call-name", "Doctor One");
   await change("#call-date", "2026-12-25");
@@ -103,9 +115,7 @@ it("discards private request details if the document is put into the back-forwar
 
   await act(async () => window.dispatchEvent(new Event("pagehide")));
 
-  expect(log.textContent).toContain("Doctor One");
-  expect(log.querySelector("time")?.dateTime).toBe(fresh.request.submittedAt);
-  expect(log.textContent).not.toContain("2026-12-25");
-  expect(log.textContent).not.toContain("Withdraw");
-  expect(log.textContent).not.toContain(fresh.withdrawalToken);
+  expect(host.querySelector("section")).toBeNull();
+  expect(host.querySelector<HTMLInputElement>("#doctor-portal-password")?.value).toBe("");
+  expect(host.textContent).not.toContain(fresh.withdrawalToken);
 });

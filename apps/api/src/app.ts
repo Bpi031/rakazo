@@ -673,7 +673,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       enabled: (spaceId) => meetings.enabled(spaceId),
     });
 
-  const callRequests = new CallRequestService(prisma);
+  const callRequests = new CallRequestService(prisma, env);
   const routerDeps: RouterDeps = {
     callRequests,
     organizationLoginBrowser: await organizationLoginBrowser(env.encryptionKey),

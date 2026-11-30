@@ -22,6 +22,7 @@ model AiDataConsent {
 }
 
 model User {
+  callRequestPortal CallRequestPortal?
   meetingSessions MeetingSession[]
   nativeCalendarRequests NativeCalendarRequest[]
   aiDataConsents AiDataConsent[]
@@ -888,6 +889,7 @@ model Space {
   deletionAttemptId           String?
   memberships                 SpaceMember[]
   callDoctors                 CallDoctor[]
+  callRequestPortals          CallRequestPortal[]
   callRequests                CallRequest[]
   invites                     SpaceInvite[]
   bots                        Bot[]
@@ -982,12 +984,28 @@ model CallDoctor {
   @@map("call_doctors")
 }
 
+model CallRequestPortal {
+  id                 String        @id
+  ownerUserId        String        @unique
+  owner              User          @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
+  spaceId            String
+  space              Space         @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  username           String
+  passwordCiphertext String
+  requests           CallRequest[]
+
+  @@index([spaceId])
+  @@map("call_request_portals")
+}
+
 model CallRequest {
   id                  String      @id @default(cuid())
   spaceId             String
   space               Space       @relation(fields: [spaceId], references: [id], onDelete: Cascade)
   doctorId            String?
   doctor              CallDoctor? @relation(fields: [doctorId, spaceId], references: [id, spaceId], onDelete: Cascade)
+  portalId            String?
+  portal              CallRequestPortal? @relation(fields: [portalId], references: [id], onDelete: SetNull)
   name                String
   nameKey             String
   date                String
@@ -1003,7 +1021,7 @@ model CallRequest {
   @@index([spaceId, date, deletedAt])
   @@index([doctorId, date, deletedAt])
   @@index([spaceId, nameKey, date, deletedAt])
-  @@index([spaceId, deletedAt, createdAt, id])
+  @@index([portalId, deletedAt, createdAt, id])
   @@map("call_requests")
 }
 

@@ -12,11 +12,12 @@ export class CallRequestApiError extends Error {
 
 export async function callRequestApi<T>(
   route: string,
-  options: { body?: unknown; manager?: boolean; signal?: AbortSignal } = {},
+  options: { body?: unknown; manager?: boolean; sessionToken?: string; signal?: AbortSignal } = {},
 ): Promise<T> {
   const headers = new Headers(
     options.body === undefined ? {} : { "content-type": "application/json" },
   );
+  if (options.sessionToken) headers.set("authorization", `Bearer ${options.sessionToken}`);
   const response = await fetch(`/api/call-requests${route}`, {
     method: options.body === undefined ? "GET" : "POST",
     credentials: options.manager ? "include" : "omit",

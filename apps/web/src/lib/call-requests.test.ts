@@ -22,13 +22,16 @@ it("keeps public requests independent from Rakazo session credentials and Space"
   vi.stubGlobal("fetch", fetch);
   await callRequestApi("/clinic/requests", {
     body: { name: "Dr Lee", date: "2026-12-25", kind: "prefer_round" },
+    sessionToken: "doctor-session",
   });
   await callRequestApi("/manage?month=2026-12", { manager: true });
 
   const publicOptions = fetch.mock.calls[0]![1] as RequestInit;
   const managerOptions = fetch.mock.calls[1]![1] as RequestInit;
   expect(new Headers(publicOptions.headers).has("x-rakazo-space-id")).toBe(false);
+  expect(new Headers(publicOptions.headers).get("authorization")).toBe("Bearer doctor-session");
   expect(new Headers(managerOptions.headers).get("x-rakazo-space-id")).toBe("selected-space");
+  expect(new Headers(managerOptions.headers).has("authorization")).toBe(false);
   expect(publicOptions).toMatchObject({ credentials: "omit", cache: "no-store", method: "POST" });
   expect(managerOptions).toMatchObject({
     credentials: "include",

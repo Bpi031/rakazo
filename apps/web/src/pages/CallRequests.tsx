@@ -1,31 +1,47 @@
+import { setupI18n } from "@lingui/core";
+import { I18nProvider } from "@lingui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type {
   CallRequestKind,
   CallRequestManagerView,
+  CallRequestPortalSignIn,
   CallRequestPublicRow,
   CallRequestPublicView,
   CallRequestRow,
   CallRequestSubmitted,
 } from "@rakazo/contracts";
-import { Button, Input, Label, OptionSelect, Skeleton } from "@rakazo/ui-web";
-import { ArrowLeft, Check, Copy, Link2, Trash2 } from "lucide-react";
+import {
+  Button,
+  Input,
+  InputRevealLabelsProvider,
+  Label,
+  OptionSelect,
+  Skeleton,
+} from "@rakazo/ui-web";
+import { ArrowLeft, Check, Copy, Trash2, Undo2 } from "lucide-react";
 import type { ReactNode } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
 import {
+  CallRequestApiError,
   callMonthText,
   callRequestApi,
   currentCallMonth,
   groupCallRequests,
 } from "../lib/call-requests";
+import { loadUiCatalog } from "../lib/locale/i18n";
+import { useEventListener } from "../lib/use-event-listener";
+import { CallRequestPortalSettings } from "./call-requests/PortalSettings";
 
-function Page({ children, narrow = false }: { children: ReactNode; narrow?: boolean }) {
+function Page({ children, doctorLanguage }: { children: ReactNode; doctorLanguage?: string }) {
   return (
-    <main className="h-full overflow-y-auto bg-background text-foreground">
-      <div
-        className={`mx-auto w-full space-y-7 px-4 py-7 sm:px-8 sm:py-10 ${narrow ? "max-w-2xl" : "max-w-5xl"}`}
-      >
+    <main
+      className="h-full overflow-y-auto bg-background text-foreground"
+      lang={doctorLanguage}
+      dir={doctorLanguage ? "ltr" : undefined}
+    >
+      <div className="mx-auto w-full max-w-6xl space-y-7 px-4 py-7 sm:px-8 sm:py-10">
         {children}
       </div>
     </main>
@@ -59,9 +75,211 @@ function usePageSignal() {
   return controller;
 }
 
-export function DoctorCallRequestsPage({ spaceId }: { spaceId: string }) {
+const doctorLanguages = [
+  { value: "en", label: "English" },
+  { value: "zh-TW", label: "繁體中文" },
+  { value: "zh-CN", label: "简体中文" },
+] as const;
+type DoctorLanguage = (typeof doctorLanguages)[number]["value"];
+
+export function DoctorCallRequestsPage({ portalId }: { portalId: string }) {
+  const [language, setLanguage] = useState<DoctorLanguage>("en");
+  const [portalI18n] = useState(() => setupI18n({ locale: "en" }));
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadUiCatalog(language).then(
+      (messages) => {
+        if (!cancelled) {
+          portalI18n.load(language, messages);
+          portalI18n.activate(language);
+        }
+      },
+      () => {
+        if (!cancelled) setLanguage("en");
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [language, portalI18n]);
+
+  return (
+    <I18nProvider i18n={portalI18n}>
+      <DoctorCallRequestsPortal
+        base={`/${encodeURIComponent(portalId)}`}
+        language={language}
+        onLanguageChange={setLanguage}
+      />
+    </I18nProvider>
+  );
+}
+
+function DoctorCallRequestsPortal({
+  base,
+  language,
+  onLanguageChange,
+}: {
+  base: string;
+  language: DoctorLanguage;
+  onLanguageChange: (language: DoctorLanguage) => void;
+}) {
   const { i18n, t } = useLingui();
-  const base = `/${encodeURIComponent(spaceId)}`;
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<"credentials" | "rate-limit" | "expired" | "other" | null>(
+    null,
+  );
+  const [busy, setBusy] = useState(false);
+  const signInAttempt = useRef<AbortController | null>(null);
+  useEffect(() => () => signInAttempt.current?.abort(), []);
+  const clearExpiredSession = useCallback(() => {
+    setError("expired");
+    setSessionToken(null);
+  }, []);
+
+  // A browser restoring this document must not restore its shared login or private request details.
+  useEventListener(window, "pagehide", () => {
+    signInAttempt.current?.abort();
+    flushSync(() => {
+      setSessionToken(null);
+      setUsername("");
+      setPassword("");
+      setBusy(false);
+      setError(null);
+    });
+  });
+
+  async function signIn() {
+    if (signInAttempt.current) return;
+    const controller = new AbortController();
+    signInAttempt.current = controller;
+    setBusy(true);
+    setError(null);
+    try {
+      const response = await callRequestApi<CallRequestPortalSignIn>(`${base}/sign-in`, {
+        body: { username, password },
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted) {
+        setSessionToken(response.sessionToken);
+        setPassword("");
+      }
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        const status = cause instanceof CallRequestApiError ? cause.status : undefined;
+        if (status === 401) setError("credentials");
+        else if (status === 429) setError("rate-limit");
+        else setError("other");
+      }
+    } finally {
+      signInAttempt.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  return (
+    <InputRevealLabelsProvider show={t`Show password`} hide={t`Hide password`}>
+      <Page doctorLanguage={i18n.locale || "en"}>
+        <header className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+          <h1 className="text-xl font-semibold tracking-tight">
+            <Trans>Call preference requests</Trans>
+          </h1>
+          {sessionToken && (
+            <p className="col-span-2 row-start-2 text-center text-sm text-muted-foreground md:col-span-1 md:col-start-2 md:row-start-1">
+              <Trans>Up to 5 requests per month.</Trans>
+            </p>
+          )}
+          <div className="col-start-2 row-start-1 flex items-center justify-self-end gap-2 md:col-start-3">
+            <OptionSelect
+              value={language}
+              options={doctorLanguages}
+              onValueChange={onLanguageChange}
+              aria-label={t`Language`}
+              className="w-auto min-w-24 sm:min-w-28"
+            />
+            {sessionToken && (
+              <Button variant="ghost" onClick={() => setSessionToken(null)}>
+                <Trans>Sign out</Trans>
+              </Button>
+            )}
+          </div>
+        </header>
+        {sessionToken ? (
+          <DoctorRequestForm
+            base={base}
+            sessionToken={sessionToken}
+            onSessionExpired={clearExpiredSession}
+          />
+        ) : (
+          <form
+            className="mx-auto w-full max-w-md space-y-4 rounded-xl border border-border bg-card p-4 sm:p-5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (username.trim() && password) void signIn();
+            }}
+          >
+            <div className="space-y-2">
+              <Label htmlFor="doctor-portal-username">
+                <Trans>Username</Trans>
+              </Label>
+              <Input
+                id="doctor-portal-username"
+                autoComplete="off"
+                autoCapitalize="none"
+                required
+                maxLength={80}
+                disabled={busy}
+                value={username}
+                onChange={(event) => setUsername(event.target.value)}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="doctor-portal-password">
+                <Trans>Password</Trans>
+              </Label>
+              <Input
+                id="doctor-portal-password"
+                type="password"
+                autoComplete="off"
+                required
+                maxLength={128}
+                disabled={busy}
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+              />
+            </div>
+            {error && (
+              <p role="alert" className="text-sm text-destructive">
+                {error === "credentials" && <Trans>Incorrect username or password.</Trans>}
+                {error === "rate-limit" && (
+                  <Trans>Too many sign-in attempts. Try again later.</Trans>
+                )}
+                {error === "expired" && <Trans>Your session ended. Sign in again.</Trans>}
+                {error === "other" && <Trans>The request could not be completed.</Trans>}
+              </p>
+            )}
+            <Button type="submit" disabled={busy || !username.trim() || !password}>
+              <Trans>Sign in</Trans>
+            </Button>
+          </form>
+        )}
+      </Page>
+    </InputRevealLabelsProvider>
+  );
+}
+
+function DoctorRequestForm({
+  base,
+  sessionToken,
+  onSessionExpired,
+}: {
+  base: string;
+  sessionToken: string;
+  onSessionExpired: () => void;
+}) {
+  const { i18n, t } = useLingui();
   const [requests, setRequests] = useState<CallRequestPublicRow[] | null>(null);
   const [own, setOwn] = useState(() => new Map<string, CallRequestSubmitted>());
   const [name, setName] = useState("");
@@ -73,75 +291,63 @@ export function DoctorCallRequestsPage({ spaceId }: { spaceId: string }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const pageSignal = usePageSignal();
-  const pageVisit = useRef(0);
   const submittedTime = new Intl.DateTimeFormat(i18n.locale || "en", {
     dateStyle: "medium",
     timeStyle: "short",
   });
+  const showRequestError = useCallback(
+    (cause: unknown) => {
+      const status = cause instanceof CallRequestApiError ? cause.status : undefined;
+      if (status === 401) onSessionExpired();
+      else if (status === 409) setError(t`Up to 5 requests per month.`);
+      else setError(t`The request could not be completed.`);
+    },
+    [onSessionExpired, t],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
-    void callRequestApi<CallRequestPublicView>(base, { signal: controller.signal })
+    void callRequestApi<CallRequestPublicView>(base, { sessionToken, signal: controller.signal })
       .then(({ requests }) => {
         if (!controller.signal.aborted) setRequests(requests);
       })
-      .catch((cause) => {
-        if (!controller.signal.aborted) setError(cause.message);
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted) showRequestError(cause);
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [base, loadAttempt]);
+  }, [base, loadAttempt, sessionToken, showRequestError]);
 
-  // Browsers may restore the mounted component itself after backing into the page.
-  useEffect(() => {
-    const clearPrivateState = () => {
-      pageVisit.current++;
-      flushSync(() => {
-        setOwn(new Map());
-        setDate("");
-        setKind("");
-        setNotice("");
-      });
-    };
-    window.addEventListener("pagehide", clearPrivateState);
-    return () => window.removeEventListener("pagehide", clearPrivateState);
-  }, []);
-
-  async function run(action: (signal: AbortSignal, visit: number) => Promise<void>) {
+  async function run(action: (signal: AbortSignal) => Promise<void>) {
     const signal = pageSignal.current?.signal;
     if (!signal || busy) return;
-    const visit = pageVisit.current;
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      await action(signal, visit);
+      await action(signal);
     } catch (cause) {
-      if (!signal.aborted && visit === pageVisit.current) {
-        setError(cause instanceof Error ? cause.message : t`The request could not be completed.`);
-      }
+      if (!signal.aborted) showRequestError(cause);
     } finally {
       if (!signal.aborted) setBusy(false);
     }
   }
 
   return (
-    <Page narrow>
-      <h1 className="text-xl font-semibold tracking-tight">
-        <Trans>Call preference requests</Trans>
-      </h1>
+    <>
       <form
         autoComplete="off"
-        className="space-y-4 rounded-xl border border-border bg-card p-4 sm:p-5"
+        className="rounded-xl border border-border bg-card p-4 sm:p-5"
         onSubmit={(event) => {
           event.preventDefault();
           if (!requests || !name.trim() || !date || !kind) return;
-          void run(async (signal, visit) => {
+          void run(async (signal) => {
             const response = await callRequestApi<CallRequestSubmitted>(`${base}/requests`, {
               body: { name, date, kind },
+              sessionToken,
               signal,
             });
             if (signal.aborted) return;
@@ -150,7 +356,6 @@ export function DoctorCallRequestsPage({ spaceId }: { spaceId: string }) {
               { id, name: submittedName, submittedAt },
               ...(previous ?? []).filter((row) => row.id !== id),
             ]);
-            if (visit !== pageVisit.current) return;
             setOwn((previous) => new Map(previous).set(id, response));
             setDate("");
             setKind("");
@@ -158,8 +363,11 @@ export function DoctorCallRequestsPage({ spaceId }: { spaceId: string }) {
           });
         }}
       >
-        <fieldset disabled={busy || !requests} className="grid gap-4 sm:grid-cols-2">
-          <div className="space-y-2 sm:col-span-2">
+        <fieldset
+          disabled={busy || !requests}
+          className="grid gap-4 md:grid-cols-[repeat(3,minmax(0,1fr))_auto] md:items-end"
+        >
+          <div className="grid gap-2">
             <Label htmlFor="call-name">
               <Trans context="doctor name">Name</Trans>
             </Label>
@@ -171,7 +379,7 @@ export function DoctorCallRequestsPage({ spaceId }: { spaceId: string }) {
               onChange={(event) => setName(event.target.value)}
             />
           </div>
-          <div className="space-y-2">
+          <div className="grid gap-2">
             <Label htmlFor="call-date">
               <Trans>Target date</Trans>
             </Label>
@@ -185,7 +393,7 @@ export function DoctorCallRequestsPage({ spaceId }: { spaceId: string }) {
               onChange={(event) => setDate(event.target.value)}
             />
           </div>
-          <div className="space-y-2">
+          <div className="grid gap-2">
             <Label htmlFor="call-kind">
               <Trans>Request category</Trans>
             </Label>
@@ -205,14 +413,13 @@ export function DoctorCallRequestsPage({ spaceId }: { spaceId: string }) {
               ]}
             />
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-3 sm:col-span-2">
-            <p className="text-sm text-muted-foreground">
-              <Trans>Up to 5 requests per month.</Trans>
-            </p>
-            <Button type="submit" disabled={!name.trim() || !date || !kind}>
-              <Trans>Submit request</Trans>
-            </Button>
-          </div>
+          <Button
+            type="submit"
+            className="justify-self-start"
+            disabled={!name.trim() || !date || !kind}
+          >
+            <Trans>Submit request</Trans>
+          </Button>
         </fieldset>
       </form>
       {error && (
@@ -262,16 +469,16 @@ export function DoctorCallRequestsPage({ spaceId }: { spaceId: string }) {
                         <RequestKind kind={privateEntry.request.kind} />
                       </span>
                       <Button
-                        variant="ghost"
-                        size="sm"
-                        className="ms-auto"
+                        variant="destructive"
+                        className="ms-auto border-destructive/30"
                         disabled={busy}
                         onClick={() =>
-                          void run(async (signal, visit) => {
+                          void run(async (signal) => {
                             await callRequestApi(
                               `${base}/requests/${encodeURIComponent(row.id)}/delete`,
                               {
                                 body: { withdrawalToken: privateEntry.withdrawalToken },
+                                sessionToken,
                                 signal,
                               },
                             );
@@ -284,10 +491,11 @@ export function DoctorCallRequestsPage({ spaceId }: { spaceId: string }) {
                               next.delete(row.id);
                               return next;
                             });
-                            if (visit === pageVisit.current) setNotice(t`Request withdrawn.`);
+                            setNotice(t`Request withdrawn.`);
                           })
                         }
                       >
+                        <Undo2 aria-hidden="true" data-icon="inline-start" />
                         <Trans>Withdraw</Trans>
                       </Button>
                     </div>
@@ -302,7 +510,7 @@ export function DoctorCallRequestsPage({ spaceId }: { spaceId: string }) {
           </p>
         ) : null}
       </section>
-    </Page>
+    </>
   );
 }
 
@@ -313,7 +521,7 @@ export function ManagerCallRequestsPage() {
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState<"link" | "table" | null>(null);
+  const [copied, setCopied] = useState(false);
   const pageSignal = usePageSignal();
   const view = loaded?.month === month ? loaded : null;
   const groups = groupCallRequests(view?.requests ?? []);
@@ -322,7 +530,7 @@ export function ManagerCallRequestsPage() {
     const controller = new AbortController();
     setLoadError("");
     setError("");
-    setCopied(null);
+    setCopied(false);
     void callRequestApi<CallRequestManagerView>(`/manage?month=${month}`, {
       manager: true,
       signal: controller.signal,
@@ -341,7 +549,7 @@ export function ManagerCallRequestsPage() {
     if (!signal || busy) return;
     setBusy(true);
     setError("");
-    setCopied(null);
+    setCopied(false);
     try {
       await action(signal);
     } catch (cause) {
@@ -366,26 +574,8 @@ export function ManagerCallRequestsPage() {
         <h1 className="min-w-32 flex-1 text-xl font-semibold tracking-tight">
           <Trans>Call request management</Trans>
         </h1>
-        <Button
-          type="button"
-          variant="outline"
-          disabled={!view || busy}
-          onClick={() =>
-            void run(async (signal) => {
-              if (!view) return;
-              const url = new URL(
-                `/call-requests/${encodeURIComponent(view.spaceId)}`,
-                window.location.origin,
-              );
-              await navigator.clipboard.writeText(url.href);
-              if (!signal.aborted) setCopied("link");
-            })
-          }
-        >
-          {copied === "link" ? <Check size={15} /> : <Link2 size={15} />}
-          <Trans>Copy submission link</Trans>
-        </Button>
       </header>
+      <CallRequestPortalSettings />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Input
           type="month"
@@ -409,11 +599,11 @@ export function ManagerCallRequestsPage() {
           onClick={() =>
             void run(async (signal) => {
               await navigator.clipboard.writeText(callMonthText(groups));
-              if (!signal.aborted) setCopied("table");
+              if (!signal.aborted) setCopied(true);
             })
           }
         >
-          {copied === "table" ? <Check size={15} /> : <Copy size={15} />}
+          {copied ? <Check size={15} /> : <Copy size={15} />}
           <Trans>Copy month table</Trans>
         </Button>
       </div>

@@ -147,14 +147,14 @@ function pageAppSignIn(pathname: string, search: string): string {
 
 export function App() {
   const loadRemoteImages = remoteImagesPreference.use();
-  const callRequestSpace = useMatch("/call-requests/:spaceId")?.params.spaceId;
+  const callRequestPortal = useMatch("/call-requests/:portalId")?.params.portalId;
   return (
     <RemoteImagesContext.Provider value={loadRemoteImages}>
       <LinkFaviconsContext.Provider value={linkFavicons}>
         <ErrorBoundary fallback={<AppFailed />}>
-          {callRequestSpace ? (
+          {callRequestPortal ? (
             <Suspense fallback={<PageLoading />}>
-              <DoctorCallRequestsPage key={callRequestSpace} spaceId={callRequestSpace} />
+              <DoctorCallRequestsPage key={callRequestPortal} portalId={callRequestPortal} />
             </Suspense>
           ) : window.location.pathname === SSO_CALLBACK_PATH ? (
             <SsoCallbackPage />

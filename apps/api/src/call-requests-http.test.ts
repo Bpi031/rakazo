@@ -14,18 +14,35 @@ const actor: Actor = {
 const item = { id: "entry", name: "Ada Chan", submittedAt: "2026-12-01T07:35:00.000Z" };
 const entry = { ...item, date: "2026-12-20", kind: "prefer_round" as const };
 const withdrawalToken = "a".repeat(64);
+const portal = { id: "a".repeat(48), spaceId: actor.spaceId, username: "Doctors" };
+const sessionToken = "portal-session-token";
+const headers = { authorization: `Bearer ${sessionToken}` };
 
 function fixture(signedIn = true) {
   const app = new Hono();
   const service = {
-    list: vi.fn(async (_spaceId: string) => ({ requests: [item] })),
-    submit: vi.fn(async (_spaceId: string, _body: unknown) => ({
+    portal: vi.fn(async (_actor: Actor) => ({ portal })),
+    createPortal: vi.fn(async (_actor: Actor, _body: unknown) => ({
+      view: { portal },
+      created: true,
+    })),
+    portalPassword: vi.fn(async (_actor: Actor) => ({ password: "portal-test-password" })),
+    changePortalPassword: vi.fn(async (_actor: Actor, _body: unknown) => ({
+      password: "portal-test-updated",
+    })),
+    signInPortal: vi.fn(async (_portalId: string, _body: unknown, _ip?: string) => ({
+      sessionToken,
+    })),
+    list: vi.fn(async (_portalId: string, _session?: string) => ({ requests: [item] })),
+    submit: vi.fn(async (_portalId: string, _session: string | undefined, _body: unknown) => ({
       request: entry,
       withdrawalToken,
     })),
-    withdraw: vi.fn(async (_spaceId: string, _id: string, _body: unknown) => ({
-      ok: true as const,
-    })),
+    withdraw: vi.fn(
+      async (_portalId: string, _session: string | undefined, _id: string, _body: unknown) => ({
+        ok: true as const,
+      }),
+    ),
     manage: vi.fn(async (_actor: Actor, month: string) => ({
       spaceId: actor.spaceId,
       month,
@@ -39,7 +56,8 @@ function fixture(signedIn = true) {
     actor: session,
     webOrigin: origin,
   });
-  const get = (path: string) => app.request(`/api/call-requests/${path}`);
+  const get = (path: string, options = {}) =>
+    app.request(`/api/call-requests/${path}`, { headers: options });
   const post = (path: string, body: unknown = {}, headers = {}) =>
     app.request(`/api/call-requests/${path}`, {
       method: "POST",
@@ -50,25 +68,42 @@ function fixture(signedIn = true) {
 }
 
 describe("call request HTTP boundary", () => {
-  it("allows anonymous application and has no email, edit, or private retrieval endpoint", async () => {
+  it("rejects old anonymous routes and requires bearer authorization for each doctor operation", async () => {
     const { get, post, service, session } = fixture(false);
     const input = { name: "Ada Chan", date: "2026-12-20", kind: "prefer_round" };
-    const saved = await post("clinic/requests", input);
+    expect((await get(actor.spaceId)).status).toBe(401);
+    expect((await get(portal.id)).status).toBe(401);
+    expect((await post(`${portal.id}/requests`, input)).status).toBe(401);
+    expect((await post(`${portal.id}/requests/entry/delete`, { withdrawalToken })).status).toBe(
+      401,
+    );
+    expect(service.list).not.toHaveBeenCalled();
+    expect(service.submit).not.toHaveBeenCalled();
+    expect(service.withdraw).not.toHaveBeenCalled();
+
+    const credentials = { username: "Doctors", password: "portal-test-password" };
+    const signedIn = await post(`${portal.id}/sign-in`, credentials);
+    expect(await signedIn.json()).toEqual({ sessionToken });
+    expect(service.signInPortal).toHaveBeenCalledWith(portal.id, credentials, undefined);
+    expect(signedIn.headers.get("cache-control")).toBe("no-store");
+    expect(signedIn.headers.get("set-cookie")).toBeNull();
+    const saved = await post(`${portal.id}/requests`, input, headers);
     expect(saved.status).toBe(201);
     expect(await saved.json()).toEqual({ request: entry, withdrawalToken });
     expect(saved.headers.get("cache-control")).toBe("no-store");
     expect(saved.headers.get("set-cookie")).toBeNull();
-    const listed = await get("clinic");
+    const listed = await get(portal.id, headers);
     expect(await listed.json()).toEqual({ requests: [item] });
     expect(listed.headers.get("cache-control")).toBe("no-store");
-    expect((await get("clinic/requests/entry")).status).toBe(404);
-    expect((await post("clinic/requests/entry", input)).status).toBe(404);
-    expect((await post("clinic/code", { email: "doctor@example.test" })).status).toBe(404);
+    expect((await get(`${portal.id}/requests/entry`, headers)).status).toBe(404);
+    expect((await post(`${portal.id}/requests/entry`, input, headers)).status).toBe(404);
+    expect((await post(`${portal.id}/code`, { email: "doctor@example.test" })).status).toBe(404);
     expect(
-      (await post("clinic/verify", { email: "doctor@example.test", code: "123456" })).status,
+      (await post(`${portal.id}/verify`, { email: "doctor@example.test", code: "123456" })).status,
     ).toBe(404);
     expect(session).not.toHaveBeenCalled();
-    expect(service.submit).toHaveBeenCalledWith("clinic", input);
+    expect(service.list).toHaveBeenCalledWith(portal.id, sessionToken);
+    expect(service.submit).toHaveBeenCalledWith(portal.id, sessionToken, input);
   });
 
   it("protects manager operations and passes the scope from the signed-in actor", async () => {
@@ -89,13 +124,40 @@ describe("call request HTTP boundary", () => {
     expect(service.managerRemove).toHaveBeenCalledWith(actor, "entry");
   });
 
-  it("passes only the URL Space, row ID and submitted capability to public withdrawals", async () => {
+  it("restricts portal and password management to a signed-in Rakazo actor", async () => {
+    const anonymous = fixture(false);
+    expect((await anonymous.get("manage/portal/password", headers)).status).toBe(401);
+    expect((await anonymous.post("manage/portal", { username: "Doctors" }, headers)).status).toBe(
+      401,
+    );
+    expect(anonymous.service.portalPassword).not.toHaveBeenCalled();
+    expect(anonymous.service.createPortal).not.toHaveBeenCalled();
+
+    const { get, post, service } = fixture();
+    const created = await post("manage/portal", { username: "Doctors" });
+    expect(created.status).toBe(201);
+    expect(await created.json()).toEqual({ portal });
+    expect(service.createPortal).toHaveBeenCalledWith(actor, { username: "Doctors" });
+    expect(await (await get("manage/portal")).json()).toEqual({ portal });
+    expect(service.portal).toHaveBeenCalledWith(actor);
+    const password = await get("manage/portal/password");
+    expect(password.headers.get("cache-control")).toBe("no-store");
+    expect(await password.json()).toEqual({ password: "portal-test-password" });
+    expect(service.portalPassword).toHaveBeenCalledWith(actor);
+    expect(await (await post("manage/portal/password", {})).json()).toEqual({
+      password: "portal-test-updated",
+    });
+    expect(service.changePortalPassword).toHaveBeenCalledWith(actor, {});
+  });
+
+  it("passes the portal, bearer token, row ID and submitted capability to withdrawals", async () => {
     const { post, service } = fixture(false);
     expect(
-      (await post("clinic/requests/entry/delete", { withdrawalToken }, { cookie: "name=Ada" }))
-        .status,
+      (await post(`${portal.id}/requests/entry/delete`, { withdrawalToken }, headers)).status,
     ).toBe(200);
-    expect(service.withdraw).toHaveBeenCalledWith("clinic", "entry", { withdrawalToken });
+    expect(service.withdraw).toHaveBeenCalledWith(portal.id, sessionToken, "entry", {
+      withdrawalToken,
+    });
   });
 
   it("rejects missing or foreign origins and non-JSON requests before invoking writes", async () => {
@@ -115,17 +177,19 @@ describe("call request HTTP boundary", () => {
 
   it("bounds write bodies and does not leak unexpected errors", async () => {
     const { app, post, service } = fixture();
-    expect((await post("clinic/requests", { name: "x".repeat(8192) })).status).toBe(400);
-    const malformed = await app.request("/api/call-requests/clinic/requests", {
+    expect((await post(`${portal.id}/requests`, { name: "x".repeat(8192) }, headers)).status).toBe(
+      400,
+    );
+    const malformed = await app.request(`/api/call-requests/${portal.id}/requests`, {
       method: "POST",
-      headers: { origin, "content-type": "application/json" },
+      headers: { origin, "content-type": "application/json", ...headers },
       body: "{",
     });
     expect(malformed.status).toBe(400);
     expect(service.submit).not.toHaveBeenCalled();
 
     service.submit.mockRejectedValueOnce(new Error("private database connection"));
-    const response = await post("clinic/requests", {});
+    const response = await post(`${portal.id}/requests`, {}, headers);
     expect(response.status).toBe(500);
     expect(await response.text()).not.toContain("private database");
   });
@@ -137,8 +201,14 @@ describe("call request HTTP boundary", () => {
       new CallRequestError(409, "A maximum of 5 requests is allowed per month"),
     );
     service.withdraw.mockRejectedValueOnce(new CallRequestError(404, "Request not found"));
-    expect((await get("clinic")).status).toBe(404);
-    expect((await post("clinic/requests")).status).toBe(409);
-    expect((await post("clinic/requests/entry/delete", { withdrawalToken })).status).toBe(404);
+    service.signInPortal.mockRejectedValueOnce(new CallRequestError(429, "Too many attempts", 45));
+    expect((await get(portal.id, headers)).status).toBe(404);
+    expect((await post(`${portal.id}/requests`, {}, headers)).status).toBe(409);
+    expect(
+      (await post(`${portal.id}/requests/entry/delete`, { withdrawalToken }, headers)).status,
+    ).toBe(404);
+    const limited = await post(`${portal.id}/sign-in`, { username: "Doctors", password: "wrong" });
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).toBe("45");
   });
 });

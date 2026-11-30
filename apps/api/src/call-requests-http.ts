@@ -3,11 +3,21 @@ import { getLogger } from "@rakazo/logging";
 import type { Context, Hono } from "hono";
 import type { CallRequestService } from "./call-requests.js";
 import { CallRequestError } from "./call-requests.js";
+import { requestClientIp } from "./http/client-ip.js";
 import { isAllowedWebOrigin } from "./web-origins.js";
 
 type Service = Pick<
   CallRequestService,
-  "list" | "submit" | "withdraw" | "manage" | "managerRemove"
+  | "list"
+  | "submit"
+  | "withdraw"
+  | "manage"
+  | "managerRemove"
+  | "portal"
+  | "createPortal"
+  | "portalPassword"
+  | "changePortalPassword"
+  | "signInPortal"
 >;
 
 async function jsonBody(c: Context): Promise<unknown> {
@@ -64,6 +74,15 @@ export function mountCallRequestHttp(
         if (!actor) return c.json({ error: "Sign in required" }, 401);
         if (method === "GET" && route === "manage")
           return c.json(await deps.service.manage(actor, c.req.query("month") ?? ""));
+        if (route === "manage/portal") {
+          if (method === "GET") return c.json(await deps.service.portal(actor));
+          const { view, created } = await deps.service.createPortal(actor, await jsonBody(c));
+          return c.json(view, created ? 201 : 200);
+        }
+        if (route === "manage/portal/password") {
+          if (method === "GET") return c.json(await deps.service.portalPassword(actor));
+          return c.json(await deps.service.changePortalPassword(actor, await jsonBody(c)));
+        }
         const remove = /^manage\/requests\/([A-Za-z0-9_-]{1,160})\/delete$/.exec(route);
         if (method === "POST" && remove?.[1]) {
           await jsonBody(c);
@@ -72,20 +91,34 @@ export function mountCallRequestHttp(
         return c.json({ error: "Not found" }, 404);
       }
 
-      const publicRoute =
+      const signIn = /^([A-Za-z0-9_-]{1,160})\/sign-in$/.exec(route);
+      if (method === "POST" && signIn?.[1])
+        return c.json(
+          await deps.service.signInPortal(signIn[1], await jsonBody(c), requestClientIp(c)),
+        );
+
+      const doctorRoute =
         /^([A-Za-z0-9_-]{1,160})(?:\/requests(?:\/([A-Za-z0-9_-]{1,160})\/delete)?)?$/.exec(route);
-      const spaceId = publicRoute?.[1];
-      if (spaceId && method === "GET" && route === spaceId)
-        return c.json(await deps.service.list(spaceId));
-      if (spaceId && method === "POST" && route !== spaceId) {
+      const portalId = doctorRoute?.[1];
+      if (!portalId) return c.json({ error: "Not found" }, 404);
+      const sessionToken = /^Bearer (\S{1,120})$/i.exec(c.req.header("authorization") ?? "")?.[1];
+      if (!sessionToken) return c.json({ error: "Sign in to the doctor submission page" }, 401);
+      if (method === "GET" && route === portalId)
+        return c.json(await deps.service.list(portalId, sessionToken));
+      if (method === "POST" && route !== portalId) {
         const body = await jsonBody(c);
-        const requestId = publicRoute?.[2];
-        if (requestId) return c.json(await deps.service.withdraw(spaceId, requestId, body));
-        return c.json(await deps.service.submit(spaceId, body), 201);
+        const requestId = doctorRoute?.[2];
+        if (requestId)
+          return c.json(await deps.service.withdraw(portalId, sessionToken, requestId, body));
+        return c.json(await deps.service.submit(portalId, sessionToken, body), 201);
       }
       return c.json({ error: "Not found" }, 404);
     } catch (error) {
-      if (error instanceof CallRequestError) return c.json({ error: error.message }, error.status);
+      if (error instanceof CallRequestError) {
+        if (error.retryAfterSeconds !== undefined)
+          c.header("retry-after", String(error.retryAfterSeconds));
+        return c.json({ error: error.message }, error.status);
+      }
       if (error instanceof Error && error.name === "ZodError")
         return c.json({ error: "Check the request fields" }, 400);
       getLogger().error("Unexpected call request failure");
