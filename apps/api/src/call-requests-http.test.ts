@@ -51,11 +51,7 @@ function fixture(signedIn = true) {
     managerRemove: vi.fn(async (_actor: Actor, _id: string) => ({ ok: true as const })),
   };
   const session = vi.fn(async () => (signedIn ? actor : null));
-  mountCallRequestHttp(app, {
-    service,
-    actor: session,
-    webOrigin: origin,
-  });
+  mountCallRequestHttp(app, { service, actor: session }, { webOrigin: origin });
   const get = (path: string, options = {}) =>
     app.request(`/api/call-requests/${path}`, { headers: options });
   const post = (path: string, body: unknown = {}, headers = {}) =>

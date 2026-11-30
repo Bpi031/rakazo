@@ -31,6 +31,8 @@ import {
   groupCallRequests,
 } from "../lib/call-requests";
 import { loadUiCatalog } from "../lib/locale/i18n";
+import type { SaveScope } from "../lib/query/query";
+import { useManagedOperation } from "../lib/query/use-managed-operation";
 import { useEventListener } from "../lib/use-event-listener";
 import { CallRequestPortalSettings } from "./call-requests/PortalSettings";
 
@@ -131,7 +133,8 @@ function DoctorCallRequestsPortal({
   const [error, setError] = useState<"credentials" | "rate-limit" | "expired" | "other" | null>(
     null,
   );
-  const [busy, setBusy] = useState(false);
+  const signIn = useManagedOperation();
+  const busy = signIn.pending;
   const signInAttempt = useRef<AbortController | null>(null);
   useEffect(() => () => signInAttempt.current?.abort(), []);
   const clearExpiredSession = useCallback(() => {
@@ -146,37 +149,35 @@ function DoctorCallRequestsPortal({
       setSessionToken(null);
       setUsername("");
       setPassword("");
-      setBusy(false);
       setError(null);
     });
   });
 
-  async function signIn() {
-    if (signInAttempt.current) return;
-    const controller = new AbortController();
-    signInAttempt.current = controller;
-    setBusy(true);
-    setError(null);
-    try {
-      const response = await callRequestApi<CallRequestPortalSignIn>(`${base}/sign-in`, {
-        body: { username, password },
-        signal: controller.signal,
-      });
-      if (!controller.signal.aborted) {
-        setSessionToken(response.sessionToken);
-        setPassword("");
+  function submitSignIn() {
+    signIn.run(async (scope) => {
+      const controller = new AbortController();
+      signInAttempt.current = controller;
+      setError(null);
+      try {
+        const response = await callRequestApi<CallRequestPortalSignIn>(`${base}/sign-in`, {
+          body: { username, password },
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted && scope.isCurrent()) {
+          setSessionToken(response.sessionToken);
+          setPassword("");
+        }
+      } catch (cause) {
+        if (!controller.signal.aborted && scope.isCurrent()) {
+          const status = cause instanceof CallRequestApiError ? cause.status : undefined;
+          if (status === 401) setError("credentials");
+          else if (status === 429) setError("rate-limit");
+          else setError("other");
+        }
+      } finally {
+        signInAttempt.current = null;
       }
-    } catch (cause) {
-      if (!controller.signal.aborted) {
-        const status = cause instanceof CallRequestApiError ? cause.status : undefined;
-        if (status === 401) setError("credentials");
-        else if (status === 429) setError("rate-limit");
-        else setError("other");
-      }
-    } finally {
-      signInAttempt.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
+    });
   }
 
   return (
@@ -217,7 +218,7 @@ function DoctorCallRequestsPortal({
             className="mx-auto w-full max-w-md space-y-4 rounded-xl border border-border bg-card p-4 sm:p-5"
             onSubmit={(event) => {
               event.preventDefault();
-              if (username.trim() && password) void signIn();
+              if (username.trim() && password) submitSignIn();
             }}
           >
             <div className="space-y-2">
@@ -287,7 +288,8 @@ function DoctorRequestForm({
   const [kind, setKind] = useState<CallRequestKind | "">("");
   const [loading, setLoading] = useState(true);
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const write = useManagedOperation();
+  const busy = write.pending;
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const pageSignal = usePageSignal();
@@ -321,19 +323,18 @@ function DoctorRequestForm({
     return () => controller.abort();
   }, [base, loadAttempt, sessionToken, showRequestError]);
 
-  async function run(action: (signal: AbortSignal) => Promise<void>) {
+  function run(action: (signal: AbortSignal, scope: SaveScope) => Promise<void>) {
     const signal = pageSignal.current?.signal;
-    if (!signal || busy) return;
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      await action(signal);
-    } catch (cause) {
-      if (!signal.aborted) showRequestError(cause);
-    } finally {
-      if (!signal.aborted) setBusy(false);
-    }
+    if (!signal) return;
+    write.run(async (scope) => {
+      setError("");
+      setNotice("");
+      try {
+        await action(signal, scope);
+      } catch (cause) {
+        if (!signal.aborted && scope.isCurrent()) showRequestError(cause);
+      }
+    });
   }
 
   return (
@@ -344,13 +345,13 @@ function DoctorRequestForm({
         onSubmit={(event) => {
           event.preventDefault();
           if (!requests || !name.trim() || !date || !kind) return;
-          void run(async (signal) => {
+          run(async (signal, scope) => {
             const response = await callRequestApi<CallRequestSubmitted>(`${base}/requests`, {
               body: { name, date, kind },
               sessionToken,
               signal,
             });
-            if (signal.aborted) return;
+            if (signal.aborted || !scope.isCurrent()) return;
             const { id, name: submittedName, submittedAt } = response.request;
             setRequests((previous) => [
               { id, name: submittedName, submittedAt },
@@ -473,7 +474,7 @@ function DoctorRequestForm({
                         className="ms-auto border-destructive/30"
                         disabled={busy}
                         onClick={() =>
-                          void run(async (signal) => {
+                          run(async (signal, scope) => {
                             await callRequestApi(
                               `${base}/requests/${encodeURIComponent(row.id)}/delete`,
                               {
@@ -482,7 +483,7 @@ function DoctorRequestForm({
                                 signal,
                               },
                             );
-                            if (signal.aborted) return;
+                            if (signal.aborted || !scope.isCurrent()) return;
                             setRequests(
                               (previous) => previous?.filter(({ id }) => id !== row.id) ?? [],
                             );
@@ -520,7 +521,8 @@ export function ManagerCallRequestsPage() {
   const [loaded, setLoaded] = useState<CallRequestManagerView | null>(null);
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const write = useManagedOperation();
+  const busy = write.pending;
   const [copied, setCopied] = useState(false);
   const pageSignal = usePageSignal();
   const view = loaded?.month === month ? loaded : null;
@@ -544,21 +546,20 @@ export function ManagerCallRequestsPage() {
     return () => controller.abort();
   }, [month]);
 
-  async function run(action: (signal: AbortSignal) => Promise<void>) {
+  function run(action: (signal: AbortSignal, scope: SaveScope) => Promise<void>) {
     const signal = pageSignal.current?.signal;
-    if (!signal || busy) return;
-    setBusy(true);
-    setError("");
-    setCopied(false);
-    try {
-      await action(signal);
-    } catch (cause) {
-      if (!signal.aborted) {
-        setError(cause instanceof Error ? cause.message : t`The request could not be completed.`);
+    if (!signal) return;
+    write.run(async (scope) => {
+      setError("");
+      setCopied(false);
+      try {
+        await action(signal, scope);
+      } catch (cause) {
+        if (!signal.aborted && scope.isCurrent()) {
+          setError(cause instanceof Error ? cause.message : t`The request could not be completed.`);
+        }
       }
-    } finally {
-      if (!signal.aborted) setBusy(false);
-    }
+    });
   }
 
   return (
@@ -597,9 +598,9 @@ export function ManagerCallRequestsPage() {
           type="button"
           disabled={!groups.length || busy}
           onClick={() =>
-            void run(async (signal) => {
+            run(async (signal, scope) => {
               await navigator.clipboard.writeText(callMonthText(groups));
-              if (!signal.aborted) setCopied(true);
+              if (!signal.aborted && scope.isCurrent()) setCopied(true);
             })
           }
         >
@@ -658,10 +659,11 @@ export function ManagerCallRequestsPage() {
                     </td>
                     <td className="py-3 pe-3 align-top">
                       <RequestKind kind={row.kind} />
-                      {row.legacy && (row.legacy.shift || row.legacy.text) && (
-                        <p className="break-words text-muted-foreground">
-                          {[row.legacy.shift, row.legacy.text].filter(Boolean).join(" · ")}
-                        </p>
+                      {row.legacy?.shift && (
+                        <p className="break-words text-muted-foreground">{row.legacy.shift}</p>
+                      )}
+                      {row.legacy?.text && (
+                        <p className="break-words text-muted-foreground">{row.legacy.text}</p>
                       )}
                     </td>
                     <td className="py-1.5 align-top">
@@ -672,12 +674,12 @@ export function ManagerCallRequestsPage() {
                         disabled={busy}
                         aria-label={t`Delete request from ${row.name} for ${row.date}`}
                         onClick={() =>
-                          void run(async (signal) => {
+                          run(async (signal, scope) => {
                             await callRequestApi(
                               `/manage/requests/${encodeURIComponent(row.id)}/delete`,
-                              { manager: true, body: {}, signal },
+                              { manager: true, body: {}, signal, spaceId: scope.spaceId },
                             );
-                            if (signal.aborted) return;
+                            if (signal.aborted || !scope.isCurrent()) return;
                             setLoaded(
                               (previous) =>
                                 previous && {

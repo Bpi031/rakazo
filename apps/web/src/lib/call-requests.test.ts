@@ -8,9 +8,9 @@ import {
 } from "./call-requests";
 
 vi.mock("./query/rpc", () => ({
-  withSpaceHeaders: (headers: Headers) => {
+  withSpaceHeaders: (headers: Headers, spaceId = "selected-space") => {
     const next = new Headers(headers);
-    next.set("x-rakazo-space-id", "selected-space");
+    if (spaceId) next.set("x-rakazo-space-id", spaceId);
     return next;
   },
 }));
@@ -38,6 +38,18 @@ it("keeps public requests independent from Rakazo session credentials and Space"
     cache: "no-store",
     method: "GET",
   });
+});
+
+it("sends a manager write to its captured Space", async () => {
+  const fetch = vi.fn().mockImplementation(async () => Response.json({ ok: true }));
+  vi.stubGlobal("fetch", fetch);
+  await callRequestApi("/manage/requests/one/delete", {
+    manager: true,
+    body: {},
+    spaceId: "original-space",
+  });
+  const options = fetch.mock.calls[0]![1] as RequestInit;
+  expect(new Headers(options.headers).get("x-rakazo-space-id")).toBe("original-space");
 });
 
 it("preserves HTTP error status and rejects non-JSON proxy responses", async () => {

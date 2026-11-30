@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import type { CallRequestSubmitted } from "@rakazo/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -87,7 +88,9 @@ it("discards the login and private request details in the back-forward cache", a
   await act(async () =>
     root.render(
       <StrictMode>
-        <DoctorCallRequestsPage portalId="clinic" />
+        <QueryClientProvider client={new QueryClient()}>
+          <DoctorCallRequestsPage portalId="clinic" />
+        </QueryClientProvider>
       </StrictMode>,
     ),
   );

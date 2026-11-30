@@ -867,12 +867,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       (await auth.api.verifyPassword({ body: { password }, headers: request.headers })).status ===
       true,
   });
-  mountCallRequestHttp(app, {
-    service: callRequests,
-    actor: sessionActor,
-    webOrigin: env.webOrigin,
-    additionalWebOrigins: env.additionalWebOrigins,
-  });
+  mountCallRequestHttp(app, { service: callRequests, actor: sessionActor }, env);
   mountRpcRoute(app, router, requestSession, env);
   mountBotAccess(app, { prisma, auth, router, jobs, encryptionKey: env.encryptionKey });
   mountAccountExportRoute(app, { prisma, auth, artifacts, home });

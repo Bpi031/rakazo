@@ -8,15 +8,18 @@ import { Button, Dialog, DialogContent, DialogTitle, Input, Label, Skeleton } fr
 import { Check, KeyRound, Link2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { CallRequestApiError, callRequestApi } from "../../lib/call-requests";
+import type { SaveScope } from "../../lib/query/query";
+import { useManagedOperation } from "../../lib/query/use-managed-operation";
 
 const portalRoute = "/manage/portal";
 
-async function copyPassword(signal: AbortSignal) {
+async function copyPassword(signal: AbortSignal, spaceId: string | null) {
   const clipboard = navigator.clipboard;
   if (!clipboard) throw new Error("Clipboard access is unavailable.");
   const password = callRequestApi<CallRequestPortalPassword>(`${portalRoute}/password`, {
     manager: true,
     signal,
+    spaceId,
   }).then((result) => result.password);
   if (typeof ClipboardItem === "function" && typeof clipboard.write === "function") {
     // Start clipboard access in the click handler, even when retrieving the password takes time.
@@ -35,7 +38,8 @@ export function CallRequestPortalSettings() {
   const [loadError, setLoadError] = useState("");
   const [available, setAvailable] = useState(true);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const write = useManagedOperation();
+  const busy = write.pending;
   const [dialog, setDialog] = useState<"generate" | "password" | null>(null);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -79,32 +83,32 @@ export function CallRequestPortalSettings() {
     setPassword("");
   }
 
-  async function run(task: (signal: AbortSignal) => Promise<void>) {
-    if (action.current) return;
-    const controller = new AbortController();
-    action.current = controller;
-    setBusy(true);
-    setError("");
-    setNotice(null);
-    try {
-      await task(controller.signal);
-    } catch (cause) {
-      if (!controller.signal.aborted)
-        setError(cause instanceof Error ? cause.message : t`The request could not be completed.`);
-    } finally {
-      action.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
+  function run(task: (signal: AbortSignal, scope: SaveScope) => Promise<void>) {
+    write.run(async (scope) => {
+      const controller = new AbortController();
+      action.current = controller;
+      setError("");
+      setNotice(null);
+      try {
+        await task(controller.signal, scope);
+      } catch (cause) {
+        if (!controller.signal.aborted && scope.isCurrent())
+          setError(cause instanceof Error ? cause.message : t`The request could not be completed.`);
+      } finally {
+        if (action.current === controller) action.current = null;
+      }
+    });
   }
 
   function generate() {
-    void run(async (signal) => {
+    run(async (signal, scope) => {
       const result = await callRequestApi<CallRequestPortalView>(portalRoute, {
         manager: true,
         body: { username },
         signal,
+        spaceId: scope.spaceId,
       });
-      if (!signal.aborted) {
+      if (!signal.aborted && scope.isCurrent()) {
         setPortal(result.portal);
         openDialog(null);
       }
@@ -112,13 +116,14 @@ export function CallRequestPortalSettings() {
   }
 
   function changePassword(next: string | undefined) {
-    void run(async (signal) => {
+    run(async (signal, scope) => {
       await callRequestApi<CallRequestPortalPassword>(`${portalRoute}/password`, {
         manager: true,
         body: next === undefined ? {} : { password: next },
         signal,
+        spaceId: scope.spaceId,
       });
-      if (!signal.aborted) {
+      if (!signal.aborted && scope.isCurrent()) {
         openDialog(null);
         setNotice("updated");
       }
@@ -161,13 +166,13 @@ export function CallRequestPortalSettings() {
               size="sm"
               disabled={busy}
               onClick={() =>
-                void run(async (signal) => {
+                run(async (signal, scope) => {
                   const url = new URL(
                     `/call-requests/${encodeURIComponent(portal.id)}`,
                     window.location.origin,
                   );
                   await navigator.clipboard.writeText(url.href);
-                  if (!signal.aborted) setNotice("link");
+                  if (!signal.aborted && scope.isCurrent()) setNotice("link");
                 })
               }
             >
@@ -179,9 +184,9 @@ export function CallRequestPortalSettings() {
               size="sm"
               disabled={busy}
               onClick={() =>
-                void run(async (signal) => {
-                  await copyPassword(signal);
-                  if (!signal.aborted) setNotice("password");
+                run(async (signal, scope) => {
+                  await copyPassword(signal, scope.spaceId);
+                  if (!signal.aborted && scope.isCurrent()) setNotice("password");
                 })
               }
             >

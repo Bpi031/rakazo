@@ -12,7 +12,13 @@ export class CallRequestApiError extends Error {
 
 export async function callRequestApi<T>(
   route: string,
-  options: { body?: unknown; manager?: boolean; sessionToken?: string; signal?: AbortSignal } = {},
+  options: {
+    body?: unknown;
+    manager?: boolean;
+    sessionToken?: string;
+    signal?: AbortSignal;
+    spaceId?: string | null;
+  } = {},
 ): Promise<T> {
   const headers = new Headers(
     options.body === undefined ? {} : { "content-type": "application/json" },
@@ -22,7 +28,7 @@ export async function callRequestApi<T>(
     method: options.body === undefined ? "GET" : "POST",
     credentials: options.manager ? "include" : "omit",
     cache: "no-store",
-    headers: options.manager ? withSpaceHeaders(headers) : headers,
+    headers: options.manager ? withSpaceHeaders(headers, options.spaceId) : headers,
     signal: options.signal,
     ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
   });

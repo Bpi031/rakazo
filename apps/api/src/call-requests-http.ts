@@ -4,6 +4,7 @@ import type { Context, Hono } from "hono";
 import type { CallRequestService } from "./call-requests.js";
 import { CallRequestError } from "./call-requests.js";
 import { requestClientIp } from "./http/client-ip.js";
+import type { WebOrigins } from "./web-origins.js";
 import { isAllowedWebOrigin } from "./web-origins.js";
 
 type Service = Pick<
@@ -51,9 +52,8 @@ export function mountCallRequestHttp(
   deps: {
     service: Service;
     actor: (request: Request) => Promise<Actor | null>;
-    webOrigin: string;
-    additionalWebOrigins?: readonly string[];
   },
+  origins: WebOrigins,
 ) {
   app.all("/api/call-requests/*", async (c) => {
     c.header("cache-control", "no-store");
@@ -64,7 +64,7 @@ export function mountCallRequestHttp(
         return c.json({ error: "Method not allowed" }, 405);
       if (
         method === "POST" &&
-        (!isAllowedWebOrigin(c.req.header("origin"), deps) ||
+        (!isAllowedWebOrigin(c.req.header("origin"), origins) ||
           c.req.header("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
       )
         return c.json({ error: "Same-origin JSON operation required" }, 403);
