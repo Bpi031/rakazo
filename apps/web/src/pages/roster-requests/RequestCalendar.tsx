@@ -1,7 +1,17 @@
-import type { RosterDoctorView, RosterRequestItem } from "@rakazo/contracts";
+import type {
+  RosterDoctorView,
+  RosterPrivateRequestItem,
+  RosterRequestItem,
+} from "@rakazo/contracts";
 import { rosterMonth } from "@rakazo/contracts";
 import { Button } from "@rakazo/ui-web";
-import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@rakazo/ui-web/components/ui/tooltip";
+import { CalendarDays, Check, ChevronLeft, ChevronRight } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 
 const week = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -42,11 +52,11 @@ export function calendarDays(month: string) {
   });
 }
 
-export function requestsByDay(
+export function requestsByDay<T extends RosterRequestItem>(
   days: ReturnType<typeof calendarDays>,
-  requests: readonly RosterRequestItem[],
+  requests: readonly T[],
 ) {
-  const daily = new Map<string, RosterRequestItem[]>();
+  const daily = new Map<string, T[]>();
   for (const item of days) {
     if (!item.inMonth) continue;
     daily.set(
@@ -57,16 +67,21 @@ export function requestsByDay(
   return daily;
 }
 
-const noRows: RosterRequestItem[] = [];
+const noRows: RosterPrivateRequestItem[] = [];
 const noCounts: RosterDoctorView["onCallCounts"] = [];
 
 type Kind = RosterRequestItem["kind"];
+type Status = RosterRequestItem["status"];
 type View = {
   kindLabels: Record<Kind, string>;
-  statusLabels: Record<RosterRequestItem["status"], string>;
+  statusLabels: Record<Status, string>;
 } & (
-  | { mode: "doctor"; counts: RosterDoctorView["onCallCounts"]; ownRequests: RosterRequestItem[] }
-  | { mode: "manager"; requests: RosterRequestItem[] }
+  | {
+      mode: "doctor";
+      counts: RosterDoctorView["onCallCounts"];
+      ownRequests: RosterPrivateRequestItem[];
+    }
+  | { mode: "manager"; requests: RosterPrivateRequestItem[]; onApprove: (id: string) => void }
 );
 
 const markerColor: Record<Kind, string> = {
@@ -79,12 +94,33 @@ const markerColor: Record<Kind, string> = {
   other: "text-slate-500 dark:text-slate-300",
 };
 
-function RequestMarker({ kind, declined }: { kind: Kind; declined?: boolean }) {
+const markerStatus: Record<Status, string> = {
+  pending: "border border-current",
+  approved: "bg-current",
+  declined: "border border-current opacity-75",
+  unreviewed: "border border-dashed border-current",
+};
+const markerPriority: Status[] = ["pending", "approved", "declined", "unreviewed"];
+
+export function requestMarkersForDay(rows: readonly RosterRequestItem[]) {
+  const byKind = new Map<Kind, Status>();
+  for (const { kind, status } of rows) {
+    const current = byKind.get(kind);
+    if (!current || markerPriority.indexOf(status) < markerPriority.indexOf(current))
+      byKind.set(kind, status);
+  }
+  return [...byKind.entries()];
+}
+
+function RequestMarker({ kind, status = "approved" }: { kind?: Kind; status?: Status }) {
   return (
     <span
       aria-hidden="true"
-      className={`inline-block size-2 shrink-0 rounded-full ${markerColor[kind]} ${declined ? "border border-current" : "bg-current"}`}
-    />
+      data-request-status={status}
+      className={`inline-grid size-2.5 shrink-0 place-items-center rounded-full ${kind ? markerColor[kind] : "text-muted-foreground"} ${markerStatus[status]}`}
+    >
+      {status === "pending" && <span className="size-[3px] rounded-full bg-current" />}
+    </span>
   );
 }
 
@@ -120,6 +156,12 @@ export function RequestCalendar({
   const dayRows = daily.get(selected) ?? noRows;
   const markedKinds =
     view.mode === "doctor" ? [...new Set([...daily.values()].flat().map(({ kind }) => kind))] : [];
+  const markedStatuses =
+    view.mode === "doctor"
+      ? markerPriority.filter((status) =>
+          [...daily.values()].some((rows) => rows.some((row) => row.status === status)),
+        )
+      : [];
   const noun = view.mode === "manager" ? "request" : "on-call request";
   const countLabel = (count: number) => `${count} ${noun}${count === 1 ? "" : "s"}`;
   const previous = adjacentRosterMonth(month, -1, availableMonths);
@@ -189,91 +231,128 @@ export function RequestCalendar({
           </ul>
         </div>
       )}
-      <div
-        aria-busy={loading || undefined}
-        className="grid grid-cols-7 overflow-hidden rounded-md border border-border"
-      >
-        {week.map((day) => (
-          <span
-            key={day}
-            className="bg-muted/50 py-2 text-center text-xs font-medium text-muted-foreground"
-          >
-            {day}
-          </span>
-        ))}
-        {days.map(({ date, day, inMonth }) => {
-          if (!inMonth)
-            return (
-              <span
-                key={date}
-                aria-hidden="true"
-                className="border-e border-t border-border bg-muted/30 nth-[7n]:border-e-0"
-              />
-            );
-          const count = countAt(date);
-          const rows = daily.get(date) ?? noRows;
-          const kinds = view.mode === "doctor" ? [...new Set(rows.map(({ kind }) => kind))] : [];
-          const active = date === selected;
-          return (
-            <button
-              key={date}
-              type="button"
-              aria-pressed={active}
-              aria-label={`${dayFormat.format(dateAt(date))}${loading ? "" : `: ${countLabel(count)}`}`}
-              aria-description={
-                kinds.length
-                  ? `Your requests: ${kinds.map((kind) => view.kindLabels[kind]).join(", ")}`
-                  : undefined
-              }
-              disabled={loading}
-              onClick={() => setPicked(date)}
-              className={`flex min-h-12 min-w-0 flex-col items-stretch justify-start border-e border-t border-border px-1 py-1 text-start outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring nth-[7n]:border-e-0 sm:px-2 sm:pt-2 ${active ? "bg-accent ring-1 ring-inset ring-ring" : ""} ${view.mode === "manager" ? "sm:min-h-20" : "min-h-16"}`}
+      {markedStatuses.length > 0 && (
+        <ul
+          aria-label="Request statuses"
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
+        >
+          {markedStatuses.map((status) => (
+            <li key={status} className="inline-flex items-center gap-1.5">
+              <RequestMarker status={status} />
+              {view.statusLabels[status]}
+            </li>
+          ))}
+        </ul>
+      )}
+      <TooltipProvider delay={180}>
+        <div
+          aria-busy={loading || undefined}
+          className="grid grid-cols-7 overflow-hidden rounded-md border border-border"
+        >
+          {week.map((day) => (
+            <span
+              key={day}
+              className="bg-muted/50 py-2 text-center text-xs font-medium text-muted-foreground"
             >
-              <span className="flex min-w-0 flex-wrap items-center justify-between gap-x-0.5 gap-y-0.5 max-[400px]:flex-col max-[400px]:items-center">
-                <time dateTime={date} className="text-xs font-medium tabular-nums">
-                  {day}
-                </time>
-                {count > 0 && (
-                  <span className="rounded-full bg-primary/10 px-1.5 text-[10px] leading-4 font-medium text-foreground tabular-nums">
-                    {count}
-                  </span>
-                )}
-              </span>
-              {kinds.length > 0 && (
+              {day}
+            </span>
+          ))}
+          {days.map(({ date, day, inMonth }) => {
+            if (!inMonth)
+              return (
                 <span
-                  className="mx-auto mt-1 grid w-fit grid-cols-3 gap-0.5 sm:mx-0"
+                  key={date}
                   aria-hidden="true"
-                >
-                  {kinds.map((kind) => (
-                    <RequestMarker
-                      key={kind}
-                      kind={kind}
-                      declined={rows.every((row) => row.kind !== kind || row.status === "declined")}
-                    />
-                  ))}
-                </span>
-              )}
-              {view.mode === "manager" && rows.length > 0 && (
-                <span className="mt-1 hidden min-w-0 space-y-0.5 sm:block" aria-hidden="true">
-                  {rows.slice(0, 2).map((row) => (
-                    <span
-                      key={row.id}
-                      className="block truncate text-[11px] leading-tight text-muted-foreground"
-                    >
-                      {row.name}
-                    </span>
-                  ))}
-                  {rows.length > 2 && (
-                    <span className="block text-[10px] text-muted-foreground">
-                      +{rows.length - 2}
+                  className="border-e border-t border-border bg-muted/30 nth-[7n]:border-e-0"
+                />
+              );
+            const count = countAt(date);
+            const rows = daily.get(date) ?? noRows;
+            const markers = view.mode === "doctor" ? requestMarkersForDay(rows) : [];
+            const active = date === selected;
+            const cell = (
+              <button
+                key={date}
+                type="button"
+                aria-pressed={active}
+                aria-label={`${dayFormat.format(dateAt(date))}${loading ? "" : `: ${countLabel(count)}`}`}
+                aria-description={
+                  view.mode === "doctor" && rows.length
+                    ? `Your requests: ${rows.map((row) => `${view.kindLabels[row.kind]}, ${view.statusLabels[row.status]}`).join("; ")}`
+                    : undefined
+                }
+                disabled={loading}
+                onClick={() => setPicked(date)}
+                className={`flex min-w-0 flex-col items-stretch justify-start border-e border-t border-border px-1 py-1 text-start outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring nth-[7n]:border-e-0 sm:px-2 sm:pt-2 ${active ? "bg-accent ring-1 ring-inset ring-ring" : ""} ${view.mode === "manager" ? "min-h-12 sm:min-h-20" : "min-h-[4.5rem]"}`}
+              >
+                <span className="flex min-w-0 flex-wrap items-center justify-between gap-x-0.5 gap-y-0.5 max-[400px]:flex-col max-[400px]:items-center">
+                  <time dateTime={date} className="text-xs font-medium tabular-nums">
+                    {day}
+                  </time>
+                  {count > 0 && (
+                    <span className="rounded-full bg-primary/10 px-1.5 text-[10px] leading-4 font-medium text-foreground tabular-nums">
+                      {count}
                     </span>
                   )}
                 </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+                {markers.length > 0 && (
+                  <span
+                    className="mx-auto mt-1 flex w-full max-w-9 flex-wrap justify-center gap-0.5 sm:mx-0 sm:justify-start"
+                    aria-hidden="true"
+                  >
+                    {markers.map(([kind, status]) => (
+                      <RequestMarker key={kind} kind={kind} status={status} />
+                    ))}
+                  </span>
+                )}
+                {view.mode === "manager" && rows.length > 0 && (
+                  <span className="mt-1 hidden min-w-0 space-y-0.5 sm:block" aria-hidden="true">
+                    {rows.slice(0, 2).map((row) => (
+                      <span
+                        key={row.id}
+                        className="block truncate text-[11px] leading-tight text-muted-foreground"
+                      >
+                        {row.name}
+                      </span>
+                    ))}
+                    {rows.length > 2 && (
+                      <span className="block text-[10px] text-muted-foreground">
+                        +{rows.length - 2}
+                      </span>
+                    )}
+                  </span>
+                )}
+              </button>
+            );
+            if (view.mode !== "doctor" || loading || (!rows.length && !count)) return cell;
+            return (
+              <Tooltip key={date}>
+                <TooltipTrigger render={cell} />
+                <TooltipContent
+                  role="tooltip"
+                  arrow={false}
+                  className="block max-w-64 border border-border bg-popover text-popover-foreground shadow-md"
+                >
+                  <p className="font-medium">{dayFormat.format(dateAt(date))}</p>
+                  <p className="text-xs text-muted-foreground">{countLabel(count)}</p>
+                  {rows.length > 0 && (
+                    <ul aria-label="Your requests for this date" className="mt-1.5 space-y-1">
+                      {rows.map((row) => (
+                        <li key={row.id} className="flex items-center gap-1.5 text-xs">
+                          <RequestMarker kind={row.kind} status={row.status} />
+                          <span>
+                            {view.kindLabels[row.kind]} · {view.statusLabels[row.status]}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </TooltipContent>
+              </Tooltip>
+            );
+          })}
+        </div>
+      </TooltipProvider>
       <div className="border-b border-border pb-3" aria-live="polite">
         <p className="flex flex-wrap justify-between gap-x-2 gap-y-1 text-sm">
           <time dateTime={selected} className="font-medium">
@@ -284,16 +363,35 @@ export function RequestCalendar({
           </span>
         </p>
         {view.mode === "manager" && dayRows.length > 0 && (
-          <ul className="mt-2 divide-y divide-border">
+          <ul aria-label="Requests for the selected date" className="mt-2 divide-y divide-border">
             {dayRows.map((row) => (
               <li
                 key={row.id}
                 className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 py-1.5 text-sm"
               >
-                <span className="min-w-0 break-words">{row.name}</span>
-                <span className="text-xs text-muted-foreground">
-                  {view.kindLabels[row.kind]} · {view.statusLabels[row.status]}
-                </span>
+                <div className="min-w-0 flex-1 break-words">
+                  <p>{row.name}</p>
+                  <p className="whitespace-pre-wrap text-xs text-muted-foreground">
+                    {view.kindLabels[row.kind]} · {view.statusLabels[row.status]}
+                  </p>
+                  {row.comment && (
+                    <p className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                      {row.comment}
+                    </p>
+                  )}
+                </div>
+                {row.status === "pending" && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={disabled}
+                    aria-label={`Approve ${row.name}: ${view.kindLabels[row.kind]}`}
+                    onClick={() => view.onApprove(row.id)}
+                  >
+                    <Check size={14} aria-hidden="true" /> Approve
+                  </Button>
+                )}
               </li>
             ))}
           </ul>
@@ -306,7 +404,7 @@ export function RequestCalendar({
                 className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-sm"
               >
                 <span className="inline-flex items-center gap-2">
-                  <RequestMarker kind={row.kind} declined={row.status === "declined"} />
+                  <RequestMarker kind={row.kind} status={row.status} />
                   {view.kindLabels[row.kind]}
                 </span>
                 <span className="text-xs text-muted-foreground">

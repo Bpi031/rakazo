@@ -1,6 +1,11 @@
 import type { RosterRequestItem } from "@rakazo/contracts";
 import { describe, expect, it } from "vitest";
-import { adjacentRosterMonth, calendarDays, requestsByDay } from "./RequestCalendar";
+import {
+  adjacentRosterMonth,
+  calendarDays,
+  requestMarkersForDay,
+  requestsByDay,
+} from "./RequestCalendar";
 
 describe("roster calendar navigation", () => {
   it("navigates consecutive manager months across new years and stops at the supported years", () => {
@@ -31,6 +36,18 @@ const leave: RosterRequestItem = {
 };
 
 describe("roster calendar days", () => {
+  it("retains a pending marker even when a same-type request is already approved", () => {
+    const markers = requestMarkersForDay([
+      { ...leave, status: "approved" },
+      leave,
+      { ...leave, kind: "no_call", status: "declined" },
+    ]);
+    expect(markers).toEqual([
+      ["leave", "pending"],
+      ["no_call", "declined"],
+    ]);
+  });
+
   it("starts weeks on Monday and includes leap day without an adjacent-month day", () => {
     const days = calendarDays("2024-02");
     expect(days).toHaveLength(35);

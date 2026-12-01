@@ -450,6 +450,11 @@ function ManagerRosterCalendar({
   initial?: RosterMailSelection;
 }) {
   const [busy, setBusy] = useState(false);
+  const [calendarFeedback, setCalendarFeedback] = useState<{
+    month: string;
+    error?: string;
+    notice?: string;
+  }>();
   const [loaded, setLoaded] = useState<{
     month: string;
     view?: RosterManagerView;
@@ -478,6 +483,23 @@ function ManagerRosterCalendar({
     const next = await api<RosterManagerView>(`/manage?month=${month}`, { manager: true, space });
     setLoaded((previous) => (previous?.month === month ? { month, view: next } : previous));
   }
+
+  async function approveRequest(id: string) {
+    await api(`/manage/review/${id}`, { manager: true, space, body: { status: "approved" } });
+    await reload();
+  }
+
+  function approveFromCalendar(id: string) {
+    if (busy) return;
+    setBusy(true);
+    setCalendarFeedback(undefined);
+    void approveRequest(id)
+      .then(() => setCalendarFeedback({ month, notice: "Request approved." }))
+      .catch((error) => setCalendarFeedback({ month, error: errorMessage(error) }))
+      .finally(() => setBusy(false));
+  }
+
+  const approval = calendarFeedback?.month === month ? calendarFeedback : undefined;
 
   return (
     <Page>
@@ -515,11 +537,22 @@ function ManagerRosterCalendar({
             requests: view?.requests ?? [],
             kindLabels: labels,
             statusLabels: statuses,
+            onApprove: approveFromCalendar,
           }}
           onMonthChange={setMonth}
           disabled={busy}
           loading={!view}
         />
+      )}
+      {approval?.error && (
+        <p role="alert" className="text-sm text-destructive">
+          {approval.error}
+        </p>
+      )}
+      {approval?.notice && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {approval.notice}
+        </p>
       )}
       {view && (
         <ManagerRosterMonth
@@ -531,6 +564,7 @@ function ManagerRosterCalendar({
           busy={busy}
           setBusy={setBusy}
           reload={reload}
+          approveRequest={approveRequest}
         />
       )}
     </Page>
@@ -545,6 +579,7 @@ function ManagerRosterMonth({
   busy,
   setBusy,
   reload,
+  approveRequest,
 }: {
   month: string;
   space?: string;
@@ -553,6 +588,7 @@ function ManagerRosterMonth({
   busy: boolean;
   setBusy: (busy: boolean) => void;
   reload: () => Promise<void>;
+  approveRequest: (id: string) => Promise<void>;
 }) {
   // Month-specific drafts and receipts must not carry over when the calendar advances.
   const [cutoff, setCutoff] = useState(() => (view.closesAt ? localTime(view.closesAt) : ""));
@@ -943,12 +979,7 @@ function ManagerRosterMonth({
                     variant="outline"
                     size="sm"
                     disabled={busy}
-                    onClick={() =>
-                      run(async () => {
-                        await mutate(`/manage/review/${row.id}`, { status: "approved" });
-                        await reload();
-                      })
-                    }
+                    onClick={() => run(() => approveRequest(row.id))}
                   >
                     <Check size={14} /> Approve
                   </Button>
