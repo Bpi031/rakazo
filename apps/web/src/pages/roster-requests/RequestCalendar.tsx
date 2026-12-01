@@ -1,5 +1,7 @@
 import type { RosterDoctorView, RosterRequestItem } from "@rakazo/contracts";
-import { CalendarDays } from "lucide-react";
+import { rosterMonth } from "@rakazo/contracts";
+import { Button } from "@rakazo/ui-web";
+import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 
 const week = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -10,6 +12,20 @@ const monthFormat = new Intl.DateTimeFormat("en-HK", {
 });
 const dayFormat = new Intl.DateTimeFormat("en-HK", { dateStyle: "full", timeZone: "UTC" });
 const dateAt = (value: string) => new Date(`${value}T00:00:00Z`);
+
+export function adjacentRosterMonth(
+  month: string,
+  direction: -1 | 1,
+  available?: readonly string[],
+) {
+  if (available) {
+    const index = available.indexOf(month);
+    return index < 0 ? undefined : available[index + direction];
+  }
+  const [year, index] = month.split("-").map(Number) as [number, number];
+  const next = new Date(Date.UTC(year, index - 1 + direction, 1)).toISOString().slice(0, 7);
+  return rosterMonth.safeParse(next).data;
+}
 
 export function calendarDays(month: string) {
   const [year, index] = month.split("-").map(Number) as [number, number];
@@ -53,7 +69,21 @@ type View =
       statusLabels: Record<RosterRequestItem["status"], string>;
     };
 
-export function RequestCalendar({ month, view }: { month: string; view: View }) {
+export function RequestCalendar({
+  month,
+  view,
+  onMonthChange,
+  availableMonths,
+  disabled,
+  loading,
+}: {
+  month: string;
+  view: View;
+  onMonthChange: (month: string) => void;
+  availableMonths?: readonly string[];
+  disabled?: boolean;
+  loading?: boolean;
+}) {
   const heading = useId();
   const days = useMemo(() => calendarDays(month), [month]);
   const requests = view.mode === "manager" ? view.requests : noRows;
@@ -69,22 +99,59 @@ export function RequestCalendar({ month, view }: { month: string; view: View }) 
   const dayRows = daily.get(selected) ?? noRows;
   const noun = view.mode === "manager" ? "request" : "on-call request";
   const countLabel = (count: number) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+  const previous = adjacentRosterMonth(month, -1, availableMonths);
+  const next = adjacentRosterMonth(month, 1, availableMonths);
 
   return (
     <section aria-labelledby={heading} className="min-w-0 space-y-3">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <h2 id={heading} className="flex items-center gap-2 font-medium">
           <CalendarDays size={17} aria-hidden="true" />
           {view.mode === "manager" ? "Request calendar" : "On-call request calendar"}
         </h2>
-        <span className="text-sm text-muted-foreground">
-          {monthFormat.format(dateAt(`${month}-01`))}
-        </span>
+        <div className="flex items-center gap-1">
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            aria-label="Previous month"
+            title="Previous month"
+            disabled={disabled || !previous}
+            onClick={() => {
+              if (previous) onMonthChange(previous);
+            }}
+          >
+            <ChevronLeft size={17} aria-hidden="true" />
+          </Button>
+          <span
+            aria-live="polite"
+            aria-atomic="true"
+            className="min-w-28 text-center text-sm tabular-nums text-muted-foreground"
+          >
+            {monthFormat.format(dateAt(`${month}-01`))}
+          </span>
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            aria-label="Next month"
+            title="Next month"
+            disabled={disabled || !next}
+            onClick={() => {
+              if (next) onMonthChange(next);
+            }}
+          >
+            <ChevronRight size={17} aria-hidden="true" />
+          </Button>
+        </div>
       </div>
       {view.mode === "doctor" && (
         <p className="text-xs text-muted-foreground">Pending and approved on-call requests</p>
       )}
-      <div className="grid grid-cols-7 overflow-hidden rounded-md border border-border">
+      <div
+        aria-busy={loading || undefined}
+        className="grid grid-cols-7 overflow-hidden rounded-md border border-border"
+      >
         {week.map((day) => (
           <span
             key={day}
@@ -110,7 +177,8 @@ export function RequestCalendar({ month, view }: { month: string; view: View }) 
               key={date}
               type="button"
               aria-pressed={active}
-              aria-label={`${dayFormat.format(dateAt(date))}: ${countLabel(count)}`}
+              aria-label={`${dayFormat.format(dateAt(date))}${loading ? "" : `: ${countLabel(count)}`}`}
+              disabled={loading}
               onClick={() => setPicked(date)}
               className={`flex min-h-12 min-w-0 flex-col items-stretch justify-start border-e border-t border-border px-1 py-1 text-start outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring nth-[7n]:border-e-0 sm:px-2 sm:pt-2 ${active ? "bg-accent ring-1 ring-inset ring-ring" : ""} ${view.mode === "manager" ? "sm:min-h-20" : ""}`}
             >
@@ -150,7 +218,9 @@ export function RequestCalendar({ month, view }: { month: string; view: View }) 
           <time dateTime={selected} className="font-medium">
             {dayFormat.format(dateAt(selected))}
           </time>
-          <span className="text-muted-foreground">{countLabel(countAt(selected))}</span>
+          <span className="text-muted-foreground">
+            {loading ? "Loading requests..." : countLabel(countAt(selected))}
+          </span>
         </p>
         {view.mode === "manager" && dayRows.length > 0 && (
           <ul className="mt-2 divide-y divide-border">

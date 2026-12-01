@@ -53,6 +53,8 @@ The manager's monthly calendar shows request types and names on each date, inclu
 each day of a leave range. The doctor calendar shows daily totals of pending and
 approved on-call requests for periods the doctor can access. Other doctors'
 names, request details and identities are not included in those totals.
+The calendar arrows let managers browse months and let doctors switch between
+their open, invited months.
 
 ## Connect A Manager Bot
 

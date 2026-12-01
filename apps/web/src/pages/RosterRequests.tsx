@@ -177,6 +177,13 @@ export function DoctorCallRequestsPage({ portalId }: { portalId: string }) {
     ? month
     : (view?.windows[0]?.month ?? "");
   const closesAt = view?.windows.find((item) => item.month === selectedMonth)?.closesAt;
+  function changeMonth(value: string) {
+    setMonth(value);
+    setDate("");
+    setEndDate("");
+    setError("");
+    setNotice("");
+  }
   function run(action: () => Promise<void>) {
     if (busy) return;
     setBusy(true);
@@ -294,11 +301,8 @@ export function DoctorCallRequestsPage({ portalId }: { portalId: string }) {
                   <select
                     className={control}
                     value={selectedMonth}
-                    onChange={(event) => {
-                      setMonth(event.target.value);
-                      setDate("");
-                      setEndDate("");
-                    }}
+                    disabled={busy}
+                    onChange={(event) => changeMonth(event.target.value)}
                   >
                     {view.windows.map(({ month: item }) => (
                       <option key={item}>{item}</option>
@@ -365,9 +369,11 @@ export function DoctorCallRequestsPage({ portalId }: { portalId: string }) {
           )}
           {selectedMonth && (
             <RequestCalendar
-              key={selectedMonth}
               month={selectedMonth}
               view={{ mode: "doctor", counts: view.onCallCounts ?? [] }}
+              availableMonths={view.windows.map(({ month }) => month)}
+              onMonthChange={changeMonth}
+              disabled={busy}
             />
           )}
           <section className="space-y-2">
@@ -459,10 +465,9 @@ export function ManagerCallRequestsPage() {
   const rawMonth = query.get("month");
   const month = rawMonth && rosterMonth.safeParse(rawMonth).success ? rawMonth : hongKongMonth();
   const space = query.get("rosterSpace") ?? undefined;
-  // Changing the selected workspace/month must not retain another workspace's draft or data.
   return (
-    <ManagerRosterMonth
-      key={`${space ?? ""}:${month}`}
+    <ManagerRosterCalendar
+      key={space ?? ""}
       month={month}
       space={space}
       setMonth={(value) =>
@@ -479,7 +484,7 @@ export function ManagerCallRequestsPage() {
   );
 }
 
-function ManagerRosterMonth({
+function ManagerRosterCalendar({
   month,
   space,
   setMonth,
@@ -490,19 +495,15 @@ function ManagerRosterMonth({
   setMonth: (month: string) => void;
   initial?: RosterMailSelection;
 }) {
-  const [view, setView] = useState<RosterManagerView | null>(null);
-  const [cutoff, setCutoff] = useState("");
-  const [bulk, setBulk] = useState("");
-  const [selection, setSelection] = useState<RosterMailSelection>(
-    initial ?? { month, kind: "monthly" },
-  );
-  const [preview, setPreview] = useState<RosterMailPreview | null>(null);
-  const [connectorKey, setConnectorKey] = useState("");
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState("all");
+  const [loaded, setLoaded] = useState<{
+    month: string;
+    view?: RosterManagerView;
+    error?: string;
+  }>();
+  const current = loaded?.month === month ? loaded : undefined;
+  const view = current?.view;
+
   useEffect(() => {
     const controller = new AbortController();
     void api<RosterManagerView>(`/manage?month=${month}`, {
@@ -511,52 +512,17 @@ function ManagerRosterMonth({
       signal: controller.signal,
     })
       .then((data) => {
-        setView(data);
-        if (data.closesAt) setCutoff(localTime(data.closesAt));
+        if (!controller.signal.aborted) setLoaded({ month, view: data });
       })
       .catch((failure) => {
-        if (!controller.signal.aborted) setError(errorMessage(failure));
+        if (!controller.signal.aborted) setLoaded({ month, error: errorMessage(failure) });
       });
     return () => controller.abort();
   }, [month, space]);
 
-  const approved =
-    view?.requests.filter((row) => row.status === "approved" && row.doctorCode) ?? [];
-  const shown = view?.requests.filter((row) => filter === "all" || row.status === filter) ?? [];
-  const needle = search.trim().toLowerCase();
-  const doctors =
-    view?.doctors.filter(
-      ({ code, name, email }) =>
-        !needle || [code, name, email].some((value) => value.toLowerCase().includes(needle)),
-    ) ?? [];
-  const conflicts = new Set(view?.conflicts.flatMap(({ requestIds }) => requestIds) ?? []);
-
-  function run(action: () => Promise<void>) {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    setNotice("");
-    void action()
-      .catch((cause) => setError(errorMessage(cause)))
-      .finally(() => setBusy(false));
-  }
-  const mutate = <T,>(path: string, body: unknown) => api<T>(path, { body, manager: true, space });
   async function reload() {
-    setView(await api<RosterManagerView>(`/manage?month=${month}`, { manager: true, space }));
-  }
-  async function confirmMail(path: string, body: unknown) {
-    const result = await mutate<{ accepted: boolean; count: number }>(path, body);
-    setPreview(null);
-    await reload();
-    setNotice(
-      result.accepted
-        ? `Resend accepted ${result.count} email${result.count === 1 ? "" : "s"} for delivery.`
-        : "Resend did not confirm the batch. Retry it from Email batches.",
-    );
-  }
-  function updateSelection(next: RosterMailSelection) {
-    setSelection(next);
-    setPreview(null);
+    const next = await api<RosterManagerView>(`/manage?month=${month}`, { manager: true, space });
+    setLoaded((previous) => (previous?.month === month ? { month, view: next } : previous));
   }
 
   return (
@@ -582,6 +548,106 @@ function ManagerRosterMonth({
           }}
         />
       </header>
+      {current?.error && (
+        <p role="alert" className="text-sm text-destructive">
+          {current.error}
+        </p>
+      )}
+      {!current?.error && (
+        <RequestCalendar
+          month={month}
+          view={{
+            mode: "manager",
+            requests: view?.requests ?? [],
+            kindLabels: labels,
+            statusLabels: statuses,
+          }}
+          onMonthChange={setMonth}
+          disabled={busy}
+          loading={!view}
+        />
+      )}
+      {view && (
+        <ManagerRosterMonth
+          key={month}
+          month={month}
+          space={space}
+          view={view}
+          initial={initial}
+          busy={busy}
+          setBusy={setBusy}
+          reload={reload}
+        />
+      )}
+    </Page>
+  );
+}
+
+function ManagerRosterMonth({
+  month,
+  space,
+  view,
+  initial,
+  busy,
+  setBusy,
+  reload,
+}: {
+  month: string;
+  space?: string;
+  view: RosterManagerView;
+  initial?: RosterMailSelection;
+  busy: boolean;
+  setBusy: (busy: boolean) => void;
+  reload: () => Promise<void>;
+}) {
+  // Month-specific drafts and receipts must not carry over when the calendar advances.
+  const [cutoff, setCutoff] = useState(() => (view.closesAt ? localTime(view.closesAt) : ""));
+  const [bulk, setBulk] = useState("");
+  const [selection, setSelection] = useState<RosterMailSelection>(
+    initial ?? { month, kind: "monthly" },
+  );
+  const [preview, setPreview] = useState<RosterMailPreview | null>(null);
+  const [connectorKey, setConnectorKey] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState("all");
+  const approved = view.requests.filter((row) => row.status === "approved" && row.doctorCode);
+  const shown = view.requests.filter((row) => filter === "all" || row.status === filter);
+  const needle = search.trim().toLowerCase();
+  const doctors = view.doctors.filter(
+    ({ code, name, email }) =>
+      !needle || [code, name, email].some((value) => value.toLowerCase().includes(needle)),
+  );
+  const conflicts = new Set(view.conflicts.flatMap(({ requestIds }) => requestIds));
+
+  function run(action: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    void action()
+      .catch((cause) => setError(errorMessage(cause)))
+      .finally(() => setBusy(false));
+  }
+  const mutate = <T,>(path: string, body: unknown) => api<T>(path, { body, manager: true, space });
+  async function confirmMail(path: string, body: unknown) {
+    const result = await mutate<{ accepted: boolean; count: number }>(path, body);
+    setPreview(null);
+    await reload();
+    setNotice(
+      result.accepted
+        ? `Resend accepted ${result.count} email${result.count === 1 ? "" : "s"} for delivery.`
+        : "Resend did not confirm the batch. Retry it from Email batches.",
+    );
+  }
+  function updateSelection(next: RosterMailSelection) {
+    setSelection(next);
+    setPreview(null);
+  }
+
+  return (
+    <>
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}
@@ -592,440 +658,412 @@ function ManagerRosterMonth({
           {notice}
         </p>
       )}
-      {!view ? (
-        !error && <Skeleton aria-label="Loading roster requests" className="h-20" />
-      ) : (
-        <>
-          <section className="space-y-3 border-y border-border py-5">
-            <h2 className="font-medium">Request period</h2>
-            <form
-              className="flex flex-wrap items-end gap-3"
-              onSubmit={(event) => {
-                event.preventDefault();
-                run(async () => {
-                  await mutate("/manage/window", {
-                    month,
-                    closesAt: new Date(`${cutoff}:00+08:00`).toISOString(),
-                  });
-                  setPreview(null);
-                  await reload();
-                  setNotice("Cutoff saved.");
-                });
-              }}
-            >
-              <label htmlFor="roster-cutoff" className="grid min-w-0 gap-1 text-sm">
-                Submission cutoff (HKT)
-                <Input
-                  id="roster-cutoff"
-                  type="datetime-local"
-                  value={cutoff}
-                  onChange={(event) => setCutoff(event.target.value)}
-                  required
-                />
-              </label>
-              <Button type="submit" variant="outline" disabled={busy}>
-                <Check size={15} /> Save cutoff
-              </Button>
-            </form>
-            {view.closesAt && (
-              <p className="text-xs text-muted-foreground">
-                Saved cutoff: {hongKong.format(new Date(view.closesAt))} HKT
-              </p>
-            )}
-          </section>
-          <RequestCalendar
-            month={month}
-            view={{
-              mode: "manager",
-              requests: view.requests,
-              kindLabels: labels,
-              statusLabels: statuses,
-            }}
+      <section className="space-y-3 border-y border-border py-5">
+        <h2 className="font-medium">Request period</h2>
+        <form
+          className="flex flex-wrap items-end gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            run(async () => {
+              await mutate("/manage/window", {
+                month,
+                closesAt: new Date(`${cutoff}:00+08:00`).toISOString(),
+              });
+              setPreview(null);
+              await reload();
+              setNotice("Cutoff saved.");
+            });
+          }}
+        >
+          <label htmlFor="roster-cutoff" className="grid min-w-0 gap-1 text-sm">
+            Submission cutoff (HKT)
+            <Input
+              id="roster-cutoff"
+              type="datetime-local"
+              value={cutoff}
+              onChange={(event) => setCutoff(event.target.value)}
+              required
+            />
+          </label>
+          <Button type="submit" variant="outline" disabled={busy}>
+            <Check size={15} /> Save cutoff
+          </Button>
+        </form>
+        {view.closesAt && (
+          <p className="text-xs text-muted-foreground">
+            Saved cutoff: {hongKong.format(new Date(view.closesAt))} HKT
+          </p>
+        )}
+      </section>
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-medium">
+            Doctors <span className="text-muted-foreground">({view.doctors.length})</span>
+          </h2>
+          <Input
+            className="w-full sm:w-64"
+            aria-label="Search doctors"
+            placeholder="Search doctors"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
           />
-          <section className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-medium">
-                Doctors <span className="text-muted-foreground">({view.doctors.length})</span>
-              </h2>
-              <Input
-                className="w-full sm:w-64"
-                aria-label="Search doctors"
-                placeholder="Search doctors"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-              />
-            </div>
-            <details className="border-b border-border pb-3">
-              <summary className="cursor-pointer text-sm">Add doctors</summary>
-              <form
-                className="mt-3 space-y-2"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  run(async () => {
-                    const result = await mutate<{ count: number }>("/manage/doctors", {
-                      doctors: rosterFromPaste(bulk),
-                    });
-                    setBulk("");
-                    setPreview(null);
-                    await reload();
-                    setNotice(`${result.count} doctor records saved.`);
-                  });
-                }}
-              >
-                <Label htmlFor="roster-doctors">
-                  Doctor code, name and work email (tab-separated)
-                </Label>
-                <textarea
-                  id="roster-doctors"
-                  className={`${control} block w-full max-w-xl`}
-                  rows={3}
-                  value={bulk}
-                  placeholder={"D001\tDoctor Name\tdoctor@example.org"}
-                  onChange={(event) => setBulk(event.target.value)}
-                  required
-                />
-                <Button type="submit" variant="outline" disabled={busy}>
-                  <UserRoundPlus size={15} /> Save doctors
-                </Button>
-              </form>
-            </details>
-            {doctors.length ? (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="text-muted-foreground">
-                    <tr>
-                      {[
-                        "Doctor",
-                        "Account",
-                        "Invite",
-                        "Monthly link",
-                        "Submitted",
-                        "Approved",
-                        "Access",
-                      ].map((label) => (
-                        <th key={label} scope="col" className={cell}>
-                          {label}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {doctors.map((doctor) => (
-                      <tr key={doctor.id} className="border-t border-border">
-                        <th scope="row" className={`${cell} min-w-40 font-medium`}>
-                          {doctor.name}
-                          <p className="max-w-72 text-xs font-normal text-muted-foreground [overflow-wrap:anywhere]">
-                            {doctor.code} · {doctor.email}
-                          </p>
-                        </th>
-                        <td className={cell}>
-                          {doctor.registered ? "Registered" : "Not registered"}
-                        </td>
-                        <td className={cell}>{mailStatuses[doctor.invitation]}</td>
-                        <td className={cell}>{mailStatuses[doctor.monthlyLink]}</td>
-                        <td className={cell}>{doctor.requests}</td>
-                        <td className={cell}>{doctor.approved}</td>
-                        <td className={cell}>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={busy}
-                            onClick={() => {
-                              if (
-                                doctor.active &&
-                                !window.confirm(`Revoke portal access for ${doctor.name}?`)
-                              )
-                                return;
-                              run(async () => {
-                                await mutate(`/manage/doctors/${doctor.id}`, {
-                                  active: !doctor.active,
-                                });
-                                setPreview(null);
-                                await reload();
-                              });
-                            }}
-                          >
-                            {doctor.active ? "Deactivate" : "Reactivate"}
-                          </Button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                {needle ? "No matching doctors." : "No doctors added."}
+        </div>
+        <details className="border-b border-border pb-3">
+          <summary className="cursor-pointer text-sm">Add doctors</summary>
+          <form
+            className="mt-3 space-y-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              run(async () => {
+                const result = await mutate<{ count: number }>("/manage/doctors", {
+                  doctors: rosterFromPaste(bulk),
+                });
+                setBulk("");
+                setPreview(null);
+                await reload();
+                setNotice(`${result.count} doctor records saved.`);
+              });
+            }}
+          >
+            <Label htmlFor="roster-doctors">Doctor code, name and work email (tab-separated)</Label>
+            <textarea
+              id="roster-doctors"
+              className={`${control} block w-full max-w-xl`}
+              rows={3}
+              value={bulk}
+              placeholder={"D001\tDoctor Name\tdoctor@example.org"}
+              onChange={(event) => setBulk(event.target.value)}
+              required
+            />
+            <Button type="submit" variant="outline" disabled={busy}>
+              <UserRoundPlus size={15} /> Save doctors
+            </Button>
+          </form>
+        </details>
+        {doctors.length ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="text-muted-foreground">
+                <tr>
+                  {[
+                    "Doctor",
+                    "Account",
+                    "Invite",
+                    "Monthly link",
+                    "Submitted",
+                    "Approved",
+                    "Access",
+                  ].map((label) => (
+                    <th key={label} scope="col" className={cell}>
+                      {label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {doctors.map((doctor) => (
+                  <tr key={doctor.id} className="border-t border-border">
+                    <th scope="row" className={`${cell} min-w-40 font-medium`}>
+                      {doctor.name}
+                      <p className="max-w-72 text-xs font-normal text-muted-foreground [overflow-wrap:anywhere]">
+                        {doctor.code} · {doctor.email}
+                      </p>
+                    </th>
+                    <td className={cell}>{doctor.registered ? "Registered" : "Not registered"}</td>
+                    <td className={cell}>{mailStatuses[doctor.invitation]}</td>
+                    <td className={cell}>{mailStatuses[doctor.monthlyLink]}</td>
+                    <td className={cell}>{doctor.requests}</td>
+                    <td className={cell}>{doctor.approved}</td>
+                    <td className={cell}>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => {
+                          if (
+                            doctor.active &&
+                            !window.confirm(`Revoke portal access for ${doctor.name}?`)
+                          )
+                            return;
+                          run(async () => {
+                            await mutate(`/manage/doctors/${doctor.id}`, {
+                              active: !doctor.active,
+                            });
+                            setPreview(null);
+                            await reload();
+                          });
+                        }}
+                      >
+                        {doctor.active ? "Deactivate" : "Reactivate"}
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            {needle ? "No matching doctors." : "No doctors added."}
+          </p>
+        )}
+      </section>
+      <section className="space-y-3 border-y border-border py-5">
+        <h2 className="font-medium">Invitation and monthly emails</h2>
+        {!view.emailEnabled && (
+          <p className="text-sm text-muted-foreground">Email delivery is not configured.</p>
+        )}
+        <form
+          className="flex flex-wrap items-end gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            run(async () =>
+              setPreview(await mutate<RosterMailPreview>("/manage/preview", selection)),
+            );
+          }}
+        >
+          <label className="grid gap-1 text-sm">
+            Email type
+            <select
+              className={control}
+              value={selection.kind}
+              onChange={(event) =>
+                updateSelection({
+                  ...selection,
+                  kind: event.target.value as RosterMailSelection["kind"],
+                })
+              }
+            >
+              <option value="monthly">Monthly submission link</option>
+              <option value="invite">New doctor invitation</option>
+            </select>
+          </label>
+          <label className="grid min-w-0 gap-1 text-sm">
+            Recipients
+            <select
+              className={control}
+              value={selection.code ?? ""}
+              onChange={(event) =>
+                updateSelection({ ...selection, code: event.target.value || undefined })
+              }
+            >
+              <option value="">All eligible doctors</option>
+              {view.doctors
+                .filter(({ active }) => active)
+                .map(({ code, name }) => (
+                  <option key={code} value={code}>
+                    {name} ({code})
+                  </option>
+                ))}
+            </select>
+          </label>
+          <Button type="submit" variant="outline" disabled={busy || !view.closesAt}>
+            <Mail size={15} /> Preview emails
+          </Button>
+        </form>
+        {preview && (
+          <div className="space-y-2 rounded-md border border-border p-3">
+            <p className="text-sm font-medium">
+              {preview.recipients.length} recipients · Expires{" "}
+              {hongKong.format(new Date(preview.expiresAt))} HKT
+            </p>
+            <ul className="max-h-36 overflow-auto text-sm">
+              {preview.recipients.map(({ code, name, email }) => (
+                <li key={code} className="break-words">
+                  {name} · {email}
+                </li>
+              ))}
+            </ul>
+            {preview.moreEligible && (
+              <p className="text-xs text-muted-foreground">
+                More doctors remain for another batch.
               </p>
             )}
-          </section>
-          <section className="space-y-3 border-y border-border py-5">
-            <h2 className="font-medium">Invitation and monthly emails</h2>
-            {!view.emailEnabled && (
-              <p className="text-sm text-muted-foreground">Email delivery is not configured.</p>
-            )}
-            <form
-              className="flex flex-wrap items-end gap-3"
-              onSubmit={(event) => {
-                event.preventDefault();
-                run(async () =>
-                  setPreview(await mutate<RosterMailPreview>("/manage/preview", selection)),
-                );
-              }}
-            >
-              <label className="grid gap-1 text-sm">
-                Email type
-                <select
-                  className={control}
-                  value={selection.kind}
-                  onChange={(event) =>
-                    updateSelection({
-                      ...selection,
-                      kind: event.target.value as RosterMailSelection["kind"],
-                    })
-                  }
-                >
-                  <option value="monthly">Monthly submission link</option>
-                  <option value="invite">New doctor invitation</option>
-                </select>
-              </label>
-              <label className="grid min-w-0 gap-1 text-sm">
-                Recipients
-                <select
-                  className={control}
-                  value={selection.code ?? ""}
-                  onChange={(event) =>
-                    updateSelection({ ...selection, code: event.target.value || undefined })
-                  }
-                >
-                  <option value="">All eligible doctors</option>
-                  {view.doctors
-                    .filter(({ active }) => active)
-                    .map(({ code, name }) => (
-                      <option key={code} value={code}>
-                        {name} ({code})
-                      </option>
-                    ))}
-                </select>
-              </label>
-              <Button type="submit" variant="outline" disabled={busy || !view.closesAt}>
-                <Mail size={15} /> Preview emails
-              </Button>
-            </form>
-            {preview && (
-              <div className="space-y-2 rounded-md border border-border p-3">
-                <p className="text-sm font-medium">
-                  {preview.recipients.length} recipients · Expires{" "}
-                  {hongKong.format(new Date(preview.expiresAt))} HKT
-                </p>
-                <ul className="max-h-36 overflow-auto text-sm">
-                  {preview.recipients.map(({ code, name, email }) => (
-                    <li key={code} className="break-words">
-                      {name} · {email}
-                    </li>
-                  ))}
-                </ul>
-                {preview.moreEligible && (
-                  <p className="text-xs text-muted-foreground">
-                    More doctors remain for another batch.
-                  </p>
-                )}
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    disabled={busy || !view.emailEnabled || !preview.recipients.length}
-                    onClick={() =>
-                      run(() =>
-                        confirmMail("/manage/send", { ...selection, receipt: preview.receipt }),
-                      )
-                    }
-                  >
-                    <Send size={15} /> Confirm and send
-                  </Button>
-                  <Button variant="outline" onClick={() => setPreview(null)} disabled={busy}>
-                    Cancel
-                  </Button>
-                </div>
-              </div>
-            )}
-            {view.batches.length > 0 && (
-              <details>
-                <summary className="cursor-pointer text-sm">Email batches</summary>
-                <ul className="mt-2 text-sm">
-                  {view.batches.map((batch) => (
-                    <li
-                      key={batch.id}
-                      className="flex flex-wrap items-center gap-2 border-b border-border py-2"
-                    >
-                      <span>
-                        {batch.count} recipients ·{" "}
-                        {batch.sent ? "Accepted by Resend" : "Not confirmed"}
-                      </span>
-                      {batch.canRetry && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={busy || !view.emailEnabled}
-                          onClick={() => run(() => confirmMail(`/manage/retry/${batch.id}`, {}))}
-                        >
-                          <RefreshCw size={14} /> Retry
-                        </Button>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            )}
-          </section>
-          <section className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-medium">Review submissions</h2>
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  className={control}
-                  aria-label="Review status"
-                  value={filter}
-                  onChange={(event) => setFilter(event.target.value)}
-                >
-                  <option value="all">All statuses</option>
-                  {Object.entries(statuses).map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-                <Button
-                  variant="outline"
-                  disabled={busy || !approved.length}
-                  onClick={() =>
-                    run(async () => {
-                      await navigator.clipboard.writeText(clipboardTable(approved));
-                      setNotice("Approved requests copied.");
-                    })
-                  }
-                >
-                  <Clipboard size={15} /> Copy approved
-                </Button>
-              </div>
-            </div>
-            {!shown.length && (
-              <p className="text-sm text-muted-foreground">No matching submissions.</p>
-            )}
-            {shown.map((row) => (
-              <div
-                key={row.id}
-                className="flex flex-wrap items-center justify-between gap-2 border-b border-border py-2 text-sm"
-              >
-                <div className="min-w-0 break-words">
-                  <p>
-                    {row.name} · {labels[row.kind]}
-                  </p>
-                  <p className="text-muted-foreground">
-                    <RequestDate row={row} /> · {statuses[row.status]}
-                  </p>
-                  {conflicts.has(row.id) && (
-                    <p className="text-xs font-medium text-destructive">
-                      Overlaps with an opposing request
-                    </p>
-                  )}
-                </div>
-                {row.status !== "unreviewed" && (
-                  <div className="flex flex-wrap gap-2">
-                    {row.status !== "approved" && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={busy}
-                        onClick={() =>
-                          run(async () => {
-                            await mutate(`/manage/review/${row.id}`, { status: "approved" });
-                            await reload();
-                          })
-                        }
-                      >
-                        <Check size={14} /> Approve
-                      </Button>
-                    )}
-                    {row.status !== "declined" && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={busy}
-                        onClick={() =>
-                          run(async () => {
-                            await mutate(`/manage/review/${row.id}`, { status: "declined" });
-                            await reload();
-                          })
-                        }
-                      >
-                        <X size={14} /> Decline
-                      </Button>
-                    )}
-                  </div>
-                )}
-              </div>
-            ))}
-          </section>
-          <details className="border-y border-border py-4">
-            <summary className="cursor-pointer font-medium">Bot integration</summary>
-            <div className="mt-3 flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2">
               <Button
-                variant="outline"
-                disabled={busy}
+                disabled={busy || !view.emailEnabled || !preview.recipients.length}
                 onClick={() =>
-                  run(async () => {
-                    const { token } = await mutate<{ token: string }>(
-                      "/manage/connector/enable",
-                      {},
-                    );
-                    setConnectorKey(token);
-                    await reload();
-                  })
+                  run(() => confirmMail("/manage/send", { ...selection, receipt: preview.receipt }))
                 }
               >
-                <Link2 size={15} />{" "}
-                {view.connectorEnabled ? "Replace bearer key" : "Create bearer key"}
+                <Send size={15} /> Confirm and send
               </Button>
-              {view.connectorEnabled && (
-                <Button
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() =>
-                    run(async () => {
-                      await mutate("/manage/connector/disable", {});
-                      setConnectorKey("");
-                      await reload();
-                    })
-                  }
+              <Button variant="outline" onClick={() => setPreview(null)} disabled={busy}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        )}
+        {view.batches.length > 0 && (
+          <details>
+            <summary className="cursor-pointer text-sm">Email batches</summary>
+            <ul className="mt-2 text-sm">
+              {view.batches.map((batch) => (
+                <li
+                  key={batch.id}
+                  className="flex flex-wrap items-center gap-2 border-b border-border py-2"
                 >
-                  Revoke key
-                </Button>
+                  <span>
+                    {batch.count} recipients · {batch.sent ? "Accepted by Resend" : "Not confirmed"}
+                  </span>
+                  {batch.canRetry && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={busy || !view.emailEnabled}
+                      onClick={() => run(() => confirmMail(`/manage/retry/${batch.id}`, {}))}
+                    >
+                      <RefreshCw size={14} /> Retry
+                    </Button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </section>
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-medium">Review submissions</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              className={control}
+              aria-label="Review status"
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+            >
+              <option value="all">All statuses</option>
+              {Object.entries(statuses).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <Button
+              variant="outline"
+              disabled={busy || !approved.length}
+              onClick={() =>
+                run(async () => {
+                  await navigator.clipboard.writeText(clipboardTable(approved));
+                  setNotice("Approved requests copied.");
+                })
+              }
+            >
+              <Clipboard size={15} /> Copy approved
+            </Button>
+          </div>
+        </div>
+        {!shown.length && <p className="text-sm text-muted-foreground">No matching submissions.</p>}
+        {shown.map((row) => (
+          <div
+            key={row.id}
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-border py-2 text-sm"
+          >
+            <div className="min-w-0 break-words">
+              <p>
+                {row.name} · {labels[row.kind]}
+              </p>
+              <p className="text-muted-foreground">
+                <RequestDate row={row} /> · {statuses[row.status]}
+              </p>
+              {conflicts.has(row.id) && (
+                <p className="text-xs font-medium text-destructive">
+                  Overlaps with an opposing request
+                </p>
               )}
             </div>
-            <Label className="mt-3 block" htmlFor="roster-openapi">
-              OpenAPI URL
+            {row.status !== "unreviewed" && (
+              <div className="flex flex-wrap gap-2">
+                {row.status !== "approved" && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() =>
+                      run(async () => {
+                        await mutate(`/manage/review/${row.id}`, { status: "approved" });
+                        await reload();
+                      })
+                    }
+                  >
+                    <Check size={14} /> Approve
+                  </Button>
+                )}
+                {row.status !== "declined" && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() =>
+                      run(async () => {
+                        await mutate(`/manage/review/${row.id}`, { status: "declined" });
+                        await reload();
+                      })
+                    }
+                  >
+                    <X size={14} /> Decline
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+        ))}
+      </section>
+      <details className="border-y border-border py-4">
+        <summary className="cursor-pointer font-medium">Bot integration</summary>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            disabled={busy}
+            onClick={() =>
+              run(async () => {
+                const { token } = await mutate<{ token: string }>("/manage/connector/enable", {});
+                setConnectorKey(token);
+                await reload();
+              })
+            }
+          >
+            <Link2 size={15} /> {view.connectorEnabled ? "Replace bearer key" : "Create bearer key"}
+          </Button>
+          {view.connectorEnabled && (
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  await mutate("/manage/connector/disable", {});
+                  setConnectorKey("");
+                  await reload();
+                })
+              }
+            >
+              Revoke key
+            </Button>
+          )}
+        </div>
+        <Label className="mt-3 block" htmlFor="roster-openapi">
+          OpenAPI URL
+        </Label>
+        <Input
+          id="roster-openapi"
+          className="mt-1 max-w-lg"
+          readOnly
+          value={`${window.location.origin}/api/roster-requests/openapi.json`}
+        />
+        {connectorKey && (
+          <>
+            <Label className="mt-3 block" htmlFor="roster-connector-key">
+              Bearer key (shown once)
             </Label>
             <Input
-              id="roster-openapi"
+              id="roster-connector-key"
               className="mt-1 max-w-lg"
               readOnly
-              value={`${window.location.origin}/api/roster-requests/openapi.json`}
+              value={connectorKey}
             />
-            {connectorKey && (
-              <>
-                <Label className="mt-3 block" htmlFor="roster-connector-key">
-                  Bearer key (shown once)
-                </Label>
-                <Input
-                  id="roster-connector-key"
-                  className="mt-1 max-w-lg"
-                  readOnly
-                  value={connectorKey}
-                />
-              </>
-            )}
-          </details>
-        </>
-      )}
-    </Page>
+          </>
+        )}
+      </details>
+    </>
   );
 }

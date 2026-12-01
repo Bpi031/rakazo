@@ -1,6 +1,24 @@
 import type { RosterRequestItem } from "@rakazo/contracts";
 import { describe, expect, it } from "vitest";
-import { calendarDays, requestsByDay } from "./RequestCalendar";
+import { adjacentRosterMonth, calendarDays, requestsByDay } from "./RequestCalendar";
+
+describe("roster calendar navigation", () => {
+  it("navigates consecutive manager months across new years and stops at the supported years", () => {
+    expect(adjacentRosterMonth("2026-12", 1)).toBe("2027-01");
+    expect(adjacentRosterMonth("2027-01", -1)).toBe("2026-12");
+    expect(adjacentRosterMonth("1900-01", -1)).toBeUndefined();
+    expect(adjacentRosterMonth("2199-12", 1)).toBeUndefined();
+  });
+
+  it("lets doctors skip uninvited months but never select them through navigation", () => {
+    const allowed = ["2026-12", "2027-02"];
+    expect(adjacentRosterMonth("2026-12", 1, allowed)).toBe("2027-02");
+    expect(adjacentRosterMonth("2027-02", -1, allowed)).toBe("2026-12");
+    expect(adjacentRosterMonth("2026-12", -1, allowed)).toBeUndefined();
+    expect(adjacentRosterMonth("2027-02", 1, allowed)).toBeUndefined();
+    expect(adjacentRosterMonth("2027-01", 1, allowed)).toBeUndefined();
+  });
+});
 
 const leave: RosterRequestItem = {
   id: "request-1",
