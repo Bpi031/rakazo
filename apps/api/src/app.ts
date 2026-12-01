@@ -113,7 +113,6 @@ import { createBillingService } from "./billing/billing.js";
 import { mountBillingRoutes } from "./billing/billing-webhook.js";
 import { mountBotAccess } from "./bot-access/public-api-routes.js";
 import { CallRequestService } from "./call-requests.js";
-import { mountCallRequestHttp } from "./call-requests-http.js";
 import { createSpeechSummarizer } from "./calls/speech-summary.js";
 import { mountVoiceHttpRoutes } from "./calls/voice.js";
 import { homeRetentionSweep } from "./computers/home-retention.js";
@@ -154,6 +153,9 @@ import { mountMeetingWebhook } from "./meetings/meeting-routes.js";
 import { startMessagingRuntime } from "./messaging/messaging-runtime.js";
 import { settleWithTimeout } from "./messaging/team-chat-startup.js";
 import { recordSignInEnded } from "./models/model-connect-analytics.js";
+import { rosterRequestMail } from "./roster-request-mail.js";
+import { RosterRequests } from "./roster-requests.js";
+import { mountRosterRequests } from "./roster-requests-http.js";
 import type { RouterDeps } from "./router.js";
 import { createRouter, routerEnv } from "./router.js";
 import { handleHttpError } from "./rpc-errors.js";
@@ -673,7 +675,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       enabled: (spaceId) => meetings.enabled(spaceId),
     });
 
-  const callRequests = new CallRequestService(prisma, env);
+  const callRequests = new CallRequestService(prisma);
   const routerDeps: RouterDeps = {
     callRequests,
     organizationLoginBrowser: await organizationLoginBrowser(env.encryptionKey),
@@ -867,7 +869,12 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       (await auth.api.verifyPassword({ body: { password }, headers: request.headers })).status ===
       true,
   });
-  mountCallRequestHttp(app, { service: callRequests, actor: sessionActor }, env);
+  const rosterRequests = new RosterRequests(prisma, callRequests, {
+    secret: env.authSecret,
+    webOrigin: env.webOrigin,
+    mail: rosterRequestMail({ key: env.rosterEmailKey, sender: env.rosterEmailFrom }),
+  });
+  mountRosterRequests(app, { service: rosterRequests, actor: sessionActor }, env);
   mountRpcRoute(app, router, requestSession, env);
   mountBotAccess(app, { prisma, auth, router, jobs, encryptionKey: env.encryptionKey });
   mountAccountExportRoute(app, { prisma, auth, artifacts, home });

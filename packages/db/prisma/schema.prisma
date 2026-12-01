@@ -891,6 +891,8 @@ model Space {
   callDoctors                 CallDoctor[]
   callRequestPortals          CallRequestPortal[]
   callRequests                CallRequest[]
+  rosterRequestWindows        RosterRequestWindow[]
+  rosterRequestConnector      RosterRequestConnector?
   invites                     SpaceInvite[]
   bots                        Bot[]
   botSections                 BotSection[]
@@ -965,7 +967,6 @@ model SpaceKey {
   @@map("space_keys")
 }
 
-/// Historical roster retained for deployments that used the original email sign-in flow.
 model CallDoctor {
   id        String        @id @default(cuid())
   spaceId   String
@@ -977,9 +978,14 @@ model CallDoctor {
   createdAt DateTime      @default(now())
   updatedAt DateTime      @updatedAt
   requests  CallRequest[]
+  username  String?
+  passwordHash String?
+  sessions  RosterRequestSession[]
+  links     RosterRequestLink[]
 
   @@unique([spaceId, code])
   @@unique([spaceId, email])
+  @@unique([spaceId, username])
   @@unique([id, spaceId])
   @@map("call_doctors")
 }
@@ -1009,6 +1015,10 @@ model CallRequest {
   name                String
   nameKey             String
   date                String
+  endDate             String?
+  reviewStatus        String      @default("unreviewed")
+  reviewedByUserId    String?
+  reviewedAt          DateTime?
   type                String
   shift               String      @default("")
   text                String      @default("")
@@ -1023,6 +1033,72 @@ model CallRequest {
   @@index([spaceId, nameKey, date, deletedAt])
   @@index([portalId, deletedAt, createdAt, id])
   @@map("call_requests")
+}
+
+model RosterRequestWindow {
+  spaceId   String
+  month     String
+  space     Space @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  closesAt  DateTime
+  batches   RosterRequestMailBatch[]
+
+  @@id([spaceId, month])
+  @@map("roster_request_windows")
+}
+
+model RosterRequestMailBatch {
+  id         String @id
+  spaceId    String
+  month      String
+  window     RosterRequestWindow @relation(fields: [spaceId, month], references: [spaceId, month], onDelete: Cascade)
+  kind       String
+  createdBy  String
+  createdAt  DateTime @default(now())
+  acceptedAt DateTime?
+  sender     String
+  origin     String
+  links      RosterRequestLink[]
+
+  @@unique([id, spaceId])
+  @@index([spaceId, month, createdAt])
+  @@map("roster_request_mail_batches")
+}
+
+model RosterRequestLink {
+  id           String @id
+  spaceId      String
+  doctorId     String
+  doctor       CallDoctor @relation(fields: [doctorId, spaceId], references: [id, spaceId], onDelete: Cascade)
+  batchId      String
+  batch        RosterRequestMailBatch @relation(fields: [batchId, spaceId], references: [id, spaceId], onDelete: Cascade)
+  recipient    String
+  tokenHash    String @unique
+  expiresAt    DateTime
+  consumedAt   DateTime?
+
+  @@index([spaceId, doctorId, expiresAt])
+  @@index([batchId, spaceId])
+  @@map("roster_request_links")
+}
+
+model RosterRequestSession {
+  tokenHash String @id
+  spaceId   String
+  doctorId  String
+  doctor    CallDoctor @relation(fields: [doctorId, spaceId], references: [id, spaceId], onDelete: Cascade)
+  expiresAt DateTime
+
+  @@index([spaceId, doctorId])
+  @@map("roster_request_sessions")
+}
+
+model RosterRequestConnector {
+  spaceId     String @id
+  space       Space @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  issuerUserId String
+  tokenHash   String @unique
+
+  @@map("roster_request_connectors")
 }
 
 model SpaceMember {

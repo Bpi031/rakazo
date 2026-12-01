@@ -86,10 +86,10 @@ const ArtifactsPage = lazyComponent(() =>
   import("./pages/space/Artifacts").then((module) => module.ArtifactsPage),
 );
 const DoctorCallRequestsPage = lazyComponent(() =>
-  import("./pages/CallRequests").then((module) => module.DoctorCallRequestsPage),
+  import("./pages/RosterRequests").then((module) => module.DoctorCallRequestsPage),
 );
 const ManagerCallRequestsPage = lazyComponent(() =>
-  import("./pages/CallRequests").then((module) => module.ManagerCallRequestsPage),
+  import("./pages/RosterRequests").then((module) => module.ManagerCallRequestsPage),
 );
 const BoardPage = lazyComponent(() =>
   import("./pages/space/Board").then((module) => module.BoardPage),

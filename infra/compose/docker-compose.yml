@@ -55,6 +55,8 @@ x-app-environment: &app-environment # Runtime
   # Account mail: the API sends sign-in and account messages, the worker the ones queued for later.
   EMAIL_PROVIDER:
   EMAIL_API_KEY:
+  CALL_REQUEST_RESEND_API_KEY:
+  CALL_REQUEST_RESEND_FROM:
   SMTP_URL:
   EMAIL_FROM:
   EMAIL_REPLY_TO:
