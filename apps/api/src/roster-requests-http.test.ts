@@ -18,6 +18,7 @@ function app() {
     register: vi.fn().mockResolvedValue({ cookie: secret, month: "2026-12" }),
     confirm: vi.fn().mockResolvedValue({ accepted: true, count: 2 }),
     submitBatch: vi.fn().mockResolvedValue({ requests: [{ id: "one" }, { id: "two" }] }),
+    retryDeclineEmail: vi.fn().mockResolvedValue({ rejectionEmail: "accepted" }),
   };
   mountRosterRequests(
     hono,
@@ -93,6 +94,24 @@ describe("roster request HTTP boundaries", () => {
     const result = await hono.request(path, post(body, cookie));
     expect(result.status).toBe(201);
     expect(service.submitBatch).toHaveBeenCalledWith("clinic", secret, body);
+  });
+
+  it("does not expose decline notification retries to a doctor session", async () => {
+    const { hono, actor, service } = app();
+    const path = `${root}/manage/decline-email/request123`;
+    actor.mockResolvedValueOnce(null);
+    const denied = await hono.request(
+      path,
+      post({}, { cookie: `rakazo_roster_session=${secret}` }),
+    );
+    expect(denied.status).toBe(401);
+    expect(service.retryDeclineEmail).not.toHaveBeenCalled();
+    const result = await hono.request(path, post({}));
+    expect(result.status).toBe(200);
+    expect(service.retryDeclineEmail).toHaveBeenCalledWith(
+      { userId: "manager", spaceId: "clinic" },
+      "request123",
+    );
   });
 });
 

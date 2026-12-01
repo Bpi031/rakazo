@@ -46,10 +46,20 @@ part of this feature.
 Doctors can read only their own requests and withdraw pending ones before the
 cutoff. They can add several rows and submit them together. If any row is
 invalid or a batch exceeds the five-active-request limit, no rows are saved.
+Each row can include a plain-text comment of up to 500 characters. Only the
+submitting doctor and authorized managers can read it. Comments are not sent
+to Resend, the bot integration or the Rost export.
 Leave ranges must be within one roster month. The manager reviews and
 decides on each submission, sees overlapping conflicts, and copies only
 approved rows. Approval here is approval of an input request; it does not set
 Rost's constraint hardness or start a solve.
+
+Declining a request records the decision and attempts a generic notification
+email to the doctor's registered address. It links to the signed-in portal and
+does not include the request date, category or comment. If not confirmed,
+the manager can use **Retry email** within 23 hours of the first attempt.
+Retries keep the same provider key and message. A recorded decline does not
+depend on email success, and a later approval cancels any outstanding retry.
 
 The manager's monthly calendar shows request types and names on each date, including
 each day of a leave range. Doctors see colors for their own requests and anonymous

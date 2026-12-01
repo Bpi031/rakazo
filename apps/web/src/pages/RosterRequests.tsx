@@ -1,4 +1,5 @@
 import type {
+  RosterDeclineEmail,
   RosterDoctorView,
   RosterMailPreview,
   RosterMailSelection,
@@ -45,6 +46,13 @@ const mailStatuses = {
   pending: "Awaiting provider",
   sent: "Accepted",
   expired: "Expired",
+};
+const declineEmailLabels: Record<RosterDeclineEmail, string> = {
+  not_requested: "",
+  pending: "Decline email not confirmed",
+  accepted: "Decline email accepted for delivery",
+  expired: "Decline email retry expired",
+  unavailable: "Decline email recipient unavailable",
 };
 const control = "min-h-9 min-w-0 rounded-md border border-input bg-background px-3 py-1.5 text-sm";
 const cell = "px-3 py-2 text-start align-top";
@@ -337,6 +345,11 @@ export function DoctorCallRequestsPage({ portalId }: { portalId: string }) {
                   <p className="text-muted-foreground">
                     <RequestDate row={row} /> · {statuses[row.status]}
                   </p>
+                  {row.comment && (
+                    <p className="mt-1 max-w-full whitespace-pre-wrap [overflow-wrap:anywhere]">
+                      {row.comment}
+                    </p>
+                  )}
                 </div>
                 {row.status === "pending" &&
                   view.windows.some((item) => row.date.startsWith(item.month)) && (
@@ -907,6 +920,16 @@ function ManagerRosterMonth({
               <p className="text-muted-foreground">
                 <RequestDate row={row} /> · {statuses[row.status]}
               </p>
+              {row.comment && (
+                <p className="mt-1 max-w-prose whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  {row.comment}
+                </p>
+              )}
+              {row.status === "declined" && row.rejectionEmail !== "not_requested" && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {declineEmailLabels[row.rejectionEmail]}
+                </p>
+              )}
               {conflicts.has(row.id) && (
                 <p className="text-xs font-medium text-destructive">
                   Overlaps with an opposing request
@@ -937,12 +960,40 @@ function ManagerRosterMonth({
                     disabled={busy}
                     onClick={() =>
                       run(async () => {
-                        await mutate(`/manage/review/${row.id}`, { status: "declined" });
+                        const result = await mutate<{ rejectionEmail: RosterDeclineEmail }>(
+                          `/manage/review/${row.id}`,
+                          { status: "declined" },
+                        );
                         await reload();
+                        setNotice(
+                          result.rejectionEmail === "not_requested"
+                            ? "Request declined."
+                            : `Request declined. ${declineEmailLabels[result.rejectionEmail]}.`,
+                        );
                       })
                     }
                   >
                     <X size={14} /> Decline
+                  </Button>
+                )}
+                {row.status === "declined" && row.rejectionEmail === "pending" && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={busy || !view.emailEnabled}
+                    onClick={() =>
+                      run(async () => {
+                        const result = await mutate<{ rejectionEmail: RosterDeclineEmail }>(
+                          `/manage/decline-email/${row.id}`,
+                          {},
+                        );
+                        await reload();
+                        setNotice(`${declineEmailLabels[result.rejectionEmail]}.`);
+                      })
+                    }
+                  >
+                    <Mail size={14} /> Retry email
                   </Button>
                 )}
               </div>

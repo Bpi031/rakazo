@@ -9,10 +9,12 @@ import {
 import { promisify } from "node:util";
 import type {
   Actor,
+  RosterDeclineEmail,
   RosterDoctorView,
   RosterMailPreview,
   RosterMailSelection,
   RosterManagerView,
+  RosterPrivateRequestItem,
   RosterRequestDraft,
   RosterRequestItem,
 } from "@rakazo/contracts";
@@ -46,6 +48,8 @@ const scryptAsync = promisify(scrypt);
 type Tx = Prisma.TransactionClient;
 type Scope = Pick<Actor, "userId" | "spaceId">;
 type Recipient = { id: string; code: string; name: string; email: string };
+type DeclineReceipt = { acceptedAt: Date | null; firstAttemptAt: Date | null; recipient: string };
+type DeclineRecipient = { active: boolean; email: string } | null;
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const token = () => randomBytes(32).toString("hex");
@@ -70,6 +74,7 @@ const requestSelect = {
   reviewStatus: true,
   doctor: { select: { code: true } },
 } as const;
+const privateRequestSelect = { ...requestSelect, comment: true } as const;
 
 function requestItem(row: {
   id: string;
@@ -89,6 +94,12 @@ function requestItem(row: {
     kind: rosterKind.safeParse(row.type).data ?? "other",
     status: rosterReviewStatus.parse(row.reviewStatus),
   };
+}
+
+function privateRequestItem(
+  row: Parameters<typeof requestItem>[0] & { comment: string | null },
+): RosterPrivateRequestItem {
+  return { ...requestItem(row), comment: row.comment };
 }
 
 async function passwordKey(password: string, salt: string): Promise<Buffer> {
@@ -596,7 +607,7 @@ export class RosterRequests {
             deletedAt: null,
             reviewStatus: { not: "unreviewed" },
           },
-          select: requestSelect,
+          select: privateRequestSelect,
           orderBy: [{ date: "desc" }, { id: "desc" }],
           take: 200,
         });
@@ -622,7 +633,7 @@ export class RosterRequests {
             month,
             closesAt: closesAt.toISOString(),
           })),
-          requests: requests.map(requestItem),
+          requests: requests.map(privateRequestItem),
           onCallCounts: counts.map(({ date, _count }) => ({ date, count: _count._all })),
         };
       },
@@ -687,8 +698,8 @@ export class RosterRequests {
           409,
           `A maximum of ${ROSTER_MONTHLY_REQUEST_LIMIT} active requests is allowed per month`,
         );
-      const created: RosterRequestItem[] = [];
-      for (const { kind, date, endDate } of requests) {
+      const created: RosterPrivateRequestItem[] = [];
+      for (const { kind, date, endDate, comment } of requests) {
         const request = await tx.callRequest.create({
           data: {
             spaceId,
@@ -697,12 +708,13 @@ export class RosterRequests {
             nameKey: doctor.code,
             date,
             endDate: endDate === date ? undefined : endDate,
+            comment: comment || null,
             type: kind,
             reviewStatus: "pending",
           },
-          select: requestSelect,
+          select: privateRequestSelect,
         });
-        created.push(requestItem(request));
+        created.push(privateRequestItem(request));
       }
       return created;
     });
@@ -733,21 +745,27 @@ export class RosterRequests {
 
   async review(actor: Scope, id: string, raw: unknown) {
     const { status } = rosterReview.parse(raw);
-    return this.db.$transaction(async (tx) => {
+    const notice = await this.db.$transaction(async (tx) => {
       await spaceLock(tx, actor.spaceId);
       await this.manager(tx, actor);
+      const target = await tx.callRequest.findFirst({
+        where: {
+          id,
+          spaceId: actor.spaceId,
+          doctorId: { not: null },
+          deletedAt: null,
+          reviewStatus: { not: "unreviewed" },
+        },
+        select: {
+          ...requestSelect,
+          doctor: { select: { code: true, email: true } },
+          declineMail: { select: { id: true } },
+        },
+      });
+      if (!target?.doctor) throw new CallRequestError(404, "Request not found");
+      if (target.reviewStatus === status)
+        return status === "declined" ? target.declineMail?.id : undefined;
       if (status === "approved") {
-        const target = await tx.callRequest.findFirst({
-          where: {
-            id,
-            spaceId: actor.spaceId,
-            doctorId: { not: null },
-            deletedAt: null,
-            reviewStatus: { not: "unreviewed" },
-          },
-          select: requestSelect,
-        });
-        if (!target) throw new CallRequestError(404, "Request not found");
         const approved = await this.rows(tx, actor.spaceId, target.date.slice(0, 7), true);
         if (
           conflicts([
@@ -760,19 +778,100 @@ export class RosterRequests {
             "This conflicts with an approved request. Change the other decision first.",
           );
       }
-      const { count } = await tx.callRequest.updateMany({
-        where: {
-          id,
-          spaceId: actor.spaceId,
-          doctorId: { not: null },
-          deletedAt: null,
-          reviewStatus: { not: "unreviewed" },
-        },
+      await tx.callRequest.update({
+        where: { id, spaceId: actor.spaceId },
         data: { reviewStatus: status, reviewedAt: this.now(), reviewedByUserId: actor.userId },
       });
-      if (!count) throw new CallRequestError(404, "Request not found");
-      return { ok: true };
+      if (status !== "declined") {
+        await tx.rosterRequestDeclineMail.deleteMany({ where: { requestId: id } });
+        return;
+      }
+      const message = await tx.rosterRequestDeclineMail.create({
+        data: {
+          id: randomUUID(),
+          requestId: id,
+          recipient: target.doctor.email,
+          origin: this.options.webOrigin,
+        },
+        select: { id: true },
+      });
+      return message.id;
     });
+    return {
+      ok: true as const,
+      rejectionEmail: notice
+        ? await this.sendDeclineEmail(actor, id, notice)
+        : ("not_requested" as const),
+    };
+  }
+
+  private declineStatus(
+    notice: DeclineReceipt | null,
+    doctor: DeclineRecipient,
+  ): RosterDeclineEmail {
+    if (!notice) return "not_requested";
+    if (notice.acceptedAt) return "accepted";
+    if (!doctor?.active || notice.recipient !== doctor.email) return "unavailable";
+    if (notice.firstAttemptAt && this.clock() - notice.firstAttemptAt.getTime() >= MAIL_RETRY_MS)
+      return "expired";
+    return "pending";
+  }
+
+  async retryDeclineEmail(actor: Scope, id: string) {
+    const rejectionEmail = await this.sendDeclineEmail(actor, id);
+    if (rejectionEmail === "not_requested")
+      throw new CallRequestError(404, "No decline notification for this request");
+    return { rejectionEmail };
+  }
+
+  private async sendDeclineEmail(
+    actor: Scope,
+    requestId: string,
+    expectedId?: string,
+  ): Promise<RosterDeclineEmail> {
+    const mail = this.options.mail;
+    const claim = await this.db.$transaction(async (tx) => {
+      await spaceLock(tx, actor.spaceId);
+      await this.manager(tx, actor);
+      const request = await tx.callRequest.findFirst({
+        where: { id: requestId, spaceId: actor.spaceId, deletedAt: null, reviewStatus: "declined" },
+        select: { doctor: { select: { email: true, active: true } }, declineMail: true },
+      });
+      const notice = request?.declineMail;
+      if (!notice || (expectedId && notice.id !== expectedId))
+        return { status: "not_requested" as const };
+      const status = this.declineStatus(notice, request.doctor);
+      if (status !== "pending" || !mail) return { status };
+      // Pin the sender and the provider retry window on the first attempt, not on the decision.
+      const message = notice.firstAttemptAt
+        ? notice
+        : await tx.rosterRequestDeclineMail.update({
+            where: { id: notice.id },
+            data: { firstAttemptAt: this.now(), sender: mail.sender },
+          });
+      return { status, message };
+    });
+    const message = claim.message;
+    if (!message?.sender || !mail) return claim.status;
+    const link = new URL(`/call-requests/${encodeURIComponent(actor.spaceId)}`, message.origin)
+      .href;
+    try {
+      await mail.send(`decline/${message.id}`, [
+        {
+          from: message.sender,
+          to: [message.recipient],
+          subject: "Roster request declined",
+          text: `A roster request you submitted was declined. Sign in to view your request and its status:\n\n${link}\n\nPlease do not reply with personal details.`,
+        },
+      ]);
+    } catch {
+      return "pending";
+    }
+    await this.db.rosterRequestDeclineMail.updateMany({
+      where: { id: message.id, acceptedAt: null },
+      data: { acceptedAt: this.now() },
+    });
+    return "accepted";
   }
 
   private async rows(db: Tx, spaceId: string, month: string, approvedOnly = false) {
@@ -796,9 +895,17 @@ export class RosterRequests {
     return this.db.$transaction(async (tx) => {
       await this.manager(tx, actor);
       const scope = { spaceId, month };
-      const [window, requests, doctors, batches, connector] = await Promise.all([
+      const [window, records, doctors, batches, connector] = await Promise.all([
         tx.rosterRequestWindow.findUnique({ where: { spaceId_month: scope } }),
-        this.rows(tx, spaceId, month),
+        tx.callRequest.findMany({
+          where: { spaceId, date: { startsWith: `${month}-` }, deletedAt: null },
+          orderBy: [{ date: "asc" }, { id: "asc" }],
+          select: {
+            ...privateRequestSelect,
+            doctor: { select: { code: true, active: true, email: true } },
+            declineMail: { select: { acceptedAt: true, firstAttemptAt: true, recipient: true } },
+          },
+        }),
         tx.callDoctor.findMany({
           where: { spaceId },
           orderBy: { code: "asc" },
@@ -818,6 +925,10 @@ export class RosterRequests {
         }),
         tx.rosterRequestConnector.findUnique({ where: { spaceId }, select: { spaceId: true } }),
       ]);
+      const requests = records.map((row) => ({
+        ...privateRequestItem(row),
+        rejectionEmail: this.declineStatus(row.declineMail, row.doctor),
+      }));
       return {
         month,
         closesAt: window?.closesAt.toISOString() ?? null,

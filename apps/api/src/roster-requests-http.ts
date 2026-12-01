@@ -149,12 +149,15 @@ export function mountRosterRequests(
           await json(c);
           return c.json(await service.connector(actor, route.endsWith("/enable")));
         }
-        const idRoute = /^manage\/(doctors|retry|review)\/([A-Za-z0-9_-]{1,160})$/u.exec(route);
+        const idRoute =
+          /^manage\/(doctors|retry|review|decline-email)\/([A-Za-z0-9_-]{1,160})$/u.exec(route);
         if (post && idRoute?.[2]) {
           const body = await json(c);
           if (idRoute[1] === "doctors")
             return c.json(await service.doctorAccess(actor, idRoute[2], body));
           if (idRoute[1] === "review") return c.json(await service.review(actor, idRoute[2], body));
+          if (idRoute[1] === "decline-email")
+            return c.json(await service.retryDeclineEmail(actor, idRoute[2]));
           return c.json(await service.send(actor, idRoute[2]));
         }
         return c.json({ error: "Not found" }, 404);

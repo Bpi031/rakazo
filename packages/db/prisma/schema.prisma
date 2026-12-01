@@ -1016,9 +1016,11 @@ model CallRequest {
   nameKey             String
   date                String
   endDate             String?
+  comment             String?
   reviewStatus        String      @default("unreviewed")
   reviewedByUserId    String?
   reviewedAt          DateTime?
+  declineMail         RosterRequestDeclineMail?
   type                String
   shift               String      @default("")
   text                String      @default("")
@@ -1033,6 +1035,19 @@ model CallRequest {
   @@index([spaceId, nameKey, date, deletedAt])
   @@index([portalId, deletedAt, createdAt, id])
   @@map("call_requests")
+}
+
+model RosterRequestDeclineMail {
+  id             String @id
+  requestId      String @unique
+  request        CallRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  recipient      String
+  sender         String?
+  origin         String
+  firstAttemptAt DateTime?
+  acceptedAt     DateTime?
+
+  @@map("roster_request_decline_mail")
 }
 
 model RosterRequestWindow {

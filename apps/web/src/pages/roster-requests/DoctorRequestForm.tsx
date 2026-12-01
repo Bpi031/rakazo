@@ -1,5 +1,5 @@
 import type { RosterRequestDraft } from "@rakazo/contracts";
-import { ROSTER_MONTHLY_REQUEST_LIMIT } from "@rakazo/contracts";
+import { ROSTER_MONTHLY_REQUEST_LIMIT, ROSTER_REQUEST_COMMENT_LIMIT } from "@rakazo/contracts";
 import { Button, Input } from "@rakazo/ui-web";
 import { Plus, Send, X } from "lucide-react";
 import { useId, useRef, useState } from "react";
@@ -64,10 +64,11 @@ export function DoctorRequestForm({
         event.preventDefault();
         if (busy || noCapacity) return;
         void onSubmit(
-          drafts.map(({ kind, date, endDate }) => ({
+          drafts.map(({ kind, date, endDate, comment }) => ({
             kind,
             date,
             ...(kind === "leave" && endDate ? { endDate } : {}),
+            ...(comment?.trim() ? { comment } : {}),
           })),
         ).then((saved) => {
           if (saved) edit(() => initialDrafts);
@@ -93,7 +94,7 @@ export function DoctorRequestForm({
         </p>
       </div>
       {remaining > 0 ? (
-        drafts.map(({ id, kind, date, endDate }, position) => (
+        drafts.map(({ id, kind, date, endDate, comment }, position) => (
           <fieldset
             key={id}
             disabled={busy}
@@ -152,6 +153,20 @@ export function DoctorRequestForm({
                     />
                   </label>
                 )}
+                <label
+                  htmlFor={`${prefix}-comment-${id}`}
+                  className="grid min-w-0 gap-1 text-sm sm:col-span-2"
+                >
+                  Comment (optional)
+                  <textarea
+                    id={`${prefix}-comment-${id}`}
+                    className={`${control} w-full resize-y`}
+                    rows={2}
+                    maxLength={ROSTER_REQUEST_COMMENT_LIMIT}
+                    value={comment ?? ""}
+                    onChange={(event) => change(id, { comment: event.target.value })}
+                  />
+                </label>
               </div>
               {drafts.length > 1 && (
                 <Button

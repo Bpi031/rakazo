@@ -68,10 +68,17 @@ export const rosterPasswordSignIn = z.strictObject({
 });
 export const rosterCredentials = rosterRegistration.pick({ token: true });
 export const ROSTER_MONTHLY_REQUEST_LIMIT = 5;
+export const ROSTER_REQUEST_COMMENT_LIMIT = 500;
 const rosterRequestDraft = z.strictObject({
   kind: rosterKind,
   date: rosterDate,
   endDate: rosterDate.optional(),
+  comment: z
+    .string()
+    .max(ROSTER_REQUEST_COMMENT_LIMIT)
+    .transform((text) => text.replace(/\r\n?/gu, "\n").trim())
+    .refine((text) => !/\p{Cc}/u.test(text.replace(/[\n\t]/gu, "")), "Use plain text")
+    .optional(),
 });
 export type RosterRequestDraft = z.infer<typeof rosterRequestDraft>;
 
@@ -112,6 +119,19 @@ export interface RosterRequestItem {
   endDate: string | null;
   status: z.infer<typeof rosterReviewStatus>;
 }
+export interface RosterPrivateRequestItem extends RosterRequestItem {
+  comment: string | null;
+}
+export type RosterDeclineEmail =
+  | "not_requested"
+  | "pending"
+  | "accepted"
+  | "expired"
+  | "unavailable";
+
+export interface RosterManagerRequestItem extends RosterPrivateRequestItem {
+  rejectionEmail: RosterDeclineEmail;
+}
 export interface RosterManagerView {
   month: string;
   closesAt: string | null;
@@ -129,14 +149,14 @@ export interface RosterManagerView {
     requests: number;
     approved: number;
   }[];
-  requests: RosterRequestItem[];
+  requests: RosterManagerRequestItem[];
   conflicts: { doctorCode: string; requestIds: [string, string] }[];
   batches: { id: string; count: number; sent: boolean; canRetry: boolean }[];
 }
 export interface RosterDoctorView {
   name: string;
   windows: { month: string; closesAt: string }[];
-  requests: RosterRequestItem[];
+  requests: RosterPrivateRequestItem[];
   onCallCounts: { date: string; count: number }[];
 }
 export interface RosterMailPreview {

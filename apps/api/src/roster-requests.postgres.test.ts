@@ -214,8 +214,58 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)(
         month,
         date: "2026-12-06",
         kind: "prefer_call",
+        comment: "  Test private comment\r\nFor the manager only.  ",
       });
-      await service.review(actor, declined.id, { status: "declined" });
+      const privateText = "Test private comment\nFor the manager only.";
+      expect(declined.comment).toBe(privateText);
+      expect(
+        (await service.manage(actor, month)).requests.find(({ id }) => id === declined.id)?.comment,
+      ).toBe(privateText);
+      expect(
+        (await service.doctorView(spaceId, other.cookie)).requests.find(
+          ({ id }) => id === declined.id,
+        )?.comment,
+      ).toBe(privateText);
+      expect(JSON.stringify(await service.doctorView(spaceId, cookie))).not.toContain(
+        "Test private comment",
+      );
+      expect(JSON.stringify(await service.integration(key!, "review", month))).not.toContain(
+        "Test private comment",
+      );
+      const mailStart = send.mock.calls.length;
+      send.mockRejectedValueOnce(new Error("Simulated decline provider interruption"));
+      await expect(
+        service.review(actor, declined.id, { status: "declined" }),
+      ).resolves.toMatchObject({ rejectionEmail: "pending" });
+      expect(
+        (await service.manage(actor, month)).requests.find(({ id }) => id === declined.id),
+      ).toMatchObject({
+        status: "declined",
+        rejectionEmail: "pending",
+      });
+      await expect(service.retryDeclineEmail(member, declined.id)).rejects.toMatchObject({
+        status: 403,
+      });
+      await expect(
+        service.retryDeclineEmail({ ...actor, spaceId: otherSpace }, declined.id),
+      ).rejects.toMatchObject({ status: 404 });
+      await expect(service.retryDeclineEmail(actor, declined.id)).resolves.toEqual({
+        rejectionEmail: "accepted",
+      });
+      const [firstAttempt, retry] = send.mock.calls.slice(mailStart);
+      expect(firstAttempt).toEqual(retry);
+      expect(firstAttempt?.[0]).toMatch(/^decline\//u);
+      expect(firstAttempt?.[1]).toEqual([
+        expect.objectContaining({ to: ["two@example.test"], subject: "Roster request declined" }),
+      ]);
+      expect(firstAttempt?.[1][0]?.text).toContain(
+        `https://roster.example.test/call-requests/${spaceId}`,
+      );
+      expect(firstAttempt?.[1][0]?.text).not.toMatch(/private comment|2026-12-06|Doctor Two/u);
+      await expect(
+        service.review(actor, declined.id, { status: "declined" }),
+      ).resolves.toMatchObject({ rejectionEmail: "accepted" });
+      expect(send.mock.calls).toHaveLength(mailStart + 2);
       await service.submit(spaceId, other.cookie, {
         month,
         date: "2026-12-07",
@@ -261,7 +311,7 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)(
       const batch = {
         month,
         requests: [
-          { date: "2026-12-10", kind: "no_duty" },
+          { date: "2026-12-10", kind: "no_duty", comment: "Optional batch context" },
           { date: "2026-12-11", endDate: "2026-12-13", kind: "leave" },
         ],
       };
@@ -289,6 +339,7 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)(
       ).rejects.toMatchObject({ status: 409 });
       expect((await service.doctorView(spaceId, other.cookie)).requests).toEqual(snapshot.requests);
       const createdBatch = await service.submitBatch(spaceId, other.cookie, batch);
+      expect(createdBatch.requests[0]?.comment).toBe("Optional batch context");
       expect(
         createdBatch.requests.map(({ doctorCode, date, status }) => [doctorCode, date, status]),
       ).toEqual([
