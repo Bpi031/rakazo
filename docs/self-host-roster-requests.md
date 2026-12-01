@@ -67,7 +67,9 @@ daily totals of pending and approved on-call requests. Other doctors' names,
 request details and identities are not included in those totals.
 Pending requests have a colored ring with a center dot. Doctors can hover or
 focus a date for a preview, or select it to keep their own list visible. Managers
-can approve a pending request and read its comment in the selected day's list.
+can read comments and approve or decline pending requests in the selected day's
+list. Declining from the calendar uses the same doctor email notification and
+retry controls as the submission list.
 The calendar arrows let managers browse months and let doctors switch between
 their open, invited months.
 

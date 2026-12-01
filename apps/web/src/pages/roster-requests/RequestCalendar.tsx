@@ -1,5 +1,7 @@
 import type {
+  RosterDeclineEmail,
   RosterDoctorView,
+  RosterManagerRequestItem,
   RosterPrivateRequestItem,
   RosterRequestItem,
 } from "@rakazo/contracts";
@@ -11,7 +13,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@rakazo/ui-web/components/ui/tooltip";
-import { CalendarDays, Check, ChevronLeft, ChevronRight } from "lucide-react";
+import { CalendarDays, Check, ChevronLeft, ChevronRight, Mail, X } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 
 const week = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -61,10 +63,14 @@ export function requestsByDay<T extends RosterRequestItem>(
     if (!item.inMonth) continue;
     daily.set(
       item.date,
-      requests.filter((row) => row.date <= item.date && item.date <= (row.endDate ?? row.date)),
+      requests.filter((row) => appliesOnDate(row, item.date)),
     );
   }
   return daily;
+}
+
+function appliesOnDate(row: RosterRequestItem, date: string) {
+  return row.date <= date && date <= (row.endDate ?? row.date);
 }
 
 const noRows: RosterPrivateRequestItem[] = [];
@@ -81,7 +87,14 @@ type View = {
       counts: RosterDoctorView["onCallCounts"];
       ownRequests: RosterPrivateRequestItem[];
     }
-  | { mode: "manager"; requests: RosterPrivateRequestItem[]; onApprove: (id: string) => void }
+  | {
+      mode: "manager";
+      requests: RosterManagerRequestItem[];
+      declineEmailLabels: Record<RosterDeclineEmail, string>;
+      canSendEmail: boolean;
+      onReview: (id: string, status: "approved" | "declined") => void;
+      onRetryEmail: (id: string) => void;
+    }
 );
 
 const markerColor: Record<Kind, string> = {
@@ -154,6 +167,8 @@ export function RequestCalendar({
         (entry) => entry.inMonth && (countAt(entry.date) > 0 || daily.get(entry.date)?.length),
       )?.date ?? `${month}-01`);
   const dayRows = daily.get(selected) ?? noRows;
+  const managerDayRows =
+    view.mode === "manager" ? view.requests.filter((row) => appliesOnDate(row, selected)) : [];
   const markedKinds =
     view.mode === "doctor" ? [...new Set([...daily.values()].flat().map(({ kind }) => kind))] : [];
   const markedStatuses =
@@ -362,9 +377,9 @@ export function RequestCalendar({
             {loading ? "Loading requests..." : countLabel(countAt(selected))}
           </span>
         </p>
-        {view.mode === "manager" && dayRows.length > 0 && (
+        {view.mode === "manager" && managerDayRows.length > 0 && (
           <ul aria-label="Requests for the selected date" className="mt-2 divide-y divide-border">
-            {dayRows.map((row) => (
+            {managerDayRows.map((row) => (
               <li
                 key={row.id}
                 className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 py-1.5 text-sm"
@@ -379,17 +394,47 @@ export function RequestCalendar({
                       {row.comment}
                     </p>
                   )}
+                  {row.status === "declined" && row.rejectionEmail !== "not_requested" && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {view.declineEmailLabels[row.rejectionEmail]}
+                    </p>
+                  )}
                 </div>
                 {row.status === "pending" && (
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={disabled}
+                      aria-label={`Approve ${row.name}: ${view.kindLabels[row.kind]}`}
+                      onClick={() => view.onReview(row.id, "approved")}
+                    >
+                      <Check size={14} aria-hidden="true" /> Approve
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={disabled}
+                      aria-label={`Decline ${row.name}: ${view.kindLabels[row.kind]}`}
+                      onClick={() => view.onReview(row.id, "declined")}
+                      className="text-destructive hover:text-destructive"
+                    >
+                      <X size={14} aria-hidden="true" /> Decline
+                    </Button>
+                  </div>
+                )}
+                {row.status === "declined" && row.rejectionEmail === "pending" && (
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={disabled}
-                    aria-label={`Approve ${row.name}: ${view.kindLabels[row.kind]}`}
-                    onClick={() => view.onApprove(row.id)}
+                    disabled={disabled || !view.canSendEmail}
+                    aria-label={`Retry email for ${row.name}: ${view.kindLabels[row.kind]}`}
+                    onClick={() => view.onRetryEmail(row.id)}
                   >
-                    <Check size={14} aria-hidden="true" /> Approve
+                    <Mail size={14} aria-hidden="true" /> Retry email
                   </Button>
                 )}
               </li>

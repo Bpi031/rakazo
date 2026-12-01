@@ -489,17 +489,37 @@ function ManagerRosterCalendar({
     await reload();
   }
 
-  function approveFromCalendar(id: string) {
+  async function declineRequest(id: string) {
+    const { rejectionEmail } = await api<{ rejectionEmail: RosterDeclineEmail }>(
+      `/manage/review/${id}`,
+      { manager: true, space, body: { status: "declined" } },
+    );
+    await reload();
+    return rejectionEmail === "not_requested"
+      ? "Request declined."
+      : `Request declined. ${declineEmailLabels[rejectionEmail]}.`;
+  }
+
+  async function retryDeclineEmail(id: string) {
+    const { rejectionEmail } = await api<{ rejectionEmail: RosterDeclineEmail }>(
+      `/manage/decline-email/${id}`,
+      { manager: true, space, body: {} },
+    );
+    await reload();
+    return `${declineEmailLabels[rejectionEmail]}.`;
+  }
+
+  function runCalendarReview(action: () => Promise<string>) {
     if (busy) return;
     setBusy(true);
     setCalendarFeedback(undefined);
-    void approveRequest(id)
-      .then(() => setCalendarFeedback({ month, notice: "Request approved." }))
+    void action()
+      .then((notice) => setCalendarFeedback({ month, notice }))
       .catch((error) => setCalendarFeedback({ month, error: errorMessage(error) }))
       .finally(() => setBusy(false));
   }
 
-  const approval = calendarFeedback?.month === month ? calendarFeedback : undefined;
+  const reviewFeedback = calendarFeedback?.month === month ? calendarFeedback : undefined;
 
   return (
     <Page>
@@ -537,21 +557,29 @@ function ManagerRosterCalendar({
             requests: view?.requests ?? [],
             kindLabels: labels,
             statusLabels: statuses,
-            onApprove: approveFromCalendar,
+            declineEmailLabels,
+            canSendEmail: view?.emailEnabled ?? false,
+            onReview: (id, status) =>
+              runCalendarReview(async () => {
+                if (status === "declined") return declineRequest(id);
+                await approveRequest(id);
+                return "Request approved.";
+              }),
+            onRetryEmail: (id) => runCalendarReview(() => retryDeclineEmail(id)),
           }}
           onMonthChange={setMonth}
           disabled={busy}
           loading={!view}
         />
       )}
-      {approval?.error && (
+      {reviewFeedback?.error && (
         <p role="alert" className="text-sm text-destructive">
-          {approval.error}
+          {reviewFeedback.error}
         </p>
       )}
-      {approval?.notice && (
+      {reviewFeedback?.notice && (
         <p role="status" className="text-sm text-muted-foreground">
-          {approval.notice}
+          {reviewFeedback.notice}
         </p>
       )}
       {view && (
@@ -565,6 +593,8 @@ function ManagerRosterCalendar({
           setBusy={setBusy}
           reload={reload}
           approveRequest={approveRequest}
+          declineRequest={declineRequest}
+          retryDeclineEmail={retryDeclineEmail}
         />
       )}
     </Page>
@@ -580,6 +610,8 @@ function ManagerRosterMonth({
   setBusy,
   reload,
   approveRequest,
+  declineRequest,
+  retryDeclineEmail,
 }: {
   month: string;
   space?: string;
@@ -589,6 +621,8 @@ function ManagerRosterMonth({
   setBusy: (busy: boolean) => void;
   reload: () => Promise<void>;
   approveRequest: (id: string) => Promise<void>;
+  declineRequest: (id: string) => Promise<string>;
+  retryDeclineEmail: (id: string) => Promise<string>;
 }) {
   // Month-specific drafts and receipts must not carry over when the calendar advances.
   const [cutoff, setCutoff] = useState(() => (view.closesAt ? localTime(view.closesAt) : ""));
@@ -989,20 +1023,7 @@ function ManagerRosterMonth({
                     variant="outline"
                     size="sm"
                     disabled={busy}
-                    onClick={() =>
-                      run(async () => {
-                        const result = await mutate<{ rejectionEmail: RosterDeclineEmail }>(
-                          `/manage/review/${row.id}`,
-                          { status: "declined" },
-                        );
-                        await reload();
-                        setNotice(
-                          result.rejectionEmail === "not_requested"
-                            ? "Request declined."
-                            : `Request declined. ${declineEmailLabels[result.rejectionEmail]}.`,
-                        );
-                      })
-                    }
+                    onClick={() => run(async () => setNotice(await declineRequest(row.id)))}
                   >
                     <X size={14} /> Decline
                   </Button>
@@ -1013,16 +1034,7 @@ function ManagerRosterMonth({
                     variant="outline"
                     size="sm"
                     disabled={busy || !view.emailEnabled}
-                    onClick={() =>
-                      run(async () => {
-                        const result = await mutate<{ rejectionEmail: RosterDeclineEmail }>(
-                          `/manage/decline-email/${row.id}`,
-                          {},
-                        );
-                        await reload();
-                        setNotice(`${declineEmailLabels[result.rejectionEmail]}.`);
-                      })
-                    }
+                    onClick={() => run(async () => setNotice(await retryDeclineEmail(row.id)))}
                   >
                     <Mail size={14} /> Retry email
                   </Button>
