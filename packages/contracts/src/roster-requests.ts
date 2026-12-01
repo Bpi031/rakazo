@@ -67,20 +67,40 @@ export const rosterPasswordSignIn = z.strictObject({
   password: z.string().min(1).max(128),
 });
 export const rosterCredentials = rosterRegistration.pick({ token: true });
-export const rosterSubmission = z
+export const ROSTER_MONTHLY_REQUEST_LIMIT = 5;
+const rosterRequestDraft = z.strictObject({
+  kind: rosterKind,
+  date: rosterDate,
+  endDate: rosterDate.optional(),
+});
+export type RosterRequestDraft = z.infer<typeof rosterRequestDraft>;
+
+function datesInMonth(month: string, { kind, date, endDate }: RosterRequestDraft) {
+  return (
+    date.startsWith(`${month}-`) &&
+    (endDate === undefined ||
+      (kind === "leave" && endDate.startsWith(`${month}-`) && endDate >= date))
+  );
+}
+
+export const rosterSubmission = rosterRequestDraft
+  .extend({ month: rosterMonth })
+  .refine((input) => datesInMonth(input.month, input), "Choose dates within the selected month");
+export const rosterSubmissionBatch = z
   .strictObject({
     month: rosterMonth,
-    kind: rosterKind,
-    date: rosterDate,
-    endDate: rosterDate.optional(),
+    requests: z.array(rosterRequestDraft).min(1).max(ROSTER_MONTHLY_REQUEST_LIMIT),
   })
-  .refine(
-    ({ kind, month, date, endDate }) =>
-      date.startsWith(`${month}-`) &&
-      (endDate === undefined ||
-        (kind === "leave" && endDate.startsWith(`${month}-`) && endDate >= date)),
-    "Choose dates within the selected month",
-  );
+  .superRefine(({ month, requests }, ctx) => {
+    requests.forEach((request, index) => {
+      if (!datesInMonth(month, request))
+        ctx.addIssue({
+          code: "custom",
+          path: ["requests", index, "date"],
+          message: "Choose dates within the selected month",
+        });
+    });
+  });
 
 export type RosterMailSelection = z.infer<typeof rosterMailSelection>;
 export interface RosterRequestItem {

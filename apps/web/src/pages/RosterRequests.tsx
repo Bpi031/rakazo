@@ -22,6 +22,7 @@ import type { FormEvent, ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { withSpaceHeaders } from "../lib/query/rpc";
+import { DoctorRequestForm } from "./roster-requests/DoctorRequestForm";
 import { RequestCalendar } from "./roster-requests/RequestCalendar";
 
 const labels: Record<RosterRequestItem["kind"], string> = {
@@ -121,9 +122,6 @@ export function DoctorCallRequestsPage({ portalId }: { portalId: string }) {
   const [month, setMonth] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [kind, setKind] = useState<keyof typeof labels>("no_call");
-  const [date, setDate] = useState("");
-  const [endDate, setEndDate] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -179,8 +177,6 @@ export function DoctorCallRequestsPage({ portalId }: { portalId: string }) {
   const closesAt = view?.windows.find((item) => item.month === selectedMonth)?.closesAt;
   function changeMonth(value: string) {
     setMonth(value);
-    setDate("");
-    setEndDate("");
     setError("");
     setNotice("");
   }
@@ -189,7 +185,7 @@ export function DoctorCallRequestsPage({ portalId }: { portalId: string }) {
     setBusy(true);
     setError("");
     setNotice("");
-    void action()
+    return action()
       .catch((cause) => setError(errorMessage(cause)))
       .finally(() => setBusy(false));
   }
@@ -274,94 +270,38 @@ export function DoctorCallRequestsPage({ portalId }: { portalId: string }) {
         </form>
       ) : (
         <>
-          {view.windows.length ? (
-            <form
-              className="space-y-4 border-y border-border py-5"
-              onSubmit={(event) => {
-                event.preventDefault();
-                run(async () => {
-                  await api(`${base}/requests`, {
-                    body: {
-                      month: selectedMonth,
-                      kind,
-                      date,
-                      ...(kind === "leave" && endDate ? { endDate } : {}),
-                    },
-                  });
+          {selectedMonth ? (
+            <DoctorRequestForm
+              month={selectedMonth}
+              months={view.windows.map(({ month }) => month)}
+              used={
+                view.requests.filter(
+                  (row) =>
+                    row.date.startsWith(`${selectedMonth}-`) &&
+                    (row.status === "pending" || row.status === "approved"),
+                ).length
+              }
+              closesLabel={
+                closesAt ? `Closes ${hongKong.format(new Date(closesAt))} HKT` : undefined
+              }
+              labels={labels}
+              busy={busy}
+              onMonthChange={changeMonth}
+              onSubmit={async (requests) => {
+                let saved = false;
+                await run(async () => {
+                  await api(`${base}/requests/batch`, { body: { month: selectedMonth, requests } });
+                  saved = true;
+                  setNotice(
+                    requests.length === 1
+                      ? "Submitted for manager review."
+                      : `${requests.length} requests submitted for manager review.`,
+                  );
                   setView(await api<RosterDoctorView>(base));
-                  setDate("");
-                  setEndDate("");
-                  setNotice("Submitted for manager review.");
                 });
+                return saved;
               }}
-            >
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label className="grid gap-1 text-sm">
-                  Roster month
-                  <select
-                    className={control}
-                    value={selectedMonth}
-                    disabled={busy}
-                    onChange={(event) => changeMonth(event.target.value)}
-                  >
-                    {view.windows.map(({ month: item }) => (
-                      <option key={item}>{item}</option>
-                    ))}
-                  </select>
-                </label>
-                <label className="grid gap-1 text-sm">
-                  Request type
-                  <select
-                    className={control}
-                    value={kind}
-                    onChange={(event) => setKind(event.target.value as keyof typeof labels)}
-                  >
-                    {Object.entries(labels)
-                      .filter(([key]) => key !== "other")
-                      .map(([key, text]) => (
-                        <option key={key} value={key}>
-                          {text}
-                        </option>
-                      ))}
-                  </select>
-                </label>
-                <label htmlFor="roster-start-date" className="grid min-w-0 gap-1 text-sm">
-                  {kind === "leave" ? "Start date" : "Date"}
-                  <Input
-                    id="roster-start-date"
-                    type="date"
-                    min={`${selectedMonth}-01`}
-                    max={monthEnd(selectedMonth)}
-                    value={date}
-                    onChange={(event) => setDate(event.target.value)}
-                    required
-                  />
-                </label>
-                {kind === "leave" && (
-                  <label htmlFor="roster-end-date" className="grid min-w-0 gap-1 text-sm">
-                    End date (optional)
-                    <Input
-                      id="roster-end-date"
-                      type="date"
-                      min={date || `${selectedMonth}-01`}
-                      max={monthEnd(selectedMonth)}
-                      value={endDate}
-                      onChange={(event) => setEndDate(event.target.value)}
-                    />
-                  </label>
-                )}
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Button type="submit" disabled={busy}>
-                  <Send size={15} /> Submit request
-                </Button>
-                {closesAt && (
-                  <span className="text-xs text-muted-foreground">
-                    Closes {hongKong.format(new Date(closesAt))} HKT
-                  </span>
-                )}
-              </div>
-            </form>
+            />
           ) : (
             <p className="border-y border-border py-4 text-sm text-muted-foreground">
               No open request periods.
@@ -370,7 +310,13 @@ export function DoctorCallRequestsPage({ portalId }: { portalId: string }) {
           {selectedMonth && (
             <RequestCalendar
               month={selectedMonth}
-              view={{ mode: "doctor", counts: view.onCallCounts ?? [] }}
+              view={{
+                mode: "doctor",
+                counts: view.onCallCounts ?? [],
+                ownRequests: view.requests,
+                kindLabels: labels,
+                statusLabels: statuses,
+              }}
               availableMonths={view.windows.map(({ month }) => month)}
               onMonthChange={changeMonth}
               disabled={busy}
@@ -415,11 +361,6 @@ export function DoctorCallRequestsPage({ portalId }: { portalId: string }) {
       )}
     </Page>
   );
-}
-
-function monthEnd(month: string) {
-  const [year, index] = month.split("-").map(Number) as [number, number];
-  return new Date(Date.UTC(year, index, 0)).toISOString().slice(0, 10);
 }
 
 function localTime(value: string) {

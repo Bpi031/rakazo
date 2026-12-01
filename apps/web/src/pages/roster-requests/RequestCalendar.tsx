@@ -60,14 +60,33 @@ export function requestsByDay(
 const noRows: RosterRequestItem[] = [];
 const noCounts: RosterDoctorView["onCallCounts"] = [];
 
-type View =
-  | { mode: "doctor"; counts: RosterDoctorView["onCallCounts"] }
-  | {
-      mode: "manager";
-      requests: RosterRequestItem[];
-      kindLabels: Record<RosterRequestItem["kind"], string>;
-      statusLabels: Record<RosterRequestItem["status"], string>;
-    };
+type Kind = RosterRequestItem["kind"];
+type View = {
+  kindLabels: Record<Kind, string>;
+  statusLabels: Record<RosterRequestItem["status"], string>;
+} & (
+  | { mode: "doctor"; counts: RosterDoctorView["onCallCounts"]; ownRequests: RosterRequestItem[] }
+  | { mode: "manager"; requests: RosterRequestItem[] }
+);
+
+const markerColor: Record<Kind, string> = {
+  leave: "text-emerald-600 dark:text-emerald-400",
+  no_call: "text-rose-600 dark:text-rose-400",
+  no_duty: "text-amber-600 dark:text-amber-400",
+  no_round: "text-violet-600 dark:text-violet-400",
+  prefer_call: "text-sky-600 dark:text-sky-400",
+  prefer_round: "text-teal-600 dark:text-teal-400",
+  other: "text-slate-500 dark:text-slate-300",
+};
+
+function RequestMarker({ kind, declined }: { kind: Kind; declined?: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`inline-block size-2 shrink-0 rounded-full ${markerColor[kind]} ${declined ? "border border-current" : "bg-current"}`}
+    />
+  );
+}
 
 export function RequestCalendar({
   month,
@@ -86,7 +105,7 @@ export function RequestCalendar({
 }) {
   const heading = useId();
   const days = useMemo(() => calendarDays(month), [month]);
-  const requests = view.mode === "manager" ? view.requests : noRows;
+  const requests = view.mode === "manager" ? view.requests : view.ownRequests;
   const counts = view.mode === "doctor" ? view.counts : noCounts;
   const daily = useMemo(() => requestsByDay(days, requests), [days, requests]);
   const tally = useMemo(() => new Map(counts.map(({ date, count }) => [date, count])), [counts]);
@@ -95,8 +114,12 @@ export function RequestCalendar({
     view.mode === "manager" ? (daily.get(date)?.length ?? 0) : (tally.get(date) ?? 0);
   const selected = picked?.startsWith(`${month}-`)
     ? picked
-    : (days.find((entry) => entry.inMonth && countAt(entry.date) > 0)?.date ?? `${month}-01`);
+    : (days.find(
+        (entry) => entry.inMonth && (countAt(entry.date) > 0 || daily.get(entry.date)?.length),
+      )?.date ?? `${month}-01`);
   const dayRows = daily.get(selected) ?? noRows;
+  const markedKinds =
+    view.mode === "doctor" ? [...new Set([...daily.values()].flat().map(({ kind }) => kind))] : [];
   const noun = view.mode === "manager" ? "request" : "on-call request";
   const countLabel = (count: number) => `${count} ${noun}${count === 1 ? "" : "s"}`;
   const previous = adjacentRosterMonth(month, -1, availableMonths);
@@ -146,7 +169,25 @@ export function RequestCalendar({
         </div>
       </div>
       {view.mode === "doctor" && (
-        <p className="text-xs text-muted-foreground">Pending and approved on-call requests</p>
+        <p className="text-xs text-muted-foreground">
+          Daily on-call totals include pending and approved requests.
+        </p>
+      )}
+      {markedKinds.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          <span className="font-medium text-foreground">Your requests</span>
+          <ul
+            className="flex flex-wrap items-center gap-x-3 gap-y-1"
+            aria-label="Your request colors"
+          >
+            {markedKinds.map((kind) => (
+              <li key={kind} className="inline-flex items-center gap-1.5">
+                <RequestMarker kind={kind} />
+                {view.kindLabels[kind]}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       <div
         aria-busy={loading || undefined}
@@ -171,6 +212,7 @@ export function RequestCalendar({
             );
           const count = countAt(date);
           const rows = daily.get(date) ?? noRows;
+          const kinds = view.mode === "doctor" ? [...new Set(rows.map(({ kind }) => kind))] : [];
           const active = date === selected;
           return (
             <button
@@ -178,9 +220,14 @@ export function RequestCalendar({
               type="button"
               aria-pressed={active}
               aria-label={`${dayFormat.format(dateAt(date))}${loading ? "" : `: ${countLabel(count)}`}`}
+              aria-description={
+                kinds.length
+                  ? `Your requests: ${kinds.map((kind) => view.kindLabels[kind]).join(", ")}`
+                  : undefined
+              }
               disabled={loading}
               onClick={() => setPicked(date)}
-              className={`flex min-h-12 min-w-0 flex-col items-stretch justify-start border-e border-t border-border px-1 py-1 text-start outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring nth-[7n]:border-e-0 sm:px-2 sm:pt-2 ${active ? "bg-accent ring-1 ring-inset ring-ring" : ""} ${view.mode === "manager" ? "sm:min-h-20" : ""}`}
+              className={`flex min-h-12 min-w-0 flex-col items-stretch justify-start border-e border-t border-border px-1 py-1 text-start outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring nth-[7n]:border-e-0 sm:px-2 sm:pt-2 ${active ? "bg-accent ring-1 ring-inset ring-ring" : ""} ${view.mode === "manager" ? "sm:min-h-20" : "min-h-16"}`}
             >
               <span className="flex min-w-0 flex-wrap items-center justify-between gap-x-0.5 gap-y-0.5 max-[400px]:flex-col max-[400px]:items-center">
                 <time dateTime={date} className="text-xs font-medium tabular-nums">
@@ -192,6 +239,20 @@ export function RequestCalendar({
                   </span>
                 )}
               </span>
+              {kinds.length > 0 && (
+                <span
+                  className="mx-auto mt-1 grid w-fit grid-cols-3 gap-0.5 sm:mx-0"
+                  aria-hidden="true"
+                >
+                  {kinds.map((kind) => (
+                    <RequestMarker
+                      key={kind}
+                      kind={kind}
+                      declined={rows.every((row) => row.kind !== kind || row.status === "declined")}
+                    />
+                  ))}
+                </span>
+              )}
               {view.mode === "manager" && rows.length > 0 && (
                 <span className="mt-1 hidden min-w-0 space-y-0.5 sm:block" aria-hidden="true">
                   {rows.slice(0, 2).map((row) => (
@@ -232,6 +293,24 @@ export function RequestCalendar({
                 <span className="min-w-0 break-words">{row.name}</span>
                 <span className="text-xs text-muted-foreground">
                   {view.kindLabels[row.kind]} · {view.statusLabels[row.status]}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {view.mode === "doctor" && dayRows.length > 0 && (
+          <ul className="mt-2 divide-y divide-border" aria-label="Your requests for this date">
+            {dayRows.map((row) => (
+              <li
+                key={row.id}
+                className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-sm"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <RequestMarker kind={row.kind} declined={row.status === "declined"} />
+                  {view.kindLabels[row.kind]}
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  {view.statusLabels[row.status]}
                 </span>
               </li>
             ))}

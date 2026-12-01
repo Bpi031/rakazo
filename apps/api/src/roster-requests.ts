@@ -13,9 +13,11 @@ import type {
   RosterMailPreview,
   RosterMailSelection,
   RosterManagerView,
+  RosterRequestDraft,
   RosterRequestItem,
 } from "@rakazo/contracts";
 import {
+  ROSTER_MONTHLY_REQUEST_LIMIT,
   rosterDoctorAccess,
   rosterDoctors,
   rosterKind,
@@ -27,6 +29,7 @@ import {
   rosterReview,
   rosterReviewStatus,
   rosterSubmission,
+  rosterSubmissionBatch,
   rosterToken,
   rosterWindow,
 } from "@rakazo/contracts";
@@ -628,49 +631,80 @@ export class RosterRequests {
   }
 
   async submit(spaceId: string, cookie: string | undefined, raw: unknown) {
-    const input = rosterSubmission.parse(raw);
+    const { month, ...request } = rosterSubmission.parse(raw);
+    const [created] = await this.createRequests(spaceId, cookie, month, [request]);
+    return created!;
+  }
+
+  async submitBatch(spaceId: string, cookie: string | undefined, raw: unknown) {
+    const { month, requests } = rosterSubmissionBatch.parse(raw);
+    return { requests: await this.createRequests(spaceId, cookie, month, requests) };
+  }
+
+  private async createRequests(
+    spaceId: string,
+    cookie: string | undefined,
+    month: string,
+    requests: RosterRequestDraft[],
+  ) {
     return this.db.$transaction(async (tx) => {
       await spaceLock(tx, spaceId);
       const doctor = await this.session(tx, spaceId, cookie);
       if (
-        !(await this.permittedWindows(tx, spaceId, doctor)).some(
-          ({ month }) => month === input.month,
-        )
+        !(await this.permittedWindows(tx, spaceId, doctor)).some((window) => window.month === month)
       )
         throw notOpen();
       const where = {
         spaceId,
         doctorId: doctor.id,
-        date: { startsWith: `${input.month}-` },
+        date: { startsWith: `${month}-` },
         deletedAt: null,
         reviewStatus: { in: ["pending", "approved"] },
       };
-      const existing = await tx.callRequest.findMany({ where, take: 5 });
-      if (
-        existing.some(
-          (row) =>
-            row.date === input.date &&
-            row.endDate === (input.endDate ?? null) &&
-            row.type === input.kind,
-        )
-      )
-        throw new CallRequestError(409, "You already submitted this request");
-      if (existing.length >= 5)
-        throw new CallRequestError(409, "A maximum of 5 active requests is allowed per month");
-      const request = await tx.callRequest.create({
-        data: {
-          spaceId,
-          doctorId: doctor.id,
-          name: doctor.name,
-          nameKey: doctor.code,
-          date: input.date,
-          endDate: input.endDate,
-          type: input.kind,
-          reviewStatus: "pending",
-        },
-        select: requestSelect,
+      const existing = await tx.callRequest.findMany({
+        where,
+        take: ROSTER_MONTHLY_REQUEST_LIMIT,
+        select: { type: true, date: true, endDate: true },
       });
-      return requestItem(request);
+      const signature = (kind: string, date: string, end?: string | null) =>
+        `${kind}:${date}:${end !== date ? (end ?? "") : ""}`;
+      const known = new Set(
+        existing.map(({ type, date, endDate }) => signature(type, date, endDate)),
+      );
+      for (const [index, { kind, date, endDate }] of requests.entries()) {
+        const key = signature(kind, date, endDate);
+        if (known.has(key))
+          throw new CallRequestError(
+            409,
+            requests.length === 1
+              ? "You already submitted this request"
+              : `Request ${index + 1} duplicates another request`,
+          );
+        known.add(key);
+      }
+      if (existing.length + requests.length > ROSTER_MONTHLY_REQUEST_LIMIT)
+        throw new CallRequestError(
+          409,
+          `A maximum of ${ROSTER_MONTHLY_REQUEST_LIMIT} active requests is allowed per month`,
+        );
+      const created: RosterRequestItem[] = [];
+      for (const { kind, date, endDate } of requests) {
+        const request = await tx.callRequest.create({
+          data: {
+            spaceId,
+            doctorId: doctor.id,
+            name: doctor.name,
+            nameKey: doctor.code,
+            date,
+            endDate: endDate === date ? undefined : endDate,
+            type: kind,
+            reviewStatus: "pending",
+          },
+          select: requestSelect,
+        });
+        created.push(requestItem(request));
+      }
+      return created;
     });
   }
 

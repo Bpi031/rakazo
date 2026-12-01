@@ -44,15 +44,17 @@ and old links without erasing requests. Automatic password recovery is not
 part of this feature.
 
 Doctors can read only their own requests and withdraw pending ones before the
-cutoff. Leave ranges must be within one roster month. The manager reviews and
+cutoff. They can add several rows and submit them together. If any row is
+invalid or a batch exceeds the five-active-request limit, no rows are saved.
+Leave ranges must be within one roster month. The manager reviews and
 decides on each submission, sees overlapping conflicts, and copies only
 approved rows. Approval here is approval of an input request; it does not set
 Rost's constraint hardness or start a solve.
 
 The manager's monthly calendar shows request types and names on each date, including
-each day of a leave range. The doctor calendar shows daily totals of pending and
-approved on-call requests for periods the doctor can access. Other doctors'
-names, request details and identities are not included in those totals.
+each day of a leave range. Doctors see colors for their own requests and anonymous
+daily totals of pending and approved on-call requests. Other doctors' names,
+request details and identities are not included in those totals.
 The calendar arrows let managers browse months and let doctors switch between
 their open, invited months.
 

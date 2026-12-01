@@ -161,7 +161,7 @@ export function mountRosterRequests(
       }
 
       const part =
-        /^doctor\/([A-Za-z0-9_-]{1,160})(?:\/(link|register|sign-in|sign-out|requests)(?:\/([A-Za-z0-9_-]{1,160})\/withdraw)?)?$/u.exec(
+        /^doctor\/([A-Za-z0-9_-]{1,160})(?:\/(link|register|sign-in|sign-out|requests\/batch|requests)(?:\/([A-Za-z0-9_-]{1,160})\/withdraw)?)?$/u.exec(
           route,
         );
       if (!part?.[1]) return c.json({ error: "Not found" }, 404);
@@ -194,6 +194,8 @@ export function mountRosterRequests(
           deleteCookie(c, COOKIE, options);
           return c.json({ ok: true });
         }
+        if (action === "requests/batch")
+          return c.json(await service.submitBatch(spaceId, cookie, body), 201);
         if (action === "requests")
           return id
             ? c.json(await service.withdraw(spaceId, cookie, id))

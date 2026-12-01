@@ -17,6 +17,7 @@ function app() {
     doctorView: vi.fn().mockRejectedValue(new CallRequestError(401, "Sign in")),
     register: vi.fn().mockResolvedValue({ cookie: secret, month: "2026-12" }),
     confirm: vi.fn().mockResolvedValue({ accepted: true, count: 2 }),
+    submitBatch: vi.fn().mockResolvedValue({ requests: [{ id: "one" }, { id: "two" }] }),
   };
   mountRosterRequests(
     hono,
@@ -76,6 +77,22 @@ describe("roster request HTTP boundaries", () => {
     actor.mockResolvedValueOnce(null);
     expect((await hono.request(`${root}/manage/send`, post({}, bearer))).status).toBe(401);
     expect(service.confirm).not.toHaveBeenCalled();
+  });
+
+  it("routes batch submissions through the same-origin doctor session", async () => {
+    const { hono, service } = app();
+    const path = `${root}/doctor/clinic/requests/batch`;
+    const body = { month: "2026-12", requests: [{ date: "2026-12-01", kind: "leave" }] };
+    const cookie = { cookie: `rakazo_roster_session=${secret}` };
+    const external = await hono.request(
+      path,
+      post(body, { ...cookie, origin: "https://other.test" }),
+    );
+    expect(external.status).toBe(403);
+    expect(service.submitBatch).not.toHaveBeenCalled();
+    const result = await hono.request(path, post(body, cookie));
+    expect(result.status).toBe(201);
+    expect(service.submitBatch).toHaveBeenCalledWith("clinic", secret, body);
   });
 });
 

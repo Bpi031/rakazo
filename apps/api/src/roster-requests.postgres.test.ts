@@ -258,6 +258,64 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)(
       const calendar = await service.doctorView(spaceId, cookie);
       expect(calendar.onCallCounts).toEqual([{ date: "2026-12-04", count: 2 }]);
       expect(calendar.requests.map(({ id }) => id).sort()).toEqual([call.id, leave.id].sort());
+      const batch = {
+        month,
+        requests: [
+          { date: "2026-12-10", kind: "no_duty" },
+          { date: "2026-12-11", endDate: "2026-12-13", kind: "leave" },
+        ],
+      };
+      const snapshot = await service.doctorView(spaceId, other.cookie);
+      await expect(service.submitBatch(spaceId, undefined, batch)).rejects.toMatchObject({
+        status: 401,
+      });
+      await expect(
+        service.submitBatch(spaceId, other.cookie, {
+          month,
+          requests: [batch.requests[0], { date: "2026-12-07", kind: "no_call" }],
+        }),
+      ).rejects.toMatchObject({ status: 409, message: "Request 2 duplicates another request" });
+      await expect(
+        service.submitBatch(spaceId, other.cookie, {
+          month,
+          requests: [batch.requests[0], { date: "2027-01-01", kind: "no_call" }],
+        }),
+      ).rejects.toMatchObject({ name: "ZodError" });
+      await expect(
+        service.submitBatch(spaceId, other.cookie, {
+          month,
+          requests: [batch.requests[0], batch.requests[0]],
+        }),
+      ).rejects.toMatchObject({ status: 409 });
+      expect((await service.doctorView(spaceId, other.cookie)).requests).toEqual(snapshot.requests);
+      const createdBatch = await service.submitBatch(spaceId, other.cookie, batch);
+      expect(
+        createdBatch.requests.map(({ doctorCode, date, status }) => [doctorCode, date, status]),
+      ).toEqual([
+        ["D2", "2026-12-10", "pending"],
+        ["D2", "2026-12-11", "pending"],
+      ]);
+      const overLimit = {
+        month,
+        requests: [
+          { date: "2026-12-14", kind: "no_duty" },
+          { date: "2026-12-15", kind: "no_call" },
+        ],
+      };
+      await expect(service.submitBatch(spaceId, other.cookie, overLimit)).rejects.toMatchObject({
+        status: 409,
+      });
+      expect(
+        (await service.doctorView(spaceId, other.cookie)).requests.some(
+          ({ date }) => date === "2026-12-14" || date === "2026-12-15",
+        ),
+      ).toBe(false);
+      const lastSlots = await Promise.allSettled(
+        overLimit.requests.map((request) =>
+          service.submitBatch(spaceId, other.cookie, { month, requests: [request] }),
+        ),
+      );
+      expect(lastSlots.filter((result) => result.status === "fulfilled")).toHaveLength(1);
       clock = Date.parse("2026-12-08T09:00Z");
       expect(await service.doctorView(spaceId, cookie)).toMatchObject({
         windows: [],
@@ -275,6 +333,9 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)(
       await expect(
         service.submit(spaceId, remembered.cookie, { month, date: "2026-12-09", kind: "no_call" }),
       ).rejects.toMatchObject({ status: 409 });
+      await expect(service.submitBatch(spaceId, remembered.cookie, batch)).rejects.toMatchObject({
+        status: 409,
+      });
       await service.doctorAccess(actor, (await service.manage(actor, month)).doctors[0]!.id, {
         active: false,
       });
