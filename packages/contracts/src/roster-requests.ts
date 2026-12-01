@@ -117,6 +117,7 @@ export interface RosterDoctorView {
   name: string;
   windows: { month: string; closesAt: string }[];
   requests: RosterRequestItem[];
+  onCallCounts: { date: string; count: number }[];
 }
 export interface RosterMailPreview {
   receipt: string;

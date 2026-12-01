@@ -49,6 +49,11 @@ decides on each submission, sees overlapping conflicts, and copies only
 approved rows. Approval here is approval of an input request; it does not set
 Rost's constraint hardness or start a solve.
 
+The manager's monthly calendar shows request types and names on each date, including
+each day of a leave range. The doctor calendar shows daily totals of pending and
+approved on-call requests for periods the doctor can access. Other doctors'
+names, request details and identities are not included in those totals.
+
 ## Connect A Manager Bot
 
 In **Roster requests > Bot integration**, create a workspace bearer key. In

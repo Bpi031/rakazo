@@ -22,6 +22,7 @@ import type { FormEvent, ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { withSpaceHeaders } from "../lib/query/rpc";
+import { RequestCalendar } from "./roster-requests/RequestCalendar";
 
 const labels: Record<RosterRequestItem["kind"], string> = {
   leave: "Leave",
@@ -362,6 +363,13 @@ export function DoctorCallRequestsPage({ portalId }: { portalId: string }) {
               No open request periods.
             </p>
           )}
+          {selectedMonth && (
+            <RequestCalendar
+              key={selectedMonth}
+              month={selectedMonth}
+              view={{ mode: "doctor", counts: view.onCallCounts ?? [] }}
+            />
+          )}
           <section className="space-y-2">
             <h2 className="font-medium">My requests</h2>
             {!view.requests.length && (
@@ -625,6 +633,15 @@ function ManagerRosterMonth({
               </p>
             )}
           </section>
+          <RequestCalendar
+            month={month}
+            view={{
+              mode: "manager",
+              requests: view.requests,
+              kindLabels: labels,
+              statusLabels: statuses,
+            }}
+          />
           <section className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-medium">

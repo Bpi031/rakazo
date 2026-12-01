@@ -171,7 +171,13 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)(
         date: "2026-12-04",
         kind: "prefer_call",
       });
-      expect((await service.doctorView(spaceId, other.cookie)).requests).toEqual([]);
+      const anonymous = await service.doctorView(spaceId, other.cookie);
+      expect(anonymous).toEqual({
+        name: "Doctor Two",
+        windows: [{ month, closesAt: "2026-12-22T00:00:00.000Z" }],
+        requests: [],
+        onCallCounts: [{ date: "2026-12-04", count: 1 }],
+      });
       await expect(service.withdraw(spaceId, other.cookie, leave.id)).rejects.toMatchObject({
         status: 404,
       });
@@ -192,8 +198,71 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)(
       await expect(service.withdraw(spaceId, cookie, leave.id)).rejects.toMatchObject({
         status: 404,
       });
+      const sameDay = await service.submit(spaceId, other.cookie, {
+        month,
+        date: "2026-12-04",
+        kind: "prefer_call",
+      });
+      await service.review(actor, sameDay.id, { status: "approved" });
+      const withdrawn = await service.submit(spaceId, other.cookie, {
+        month,
+        date: "2026-12-05",
+        kind: "prefer_call",
+      });
+      await service.withdraw(spaceId, other.cookie, withdrawn.id);
+      const declined = await service.submit(spaceId, other.cookie, {
+        month,
+        date: "2026-12-06",
+        kind: "prefer_call",
+      });
+      await service.review(actor, declined.id, { status: "declined" });
+      await service.submit(spaceId, other.cookie, {
+        month,
+        date: "2026-12-07",
+        kind: "no_call",
+      });
+      const [external, nextMonthDoctor] = await Promise.all([
+        db.prisma.callDoctor.create({
+          data: {
+            spaceId: otherSpace,
+            code: "D3",
+            name: "Outside Workspace",
+            email: "elsewhere@example.test",
+          },
+        }),
+        db.prisma.callDoctor.findFirstOrThrow({ where: { spaceId, code: "D2" } }),
+      ]);
+      await db.prisma.callRequest.createMany({
+        data: [
+          {
+            spaceId: otherSpace,
+            doctorId: external.id,
+            date: "2026-12-04",
+            name: external.name,
+            nameKey: external.code,
+            type: "prefer_call",
+            reviewStatus: "pending",
+          },
+          {
+            spaceId,
+            doctorId: nextMonthDoctor.id,
+            date: "2027-01-04",
+            name: nextMonthDoctor.name,
+            nameKey: nextMonthDoctor.code,
+            type: "prefer_call",
+            reviewStatus: "pending",
+          },
+          { spaceId, date: "2026-12-04", name: "Legacy", nameKey: "legacy", type: "prefer_call" },
+        ],
+      });
+      const calendar = await service.doctorView(spaceId, cookie);
+      expect(calendar.onCallCounts).toEqual([{ date: "2026-12-04", count: 2 }]);
+      expect(calendar.requests.map(({ id }) => id).sort()).toEqual([call.id, leave.id].sort());
       clock = Date.parse("2026-12-08T09:00Z");
-      expect((await service.doctorView(spaceId, cookie)).windows).toEqual([]);
+      expect(await service.doctorView(spaceId, cookie)).toMatchObject({
+        windows: [],
+        onCallCounts: [],
+      });
       const monthly = { month, kind: "monthly", code: "D1" };
       const monthPreview = await service.preview(actor, monthly);
       await service.confirm(actor, { ...monthly, receipt: monthPreview.receipt });
@@ -202,6 +271,7 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)(
       await expect(service.doctorView(spaceId, cookie)).rejects.toMatchObject({ status: 401 });
       expect((await service.doctorView(spaceId, remembered.cookie)).name).toBe("Doctor One");
       clock = Date.parse("2026-12-22T00:00Z");
+      expect((await service.doctorView(spaceId, remembered.cookie)).onCallCounts).toEqual([]);
       await expect(
         service.submit(spaceId, remembered.cookie, { month, date: "2026-12-09", kind: "no_call" }),
       ).rejects.toMatchObject({ status: 409 });

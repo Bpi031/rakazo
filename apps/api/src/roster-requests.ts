@@ -582,26 +582,49 @@ export class RosterRequests {
   }
 
   async doctorView(spaceId: string, cookie?: string): Promise<RosterDoctorView> {
-    const doctor = await this.session(this.db, spaceId, cookie);
-    const [windows, requests] = await Promise.all([
-      this.permittedWindows(this.db, spaceId, doctor),
-      this.db.callRequest.findMany({
-        where: {
-          spaceId,
-          doctorId: doctor.id,
-          deletedAt: null,
-          reviewStatus: { not: "unreviewed" },
-        },
-        select: requestSelect,
-        orderBy: [{ date: "desc" }, { id: "desc" }],
-        take: 200,
-      }),
-    ]);
-    return {
-      name: doctor.name,
-      windows: windows.map(({ month, closesAt }) => ({ month, closesAt: closesAt.toISOString() })),
-      requests: requests.map(requestItem),
-    };
+    return this.db.$transaction(
+      async (tx) => {
+        const doctor = await this.session(tx, spaceId, cookie);
+        const windows = await this.permittedWindows(tx, spaceId, doctor);
+        const requests = await tx.callRequest.findMany({
+          where: {
+            spaceId,
+            doctorId: doctor.id,
+            deletedAt: null,
+            reviewStatus: { not: "unreviewed" },
+          },
+          select: requestSelect,
+          orderBy: [{ date: "desc" }, { id: "desc" }],
+          take: 200,
+        });
+        // Keep workspace-wide data aggregated at the query boundary, and only for open months this doctor may access.
+        const counts = windows.length
+          ? await tx.callRequest.groupBy({
+              by: ["date"],
+              where: {
+                spaceId,
+                doctorId: { not: null },
+                deletedAt: null,
+                type: "prefer_call",
+                reviewStatus: { in: ["pending", "approved"] },
+                OR: windows.map(({ month }) => ({ date: { startsWith: `${month}-` } })),
+              },
+              _count: { _all: true },
+              orderBy: { date: "asc" },
+            })
+          : [];
+        return {
+          name: doctor.name,
+          windows: windows.map(({ month, closesAt }) => ({
+            month,
+            closesAt: closesAt.toISOString(),
+          })),
+          requests: requests.map(requestItem),
+          onCallCounts: counts.map(({ date, _count }) => ({ date, count: _count._all })),
+        };
+      },
+      { isolationLevel: "RepeatableRead" },
+    );
   }
 
   async submit(spaceId: string, cookie: string | undefined, raw: unknown) {
