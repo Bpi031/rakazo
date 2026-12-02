@@ -1,6 +1,7 @@
 import type { CheckpointService } from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
 import { CheckpointConflictError, IsolationError } from "@rakazo/db";
+import { getLogger } from "@rakazo/logging";
 import { Hono } from "hono";
 import { describe, expect, it, vi } from "vitest";
 import { mountCheckpointHttp } from "./checkpoints-http.js";
@@ -111,6 +112,31 @@ describe("checkpoint HTTP", () => {
     expect(response.status).toBe(201);
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toEqual({ id: "saved" });
+  });
+  it("logs a missing snapshot interpreter without exposing private error fields", async () => {
+    const { app, service } = fixture();
+    const log = vi.spyOn(getLogger(), "error");
+    service.create.mockRejectedValue(
+      Object.assign(new Error("private spawn details"), {
+        code: "ENOENT",
+        syscall: "spawn python3",
+        path: "/private/workspace",
+      }),
+    );
+    const response = await app.request(
+      "/api/checkpoints",
+      post({ botId: "bot", expectedGeneration: 2 }),
+    );
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({
+      code: "CHECKPOINT_INTERNAL",
+      error: "The checkpoint operation failed.",
+    });
+    expect(log).toHaveBeenCalledExactlyOnceWith("Unexpected checkpoint request failure", {
+      operation: "mutation",
+      category: "snapshot_interpreter_missing",
+    });
+    expect(service.create).toHaveBeenCalledOnce();
   });
   it("refuses mismatched checkpoint ids and extra client-owned snapshot fields", async () => {
     const { app, service } = fixture();

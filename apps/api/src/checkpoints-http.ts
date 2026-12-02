@@ -148,7 +148,17 @@ export function mountCheckpointHttp(
           409,
         );
       }
-      getLogger().error("Unexpected checkpoint request failure");
+      const failure = error instanceof Error ? (error as NodeJS.ErrnoException) : undefined;
+      const category =
+        failure?.code === "ENOENT" && failure.syscall === "spawn python3"
+          ? "snapshot_interpreter_missing"
+          : failure?.code === "ENOSPC" || failure?.code === "EDQUOT"
+            ? "snapshot_storage_limit"
+            : "unclassified";
+      getLogger().error("Unexpected checkpoint request failure", {
+        operation: c.req.method === "GET" ? "read" : "mutation",
+        category,
+      });
       return c.json(
         { code: "CHECKPOINT_INTERNAL", error: "The checkpoint operation failed." },
         500,
