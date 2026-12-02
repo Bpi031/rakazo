@@ -33,7 +33,7 @@ const MAX_SESSIONS = 100;
 /** Session files older than this in Rakazo's project folder were left by an earlier process. */
 const STALE_FILE_MS = 24 * 60 * 60_000;
 
-/** Keyed by a hash of the transcript each session holds. */
+/** Keyed by a hash of the host conversation, CLI project, prompt and transcript. */
 const sessions = new Map<string, SavedSession>();
 
 /** A running hash of the frames a session holds, starting from what the prompt is built from. */

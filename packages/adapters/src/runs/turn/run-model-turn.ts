@@ -12,7 +12,12 @@ import { getLogger } from "@rakazo/logging";
 import { AgentWorkbench, workbenchEnabled } from "../../agent-workbench.js";
 import { ComputerBusyError } from "../../computers/computer-lifecycle.js";
 import { managedWorkspace } from "../../managed-workspace.js";
-import { NativeControl, NativeSessionBusyError, nativeEnabled } from "../../native-control.js";
+import {
+  NativeAttemptLostError,
+  NativeControl,
+  NativeSessionBusyError,
+  nativeEnabled,
+} from "../../native-control.js";
 import { nativeHelper } from "../../native-helper.js";
 import { policyWorkflowInstruction } from "../../policy/policy-workflow.js";
 import { isStrategicInitiativeRun } from "../../routines/strategic-initiative.js";
@@ -107,7 +112,10 @@ export async function runModelTurn(
     await completeRun(ctx);
   } catch (turnError) {
     if (await interruptedByShutdown()) return;
-    if (turnError instanceof CheckpointConflictError) {
+    if (
+      turnError instanceof CheckpointConflictError ||
+      turnError instanceof NativeAttemptLostError
+    ) {
       hold.lease.valid = false;
       ctx.runtimeAbortController.abort();
       return;
@@ -213,6 +221,7 @@ async function modelTurnRequest(
   const workspaceState = await workbench?.turnContext(runId);
   const native =
     workbench && nativeEnabled() ? new NativeControl(deps.prisma, deps.sandbox) : undefined;
+  const nativeAttempt = { runId, leaseOwner: workerId, leaseFence: fence };
   const nativeState = await native?.view(
     { userId: run.userId, spaceId: run.spaceId, email: "", isDeploymentOwner: false },
     bot.id,
@@ -245,9 +254,9 @@ async function modelTurnRequest(
           runHelper:
             native && openRuntimeSession
               ? (args, executionId) =>
-                  nativeHelper(deps, runId, executionId, args, openRuntimeSession, context)
+                  nativeHelper(deps, nativeAttempt, executionId, args, openRuntimeSession, context)
               : workbench
-                ? (args, executionId) => workbench.helper(runId, executionId, args)
+                ? (args, executionId) => workbench.helper(nativeAttempt, executionId, args)
                 : undefined,
           nativeControl: native
             ? {
@@ -255,11 +264,16 @@ async function modelTurnRequest(
                   (nativeState?.preferences as { mode?: string })?.mode === "plan"
                     ? "plan"
                     : "execute",
-                prepare: (fingerprint) => native.prepare(runId, fingerprint),
-                observe: (kind, payload) => native.observe(runId, kind, payload),
-                finish: (value) => native.finish(runId, value),
-                receipt: (raw) => native.receipt(runId, raw),
-                tool: (name, args) => native.tool(runId, name, args),
+                prepare: (fingerprint) =>
+                  native.prepare(
+                    nativeAttempt,
+                    fingerprint,
+                    run.status === "queued" ? run.checkpoint : undefined,
+                  ),
+                observe: (kind, payload) => native.observe(nativeAttempt, kind, payload),
+                finish: (value) => native.finish(nativeAttempt, value),
+                receipt: (raw) => native.receipt(nativeAttempt, raw),
+                tool: (name, args) => native.tool(nativeAttempt, name, args),
               }
             : undefined,
           deferSteering: (ids: string[]) =>

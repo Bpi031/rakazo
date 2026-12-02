@@ -7,6 +7,7 @@ import { defineConfig } from "vitest/config";
 const include = [
   ".agents/skills/*/*.test.ts",
   "packages/*/src/**/*.test.{ts,tsx}",
+  "packages/adapters/src/codex-usage.postgres.test.mjs",
   "infra/sandboxes/supervisor/src/**/*.test.ts",
   "infra/updater/src/**/*.test.ts",
   "apps/desktop/src/**/*.test.ts",

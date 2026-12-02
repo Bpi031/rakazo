@@ -7,10 +7,21 @@ import { createRepos, readJsonColumn, storedMessageBlocks } from "@rakazo/db";
 import { z } from "zod";
 import { toComputerRef } from "./computers/screens/computer-support.js";
 import { assertManagedTeamComputer, workspaceRelativeRoots } from "./managed-workspace.js";
+import {
+  assertLiveNativeAttempt,
+  lockNativeAttempt,
+  type NativeAttempt,
+  NativeAttemptLostError,
+} from "./native-attempt.js";
 import { readManagedRuntimeAsset } from "./storage/managed-runtime-assets.js";
 import { teamDigest } from "./teams/team-policy.js";
 import { memberScope } from "./teams/team-storage.js";
-import { workflowCachedInputTokens, workflowText } from "./teams/workflow-text.js";
+import {
+  workflowCachedInputTokens,
+  workflowText,
+  type WorkflowTextInput,
+  type WorkflowTextResult,
+} from "./teams/workflow-text.js";
 
 const workbenchFiles = () => readManagedRuntimeAsset("workbench-files.py");
 const filesDigest = () => createHash("sha256").update(workbenchFiles()).digest("hex");
@@ -102,7 +113,10 @@ export class AgentWorkbench {
     private deps: {
       prisma: PrismaClient;
       sandbox?: Pick<SandboxProvider, "execute">;
-      generate?: typeof workflowText;
+      generate?: (
+        input: WorkflowTextInput,
+        account: (usage: WorkflowTextResult["usage"]) => Promise<void>,
+      ) => Promise<WorkflowTextResult>;
       helperAuthority?: "native_read_only_worker";
     },
   ) {}
@@ -149,8 +163,11 @@ export class AgentWorkbench {
     };
     return db.agentWorkbenchRecord.create({ data });
   }
-  async hook(runId: string, hook: string, outcome = "passed") {
+  async hook(binding: string | NativeAttempt, hook: string, outcome = "passed") {
+    const attempt = typeof binding === "string" ? undefined : binding;
+    const runId = typeof binding === "string" ? binding : binding.runId;
     const run = await this.db.run.findUniqueOrThrow({ where: { id: runId } });
+    if (attempt) assertLiveNativeAttempt(attempt, run);
     if (run.status !== "running" || !protectedHooks.some((h) => h.name === hook))
       throw new Error("Live owned hook required");
     const actor = { userId: run.userId, spaceId: run.spaceId, email: "", isDeploymentOwner: false };
@@ -164,19 +181,26 @@ export class AgentWorkbench {
       policyApprovalGranted: false,
       solveStarted: false,
     };
-    await this.db.agentWorkbenchRecord.upsert({
-      where: { id },
-      create: {
-        ...this.where(actor, run.botId),
-        id,
-        kind: "hook",
-        runId,
-        status: outcome,
-        digest: teamDigest(payload),
-        payload: json(payload),
-      },
-      update: {},
-    });
+    const record = (db: Pick<PrismaClient, "agentWorkbenchRecord">) =>
+      db.agentWorkbenchRecord.upsert({
+        where: { id },
+        create: {
+          ...this.where(actor, run.botId),
+          id,
+          kind: "hook",
+          runId,
+          status: outcome,
+          digest: teamDigest(payload),
+          payload: json(payload),
+        },
+        update: {},
+      });
+    if (attempt) {
+      await this.db.$transaction(async (tx) => {
+        await lockNativeAttempt(tx, attempt, run);
+        await record(tx);
+      });
+    } else await record(this.db);
   }
   async view(actor: Actor, botId: string) {
     await this.owned(actor, botId);
@@ -554,10 +578,13 @@ export class AgentWorkbench {
     name: string,
     message: string,
     instruction: string,
-    runId?: string,
+    binding?: string | NativeAttempt,
   ) {
+    const attempt = typeof binding === "object" ? binding : undefined;
+    const runId = typeof binding === "string" ? binding : binding?.runId;
     const bot = await this.owned(actor, botId);
     const run = runId ? await this.db.run.findUniqueOrThrow({ where: { id: runId } }) : null;
+    if (attempt && run) assertLiveNativeAttempt(attempt, run);
     if (
       run &&
       (run.userId !== actor.userId ||
@@ -578,6 +605,7 @@ export class AgentWorkbench {
     const inputDigest = teamDigest({ name, message, instruction, model });
     const reservation = await this.db.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${"workbench:" + botId}, 0))`;
+      if (attempt && run) await lockNativeAttempt(tx, attempt, run);
       const old = await tx.agentWorkbenchRecord.findUnique({ where: { id } });
       if (old) {
         if (
@@ -618,8 +646,12 @@ export class AgentWorkbench {
       if (!storedReservation.result) throw new Error("Completed analysis has no result");
       return storedReservation.result;
     }
+    // A paid model reply still counts if its findings arrive after the attempt loses authority.
+    let usageRecord: Promise<void> | undefined;
+    const account = (usage: WorkflowTextResult["usage"]) =>
+      (usageRecord ??= this.account(actor, botId, id, runId, model, usage));
     try {
-      const result = await (this.deps.generate ?? workflowText)({
+      const input: WorkflowTextInput = {
         userId: actor.userId,
         spaceId: actor.spaceId,
         botId,
@@ -628,13 +660,17 @@ export class AgentWorkbench {
         instruction,
         message,
         maxOutputTokens: 1024,
-      });
-      await this.account(actor, botId, id, runId, model, result.usage);
+      };
+      const result = this.deps.generate
+        ? await this.deps.generate(input, account)
+        : await workflowText(input);
+      await account(result.usage);
       await this.owned(actor, botId);
       const fresh = await memberScope(this.db, actor.userId, actor.spaceId);
       if (
         teamDigest({ role: fresh.role, control: fresh.control?.version ?? 0 }) !== scopeDigest ||
-        (runId &&
+        (!attempt &&
+          runId &&
           (await this.db.run.findUniqueOrThrow({ where: { id: runId } })).status !== "running")
       )
         throw new Error("Analysis authority changed before delivery");
@@ -648,33 +684,43 @@ export class AgentWorkbench {
         solveStarted: false,
         policyApprovalGranted: false,
       };
-      await this.db.agentWorkbenchRecord.update({
-        where: { id },
-        data: {
-          status: "completed",
-          payload: json({ ...storedReservation, result: value }),
-        },
-      });
+      const publish = async (db: Pick<PrismaClient, "agentWorkbenchRecord">) => {
+        const payload = { ...storedReservation, result: value };
+        const written = await db.agentWorkbenchRecord.updateMany({
+          where: { id, status: "started", digest: reservation.digest },
+          data: { status: "completed", payload: json(payload), digest: teamDigest(payload) },
+        });
+        if (written.count !== 1) throw new Error("Analysis reservation changed");
+      };
+      if (attempt && run) {
+        await this.db.$transaction(async (tx) => {
+          await lockNativeAttempt(tx, attempt, run);
+          await publish(tx);
+        });
+      } else await publish(this.db);
       return value;
     } catch (error) {
       await this.db.agentWorkbenchRecord.updateMany({
-        where: { id, status: "started" },
+        where: { id, status: "started", digest: reservation.digest },
         data: { status: "needs_review" },
       });
+      if (error instanceof NativeAttemptLostError) throw error;
       throw new Error(
         "Analysis failed or requires review; no automatic retry, policy change or solver action",
       );
     }
   }
-  async helper(runId: string, executionId: string, raw: unknown) {
+  async helper(attempt: NativeAttempt, executionId: string, raw: unknown) {
     const args = HelperInput.parse(raw);
+    const { runId } = attempt;
     const run = await this.db.run.findUniqueOrThrow({ where: { id: runId } });
+    assertLiveNativeAttempt(attempt, run);
     if (
       (args.model_provider && args.model_provider !== "codex-foundry") ||
       (args.model_id && args.model_id !== run.modelId)
     )
       throw new Error("Helpers use the parent's approved model; no fallback");
-    await this.hook(runId, "bounded-analysis");
+    await this.hook(attempt, "bounded-analysis");
     return this.infer(
       { userId: run.userId, spaceId: run.spaceId, email: "", isDeploymentOwner: false },
       run.botId,
@@ -684,7 +730,7 @@ export class AgentWorkbench {
       args.task,
       args.instructions ??
         "Analyze the explicit task; report uncertainty and required human decisions. Do not claim to have opened files or executed actions.",
-      runId,
+      attempt,
     );
   }
   async scenarioMessage(

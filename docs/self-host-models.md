@@ -154,9 +154,21 @@ that only you use can run its deployment model through the official Claude Code 
 `claude` command installed on the server and reads its reply. Rakazo never reads, stores, forwards
 or refreshes your Claude sign-in, and every request to Anthropic is the CLI's own. Rakazo keeps the
 conversation, tools, memory and approvals: the CLI only answers as the model, with its own tools,
-settings and project files turned off. Each model turn continues the CLI's saved session from the
-turn before, including the first turn of a new message in the same chat, so its prompt cache
-carries over, and Rakazo removes each session once it moves on.
+settings and project files turned off. Rakazo checks that the CLI announces its complete tool
+inventory before accepting the reply. A model turn can continue the CLI's saved session for the
+same Rakazo conversation and bot when the CLI project, model, prompt and transcript match. This
+lets the prompt cache carry over without borrowing a different conversation's session. Calls
+without a Rakazo conversation ID load the supplied history without reusing a CLI session.
+If Claude Code reports an incomplete transcript, the next request uses Rakazo's stored history
+instead of the incomplete session. Rakazo rejects replies after an unexpected conversation reset,
+CLI-side compaction, automatic continuation of an interrupted turn, or model switch. An API retry
+of the same model is still supported. When the CLI reports which input it answered, Rakazo checks
+that it belongs to the current request; a background notification is not a reply to that request.
+Rakazo runs tool calls only after the CLI confirms it stopped at the one-turn limit. A deferred
+tool stays unexecuted, and an aborted or conflicting receipt does not complete the reply.
+If the CLI confirms the saved session or fork point is missing before it contacts the model,
+Rakazo loads its stored conversation instead. It does not rewrite or retry an interrupted turn.
+Rakazo removes each session once it moves on.
 
 What it needs:
 

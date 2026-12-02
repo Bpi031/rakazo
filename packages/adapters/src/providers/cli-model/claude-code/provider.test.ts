@@ -51,6 +51,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 const FAKE_CLI = fileURLToPath(new URL("./fake-cli.test-support.mjs", import.meta.url));
 const MODEL_ID = "claude-sonnet-5";
+const promptUuid = expect.stringMatching(
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+);
 
 // Server secrets that must never reach the CLI. Fake values, checked for below.
 const SERVER_SECRETS = {
@@ -123,9 +126,18 @@ function fakeClaude(scenario: string) {
 
 async function run(
   context: Context,
-  options: { signal?: AbortSignal; onEvent?: (event: AssistantMessageEvent) => void } = {},
+  options: {
+    signal?: AbortSignal;
+    sessionId?: string | null;
+    onEvent?: (event: AssistantMessageEvent) => void;
+  } = {},
 ): Promise<{ events: AssistantMessageEvent[]; message: AssistantMessage }> {
-  const stream = models.streamSimple(model, context, { signal: options.signal, reasoning: "high" });
+  const stream = models.streamSimple(model, context, {
+    signal: options.signal,
+    reasoning: "high",
+    sessionId:
+      options.sessionId === null ? undefined : (options.sessionId ?? "test-host-conversation"),
+  });
   const events: AssistantMessageEvent[] = [];
   for await (const event of stream) {
     events.push(event);
@@ -202,7 +214,11 @@ describe.skipIf(process.platform === "win32")("Claude Code CLI provider", () => 
     const record = cli.read();
     expect(record.system).toBe("You are a helpful bot.");
     expect(record.frames).toEqual([
-      { type: "user", message: { role: "user", content: [{ type: "text", text: "Hi" }] } },
+      {
+        type: "user",
+        message: { role: "user", content: [{ type: "text", text: "Hi" }] },
+        uuid: promptUuid,
+      },
     ]);
     // The inventory server lists Rakazo's tools and never runs one.
     expect(record.tools.init?.protocolVersion).toBe("2025-06-18");
@@ -227,6 +243,7 @@ describe.skipIf(process.platform === "win32")("Claude Code CLI provider", () => 
     expect(cli.read().frames).toEqual([
       {
         type: "user",
+        uuid: promptUuid,
         message: {
           role: "user",
           content: [
@@ -332,6 +349,7 @@ describe.skipIf(process.platform === "win32")("Claude Code CLI provider", () => 
         },
         {
           type: "user",
+          uuid: promptUuid,
           message: {
             role: "user",
             content: [
@@ -354,19 +372,97 @@ describe.skipIf(process.platform === "win32")("Claude Code CLI provider", () => 
     }
   });
 
-  it("replays the whole conversation when the CLI cannot continue its session", async () => {
+  it.each(["lost-session", "missing-anchor"])(
+    "loads Rakazo's history once on %s",
+    async (scenario) => {
+      vi.stubEnv("CLAUDE_CONFIG_DIR", mkdtempSync(join(tmpdir(), "rakazo-claude-config-")));
+      try {
+        fakeClaude("tool");
+        const reply = (await run(hello)).message;
+        const cli = fakeClaude(scenario);
+        const { message } = await run({
+          ...hello,
+          messages: [...hello.messages, reply, { role: "user", content: "Thanks", timestamp: 3 }],
+        });
+
+        expect(message.stopReason).toBe("stop");
+        expect(cli.resumed()).toBe(true);
+        expect(cli.read().args).not.toContain("--resume");
+        expect(cli.read().frames).toHaveLength(3);
+      } finally {
+        vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+      }
+    },
+  );
+
+  it("does not borrow a different host conversation's CLI session for an identical transcript", async () => {
     vi.stubEnv("CLAUDE_CONFIG_DIR", mkdtempSync(join(tmpdir(), "rakazo-claude-config-")));
     try {
-      fakeClaude("tool");
-      const reply = (await run(hello)).message;
-      const cli = fakeClaude("lost-session");
-      const { message } = await run({
+      const original = fakeClaude("reply");
+      const reply = (await run(hello, { sessionId: "thread-a:bot-a" })).message;
+      const originalArgs = original.read().args;
+      const originalSession = originalArgs[originalArgs.indexOf("--session-id") + 1];
+      const next: Context = {
         ...hello,
         messages: [...hello.messages, reply, { role: "user", content: "Thanks", timestamp: 3 }],
-      });
+      };
 
-      expect(message.stopReason).toBe("stop");
-      expect(cli.resumed()).toBe(true);
+      const second = fakeClaude("reply");
+      expect((await run(next, { sessionId: "thread-b:bot-b" })).message.stopReason).toBe("stop");
+      expect(second.read().args).not.toContain("--resume");
+
+      const same = fakeClaude("reply");
+      expect((await run(next, { sessionId: "thread-a:bot-a" })).message.stopReason).toBe("stop");
+      const args = same.read().args;
+      expect(args[args.indexOf("--resume") + 1]).toBe(originalSession);
+    } finally {
+      vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+    }
+  });
+
+  it("does not save or look up CLI continuation for an unscoped model request", async () => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", mkdtempSync(join(tmpdir(), "rakazo-claude-config-")));
+    try {
+      fakeClaude("reply");
+      const reply = (await run(hello, { sessionId: null })).message;
+      const next = fakeClaude("reply");
+      expect(
+        (
+          await run(
+            {
+              ...hello,
+              messages: [
+                ...hello.messages,
+                reply,
+                { role: "user", content: "Again", timestamp: 3 },
+              ],
+            },
+            { sessionId: null },
+          )
+        ).message.stopReason,
+      ).toBe("stop");
+      expect(next.read().args).not.toContain("--resume");
+    } finally {
+      vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+    }
+  });
+
+  it("does not resume a conversation through another Claude config directory", async () => {
+    const firstDir = mkdtempSync(join(tmpdir(), "rakazo-claude-config-"));
+    const secondDir = mkdtempSync(join(tmpdir(), "rakazo-claude-config-"));
+    vi.stubEnv("CLAUDE_CONFIG_DIR", firstDir);
+    try {
+      fakeClaude("reply");
+      const reply = (await run(hello, { sessionId: "thread-config:bot-a" })).message;
+      vi.stubEnv("CLAUDE_CONFIG_DIR", secondDir);
+      const cli = fakeClaude("reply");
+      const next: Context = {
+        ...hello,
+        messages: [...hello.messages, reply, { role: "user", content: "Thanks", timestamp: 3 }],
+      };
+      expect((await run(next, { sessionId: "thread-config:bot-a" })).message.stopReason).toBe(
+        "stop",
+      );
       expect(cli.read().args).not.toContain("--resume");
       expect(cli.read().frames).toHaveLength(3);
     } finally {
@@ -392,6 +488,229 @@ describe.skipIf(process.platform === "win32")("Claude Code CLI provider", () => 
     }
   });
 
+  it.each([
+    "missing-session-after-api-retry",
+    "missing-anchor-after-api-retry",
+    "unrelated-missing-anchor",
+    "missing-anchor-after-inference",
+    "unowned-missing-anchor",
+  ])("does not replay the request on %s", async (scenario) => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", mkdtempSync(join(tmpdir(), "rakazo-claude-config-")));
+    try {
+      fakeClaude("tool");
+      const reply = (await run(hello)).message;
+      const cli = fakeClaude(scenario);
+      const { message, events } = await run({
+        ...hello,
+        messages: [...hello.messages, reply, { role: "user", content: "Thanks", timestamp: 3 }],
+      });
+      expect(cli.resumed()).toBe(true);
+      expect(cli.started()).toBe(false);
+      expect(message.stopReason).toBe("error");
+      expect(events.some((event) => event.type === "done" || event.type === "toolcall_end")).toBe(
+        false,
+      );
+    } finally {
+      vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+    }
+  });
+
+  it.each([
+    ["model-fallback", "ROST_MODEL_ROUTE_CHANGED:"],
+    ["foreign-model-fallback", "Claude Code returned output for a different session."],
+    ["conversation-reset", "ROST_NATIVE_CONTEXT_RESET:"],
+    ["model-refusal-no-fallback", "The model refused to complete the request"],
+    ["tool-compaction", "ROST_NATIVE_CONTEXT_RESET:"],
+    ["tool-worker-shutdown", "ROST_RUNTIME_RESTARTING:"],
+    ["tool-interrupted-reply", "ROST_NATIVE_INTERRUPTED:"],
+    ["tool-interrupted-result", "ROST_NATIVE_INTERRUPTED:"],
+    ["wrong-prompt-stream", "ROST_NATIVE_TURN_MISMATCH:"],
+    ["wrong-prompt-result", "ROST_NATIVE_TURN_MISMATCH:"],
+    ["merged-prompt-result", "ROST_NATIVE_TURN_MISMATCH:"],
+    ["notification-result", "ROST_NATIVE_TURN_MISMATCH:"],
+  ])("does not accept a reply after %s", async (scenario, reason) => {
+    fakeClaude(scenario);
+    const { message, events } = await run(hello);
+    expect(message.stopReason).toBe("error");
+    expect(message.errorMessage).toContain(reason);
+    expect(message.errorMessage).not.toContain("PRIVATE_");
+    expect(events.some((event) => event.type === "done" || event.type === "toolcall_end")).toBe(
+      false,
+    );
+  });
+
+  it.each(["result-aborted-streaming", "tool-result-aborted"])(
+    "honors cancellation in %s without releasing a reply or tool",
+    async (scenario) => {
+      fakeClaude(scenario);
+      const { message, events } = await run(hello);
+      expect(message.stopReason).toBe("aborted");
+      expect(message.content.some((part) => part.type === "toolCall")).toBe(false);
+      expect(events.some((event) => event.type === "done" || event.type === "toolcall_end")).toBe(
+        false,
+      );
+    },
+  );
+
+  it.each([
+    ["result-hook-stopped", "ROST_CLAUDE_TERMINAL_MISMATCH:"],
+    ["result-mismatched-stop", "ROST_CLAUDE_TERMINAL_MISMATCH:"],
+    ["tool-result-deferred", "ROST_CLAUDE_TOOL_DEFERRED:"],
+    ["tool-result-api-error", "Claude Code API error (503):"],
+    ["tool-result-unverified", "ROST_CLAUDE_TERMINAL_MISMATCH:"],
+    ["tool-result-multiple-replies", "ROST_CLAUDE_TERMINAL_MISMATCH:"],
+  ])("does not authorize a reply or tool after %s", async (scenario, error) => {
+    fakeClaude(scenario);
+    const { message, events } = await run(hello);
+    expect(message.stopReason).toBe("error");
+    expect(message.errorMessage).toContain(error);
+    expect(message.errorMessage).not.toContain("PRIVATE_CITY");
+    expect(message.content.some((part) => part.type === "toolCall")).toBe(false);
+    expect(events.some((event) => event.type === "done" || event.type === "toolcall_end")).toBe(
+      false,
+    );
+  });
+
+  it("correlates the model reply with the single live user frame", async () => {
+    const cli = fakeClaude("owned-prompt-reply");
+    const { message } = await run({
+      ...hello,
+      messages: [...hello.messages, { role: "user", content: "Continue", timestamp: 2 }],
+    });
+    expect(cli.read().frames).toEqual([
+      {
+        type: "user",
+        message: { role: "user", content: [{ type: "text", text: "Hi" }] },
+        shouldQuery: false,
+      },
+      {
+        type: "user",
+        message: { role: "user", content: [{ type: "text", text: "Continue" }] },
+        uuid: promptUuid,
+      },
+    ]);
+    expect(message.stopReason).toBe("stop");
+  });
+
+  const multiToolContext: Context = {
+    ...hello,
+    tools: [...tools, { ...tools[0]!, name: "present_table" }],
+  };
+
+  it.each([
+    "missing-tool-init",
+    "partial-tool-inventory",
+    "tool-inventory-shrinks",
+    "foreign-mcp-server",
+  ])("withholds tool execution after %s", async (scenario) => {
+    fakeClaude(scenario);
+    const { message, events } = await run(multiToolContext);
+    expect(message.stopReason).toBe("error");
+    expect(message.errorMessage).toContain("ROST_CLAUDE_TOOL_SETUP:");
+    expect(message.errorMessage).not.toContain("PRIVATE_");
+    expect(events.some((event) => event.type === "done" || event.type === "toolcall_end")).toBe(
+      false,
+    );
+  });
+
+  it("accepts a complete inventory announced before the model reply", async () => {
+    fakeClaude("late-tool-inventory");
+    const { message } = await run(multiToolContext);
+    expect(message.stopReason).toBe("toolUse");
+  });
+
+  it("ignores a historical shutdown notice while continuing an owned transcript", async () => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", mkdtempSync(join(tmpdir(), "rakazo-claude-config-")));
+    try {
+      fakeClaude("reply");
+      const { message: reply } = await run(hello);
+      const cli = fakeClaude("replayed-shutdown");
+      const { message } = await run({
+        ...hello,
+        messages: [...hello.messages, reply, { role: "user", content: "Continue", timestamp: 3 }],
+      });
+      expect(cli.read().args).toContain("--resume");
+      expect(message.stopReason).toBe("stop");
+    } finally {
+      vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+    }
+  });
+
+  it("accepts an ordinary API retry with a versioned model name", async () => {
+    fakeClaude("api-retry-reply");
+    const { message } = await run(hello);
+    expect(message.stopReason).toBe("stop");
+    expect(message.responseModel).toBe("claude-sonnet-5-20261101");
+  });
+
+  it("keeps an agent-id-only assistant error out of the root reply", async () => {
+    fakeClaude("agent-id-assistant-error");
+    const { message } = await run(hello);
+    expect(message.stopReason).toBe("stop");
+    expect(message.content).toContainEqual({ type: "text", text: "Hello there" });
+  });
+
+  it("reports the assistant-level output limit without accepting the diagnostic as a reply", async () => {
+    fakeClaude("assistant-output-limit");
+    const { message, events } = await run(hello);
+    expect(message.stopReason).toBe("error");
+    expect(normalizeRunError(message.errorMessage ?? "")).toMatchObject({
+      summary: "The model reached its output limit before finishing.",
+    });
+    expect(message.errorMessage).not.toContain("PRIVATE_LIMIT_DIAGNOSTIC");
+    expect(events.some((event) => event.type === "done" || event.type === "toolcall_end")).toBe(
+      false,
+    );
+  });
+
+  it.each([
+    ["transcript-writes-lost", false],
+    ["config-writes-lost", true],
+  ])("accepts the reply and checks transcript reuse after %s", async (scenario, shouldResume) => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", mkdtempSync(join(tmpdir(), "rakazo-claude-config-")));
+    try {
+      fakeClaude(scenario);
+      const { message: reply } = await run(hello);
+      expect(reply.stopReason).toBe("stop");
+      const cli = fakeClaude("reply");
+      const { message } = await run({
+        ...hello,
+        messages: [...hello.messages, reply, { role: "user", content: "Continue", timestamp: 3 }],
+      });
+      expect(message.stopReason).toBe("stop");
+      expect(cli.read().args.includes("--resume")).toBe(shouldResume);
+      if (!shouldResume) expect(cli.read().frames).toHaveLength(3);
+    } finally {
+      vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+    }
+  });
+
+  it("does not retain the resumed transcript when the CLI reports that it lost lines", async () => {
+    const config = mkdtempSync(join(tmpdir(), "rakazo-claude-config-"));
+    vi.stubEnv("CLAUDE_CONFIG_DIR", config);
+    try {
+      const first = fakeClaude("reply");
+      const { message: reply } = await run(hello);
+      const firstArgs = first.read().args;
+      const prior = firstArgs[firstArgs.indexOf("--session-id") + 1];
+      const next = { role: "user" as const, content: "Continue", timestamp: 3 };
+      const messages = [...hello.messages, reply, next];
+      const second = fakeClaude("parent-transcript-writes-lost");
+      const { message } = await run({ ...hello, messages });
+      expect(message.stopReason).toBe("stop");
+      const secondArgs = second.read().args;
+      expect(secondArgs[secondArgs.indexOf("--resume") + 1]).toBe(prior);
+      const third = fakeClaude("reply");
+      await run({ ...hello, messages: [...messages, message, { ...next, timestamp: 4 }] });
+      expect(third.read().args).not.toContain("--resume");
+      await vi.waitFor(() =>
+        expect(existsSync(join(config, "projects", "-rakazo", `${prior}.jsonl`))).toBe(false),
+      );
+    } finally {
+      vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+    }
+  });
+
   it("does not launch the model after cancellation during file setup", async () => {
     const cli = fakeClaude("reply");
     const controller = new AbortController();
@@ -404,6 +723,7 @@ describe.skipIf(process.platform === "win32")("Claude Code CLI provider", () => 
   });
 
   it("keeps API keys, tokens and other server secrets out of the CLI's environment", async () => {
+    vi.stubEnv("CLAUDE_CODE_RESUME_INTERRUPTED_TURN", "1");
     const cli = fakeClaude("reply");
     await run(hello);
     const { env } = cli.read();
@@ -416,6 +736,7 @@ describe.skipIf(process.platform === "win32")("Claude Code CLI provider", () => 
     expect(env).toMatchObject({
       DISABLE_AUTOUPDATER: "1",
       DISABLE_AUTO_COMPACT: "1",
+      CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "0",
       ENABLE_TOOL_SEARCH: "false",
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(model.maxTokens),
     });
@@ -456,6 +777,45 @@ describe.skipIf(process.platform === "win32")("Claude Code CLI provider", () => 
     }
   });
 
+  it.each([
+    ["seeded-text", "sig-initial"],
+    ["seeded-text-signature-update", "sig-1"],
+  ])("preserves opening block content in %s", async (mode, signature) => {
+    fakeClaude(mode);
+    const { events, message } = await run(hello);
+    expect(message.stopReason).toBe("stop");
+    expect(message.content).toEqual([
+      { type: "thinking", thinking: "First. Let me think.", thinkingSignature: signature },
+      { type: "text", text: "Prefix: Hello there" },
+    ]);
+    expect(
+      events.flatMap((event) => (event.type === "text_delta" ? [event.delta] : [])).join(""),
+    ).toBe("Prefix: Hello there");
+  });
+
+  it("ignores a nested assistant error and completes from the owned root reply", async () => {
+    fakeClaude("nested-assistant-error");
+    const { events, message } = await run(hello);
+    expect(message.stopReason).toBe("stop");
+    expect(message.content).toContainEqual({ type: "text", text: "Hello there" });
+    expect(events.at(-1)?.type).toBe("done");
+    expect(JSON.stringify(events)).not.toContain("PRIVATE_NESTED_ERROR");
+  });
+
+  it.each(["foreign-result", "foreign-tool-stream"])(
+    "rejects output from another CLI session: %s",
+    async (mode) => {
+      fakeClaude(mode);
+      const { events, message } = await run(hello);
+      expect(message.stopReason).toBe("error");
+      expect(message.errorMessage).toBe("Claude Code returned output for a different session.");
+      expect(message.content.some((part) => part.type === "toolCall")).toBe(false);
+      expect(events.some((event) => event.type === "done" || event.type === "toolcall_end")).toBe(
+        false,
+      );
+    },
+  );
+
   it("reports a final result error after the streamed reply", async () => {
     fakeClaude("late-error");
     const { events, message } = await run(hello);
@@ -478,21 +838,55 @@ describe.skipIf(process.platform === "win32")("Claude Code CLI provider", () => 
     expect(await cli.survived()).toBe(false);
   });
 
+  it("does not dispatch a tool from a CLI reply marked aborted", async () => {
+    fakeClaude("tool-aborted");
+    const { events, message } = await run(hello);
+    expect(message.stopReason).toBe("aborted");
+    expect(message.content.some((part) => part.type === "toolCall")).toBe(false);
+    expect(events.some((event) => event.type === "done" || event.type === "toolcall_end")).toBe(
+      false,
+    );
+  });
+
+  it("rejects a CLI inventory tool even when it uses the right namespace but was not offered", async () => {
+    fakeClaude("unexpected-inventory-tool");
+    const { events, message } = await run(hello);
+    expect(message.stopReason).toBe("error");
+    expect(message.errorMessage).toBe(
+      "ROST_CLAUDE_TOOL_SETUP: Claude Code advertised an unexpected Rakazo tool.",
+    );
+    expect(events.map((event) => event.type)).toEqual(["error"]);
+  });
+
   it.each([
     ["cut-tool", MODEL_OUTPUT_CUT_ERROR],
     ["malformed-tool", "The model returned malformed tool arguments."],
     ["tool-late-error", "503"],
+    ["tool-stream-error", "529"],
+    ["tool-conflicting-terminal", "conflicting stop reasons"],
     ["duplicate-tool-id", "The model returned invalid tool call identifiers."],
+    ["duplicate-block-index", "Claude Code returned an invalid or repeated content block index."],
     ["missing-tool-id", "The model returned invalid tool call identifiers."],
   ])("withholds tool execution on %s", async (scenario, error) => {
     fakeClaude(scenario);
     const { events, message } = await run(hello);
     expect(message.stopReason).toBe("error");
     expect(message.errorMessage).toContain(error);
+    expect(message.errorMessage).not.toContain("PRIVATE_STREAM_DIAGNOSTIC");
     expect(message.content.some((part) => part.type === "toolCall")).toBe(false);
     expect(events.some((event) => event.type === "toolcall_end" || event.type === "done")).toBe(
       false,
     );
+  });
+
+  it("preserves complete tool input supplied in the start block without deltas", async () => {
+    fakeClaude("seeded-tool");
+    const { events, message } = await run(hello);
+    expect(message.stopReason).toBe("toolUse");
+    expect(message.content).toEqual([
+      { type: "toolCall", id: "toolu_1", name: "lookup", arguments: { city: "Taipei" } },
+    ]);
+    expect(events.filter((event) => event.type === "toolcall_end")).toHaveLength(1);
   });
 
   it("does not publish a paused provider turn as a completed reply", async () => {
@@ -589,6 +983,7 @@ describe.skipIf(process.platform === "win32")("Claude Code CLI provider", () => 
       },
       {
         type: "user",
+        uuid: promptUuid,
         message: {
           role: "user",
           content: [
@@ -629,10 +1024,88 @@ describe.skipIf(process.platform === "win32")("Claude Code CLI provider", () => 
         {
           type: "user",
           message: { role: "user", content: [{ type: "text", text: "Current" }] },
+          uuid: promptUuid,
         },
       ]);
     },
   );
+
+  it("replays only the first result for each tool in the preceding assistant reply", async () => {
+    const cli = fakeClaude("reply");
+    const previous = (await run(hello)).message;
+    const call = (id: string) => ({
+      type: "toolCall" as const,
+      id,
+      name: "lookup",
+      arguments: {},
+    });
+    const result = (toolCallId: string, text: string) => ({
+      role: "toolResult" as const,
+      toolCallId,
+      toolName: "lookup",
+      content: [{ type: "text" as const, text }],
+      isError: false,
+      timestamp: 3,
+    });
+    await run({
+      ...hello,
+      messages: [
+        { role: "user", content: "Earlier", timestamp: 1 },
+        { ...previous, stopReason: "aborted", content: [call("old"), call("live")] },
+        result("old", "Stale result after an aborted reply"),
+        result("live", "Earlier stale result with the same id"),
+        { role: "user", content: "Look it up again", timestamp: 4 },
+        { ...previous, stopReason: "toolUse", content: [call("live"), call("unanswered")] },
+        result("live", "Current result"),
+        result("live", "Duplicate result"),
+        result("old", "Unmatched result inside the batch"),
+        { role: "user", content: "Continue", timestamp: 7 },
+      ],
+    });
+    expect(cli.read().frames).toEqual([
+      {
+        type: "user",
+        shouldQuery: false,
+        message: { role: "user", content: [{ type: "text", text: "Earlier" }] },
+      },
+      {
+        type: "user",
+        shouldQuery: false,
+        message: { role: "user", content: [{ type: "text", text: "Look it up again" }] },
+      },
+      {
+        type: "assistant",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "tool_use", id: "live", name: "mcp__rakazo__lookup", input: {} },
+            { type: "tool_use", id: "unanswered", name: "mcp__rakazo__lookup", input: {} },
+          ],
+        },
+      },
+      {
+        type: "user",
+        uuid: promptUuid,
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "live",
+              content: [{ type: "text", text: "Current result" }],
+            },
+            {
+              type: "tool_result",
+              tool_use_id: "unanswered",
+              content: [{ type: "text", text: "No result provided" }],
+              is_error: true,
+            },
+            { type: "text", text: "Continue" },
+          ],
+        },
+      },
+    ]);
+  });
 
   it("keeps distinct historical tool calls paired with their results", async () => {
     const cli = fakeClaude("reply");
@@ -762,7 +1235,7 @@ describe.skipIf(process.platform === "win32")("Claude Code CLI provider", () => 
     ["not-json", /not stream-json: Welcome to Claude Code!/],
     ["crash", /exit code 3/],
     ["old-version", /older than \d+\.\d+\.\d+\. Run `claude update`/],
-    ["built-in-tools", /its own tools enabled: Bash, Read/],
+    ["built-in-tools", /ROST_CLAUDE_TOOL_SETUP:.*its own tools enabled/],
     ["no-tool-server", /could not load Rakazo's tools/],
     ["incomplete-tool", /incomplete content blocks/],
   ])("fails clearly on %s", async (scenario, error) => {

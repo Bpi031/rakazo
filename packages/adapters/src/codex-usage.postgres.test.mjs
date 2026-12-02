@@ -96,7 +96,14 @@ describe.skipIf(!url)("Codex question usage with real PostgreSQL", () => {
             },
           },
         };
-        const attribution = { spaceId: id, userId: id, botId: id, runId: id };
+        const attribution = {
+          spaceId: id,
+          userId: id,
+          botId: id,
+          runId: id,
+          parentRunId: id,
+          operationId: id,
+        };
         const request = {
           runId: id,
           botId: id,
@@ -151,8 +158,10 @@ describe.skipIf(!url)("Codex question usage with real PostgreSQL", () => {
           outputTokens: 30,
           reasoningTokens: 5,
           totalTokens: 230,
-          runId: null,
+          // Financial attribution survives independently of the run and bot rows.
+          runId: id,
           parentRunId: id,
+          operationId: id,
         });
         expect(finished).toHaveLength(1);
         expect(finished[0]).toMatchObject({ completed: false, paused: true });

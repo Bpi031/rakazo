@@ -4,6 +4,7 @@ import type { Actor } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import { answerRunInput, deferSteering } from "@rakazo/db";
 import { AgentWorkbench } from "./agent-workbench.js";
+import { NativeAttemptLostError } from "./native-attempt.js";
 
 export async function workbenchChecks(db: PrismaClient, actor: Actor, other: Actor, botId: string) {
   let checks = 0,
@@ -108,6 +109,11 @@ export async function workbenchChecks(db: PrismaClient, actor: Actor, other: Act
       },
     });
   };
+  const attempt = (runId: string, leaseFence = 1, leaseOwner = "offline-worker") => ({
+    runId,
+    leaseOwner,
+    leaseFence,
+  });
   await reject(service.view(other, botId));
   await service.goal(actor, botId, 0, { objective: "Inspect draft", status: "active" });
   checks++;
@@ -132,24 +138,25 @@ export async function workbenchChecks(db: PrismaClient, actor: Actor, other: Act
   await reject(
     service.agent(first.id, "goal", { operation: "propose_goal", objective: "Different replay" }),
   );
-  const helper = await service.helper(first.id, "h1", {
+  const firstAttempt = attempt(first.id);
+  const helper = await service.helper(firstAttempt, "h1", {
     name: "Review",
     task: "Check supplied totals",
   });
   ok(helper.text !== "Check supplied totals" && helper.needsApproval && !helper.solveStarted);
-  await service.helper(first.id, "h1", { name: "Review", task: "Check supplied totals" });
+  await service.helper(firstAttempt, "h1", { name: "Review", task: "Check supplied totals" });
   ok(generated === 1);
-  await reject(service.helper(first.id, "h1", { name: "Review", task: "Changed" }));
+  await reject(service.helper(firstAttempt, "h1", { name: "Review", task: "Changed" }));
   await reject(
-    service.helper(first.id, "different-provider", {
+    service.helper(firstAttempt, "different-provider", {
       name: "Review",
       task: "Check",
       model_provider: "other",
     }),
   );
-  await service.helper(first.id, "h2", { name: "Review", task: "Check facts" });
-  await service.helper(first.id, "h3", { name: "Review", task: "Check uncertainty" });
-  await reject(service.helper(first.id, "h4", { name: "Review", task: "More" }));
+  await service.helper(firstAttempt, "h2", { name: "Review", task: "Check facts" });
+  await service.helper(firstAttempt, "h3", { name: "Review", task: "Check uncertainty" });
+  await reject(service.helper(firstAttempt, "h4", { name: "Review", task: "More" }));
   ok(
     (await db.usageRecord.count({
       where: { runId: first.id, usageSource: "workbench-protected-route" },
@@ -247,7 +254,10 @@ export async function workbenchChecks(db: PrismaClient, actor: Actor, other: Act
     },
   });
   await reject(
-    cancellationService.helper(cancelled.id, "cancel", { name: "Cancel", task: "Explicit" }),
+    cancellationService.helper(attempt(cancelled.id), "cancel", {
+      name: "Cancel",
+      task: "Explicit",
+    }),
   );
   ok((await db.usageRecord.count({ where: { runId: cancelled.id } })) === 1);
   ok(
@@ -258,6 +268,67 @@ export async function workbenchChecks(db: PrismaClient, actor: Actor, other: Act
     ).status === "needs_review",
   );
   await reject(service.hook(cancelled.id, "finish-boundary"));
+  const displaced = await run();
+  let helperCalls = 0;
+  const handoffService = new AgentWorkbench({
+    prisma: db,
+    generate: async (_input, account) => {
+      helperCalls++;
+      await db.run.update({
+        where: { id: displaced.id },
+        data: { leaseOwner: "replacement-worker", leaseFence: 2 },
+      });
+      const usage = { input_tokens: 3, output_tokens: 1, total_tokens: 4 };
+      await account(usage);
+      return {
+        text: "Stale helper findings",
+        needsApproval: true,
+        usage,
+      };
+    },
+  });
+  const handoffTask = { name: "Handoff", task: "Inspect only" };
+  await assert.rejects(
+    handoffService.helper(attempt(displaced.id), "handoff", handoffTask),
+    NativeAttemptLostError,
+  );
+  checks++;
+  const helperRow = await db.agentWorkbenchRecord.findFirstOrThrow({
+    where: { runId: displaced.id, kind: "helper" },
+  });
+  ok(
+    helperRow.status === "needs_review" &&
+      !JSON.stringify(helperRow.payload).includes("Stale helper findings"),
+  );
+  await assert.rejects(
+    handoffService.helper(attempt(displaced.id, 2, "replacement-worker"), "handoff", handoffTask),
+    /no automatic retry/,
+  );
+  checks++;
+  ok(helperCalls === 1 && (await db.usageRecord.count({ where: { runId: displaced.id } })) === 1);
+  const interrupted = await run();
+  const interruptedService = new AgentWorkbench({
+    prisma: db,
+    generate: async (_input, account) => {
+      await account({
+        input_tokens: 7,
+        input_tokens_details: { cached_tokens: 2 },
+        output_tokens: 4,
+        total_tokens: 11,
+      });
+      throw new Error("Fixture stopped before the terminal event");
+    },
+  });
+  await reject(interruptedService.helper(attempt(interrupted.id), "interrupted", handoffTask));
+  const interruptedUsage = await db.usageRecord.findMany({ where: { runId: interrupted.id } });
+  ok(interruptedUsage.length === 1 && interruptedUsage[0]?.totalTokens === 11);
+  ok(
+    (
+      await db.agentWorkbenchRecord.findFirstOrThrow({
+        where: { runId: interrupted.id, kind: "helper" },
+      })
+    ).status === "needs_review",
+  );
   // A late native steering claim is returned before parent finalization, never silently discarded.
   const message = await db.message.create({
     data: {

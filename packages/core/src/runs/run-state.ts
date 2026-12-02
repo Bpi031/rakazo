@@ -223,3 +223,19 @@ export function messageBypassesTakeoverWait(
 export function nextFence(current: number): number {
   return current + 1;
 }
+
+/** Queued handoff written only by the transaction that settles a protected input card. */
+const PROTECTED_INPUT_ANSWER = "protected-input-answered:";
+export type ProtectedInputAnswerCheckpoint = `${typeof PROTECTED_INPUT_ANSWER}${number}`;
+
+export function protectedInputAnswerCheckpoint(fence: number): ProtectedInputAnswerCheckpoint {
+  return `${PROTECTED_INPUT_ANSWER}${fence}`;
+}
+
+export function queuedProtectedInputAnswer(run: { status: string; checkpoint: string | null }) {
+  if (run.status !== "queued" || !run.checkpoint?.startsWith(PROTECTED_INPUT_ANSWER)) return null;
+  const fence = Number(run.checkpoint.slice(PROTECTED_INPUT_ANSWER.length));
+  if (!Number.isSafeInteger(fence) || fence < 0) return null;
+  const checkpoint = protectedInputAnswerCheckpoint(fence);
+  return checkpoint === run.checkpoint ? checkpoint : null;
+}

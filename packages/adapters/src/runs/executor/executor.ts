@@ -1,4 +1,5 @@
 import { DEFAULT_CONTEXT_STRATEGY } from "@rakazo/adapter-kit";
+import { queuedProtectedInputAnswer } from "@rakazo/core";
 import type { ThreadEvents } from "@rakazo/db";
 import { retryWhileDatabaseUnavailable } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
@@ -124,6 +125,7 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
         return;
       }
       const hold = holdRun(baseDeps, claim);
+      let enteredModelTurn = false;
       try {
         // Durable run ownership and its heartbeat now carry recovery. Model,
         // integration and computer setup must not occupy a queue dispatch slot.
@@ -132,6 +134,7 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
         if (hold.setupFailure) throw hold.setupFailure.error;
         const turn = await assembleRunTurn(services, hold);
         if (!turn) return;
+        enteredModelTurn = true;
         await runModelTurn(services, hold, turn);
       } catch (setupError) {
         await retryRunSetup(
@@ -139,7 +142,9 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
           run,
           { id: hold.attempt.id, workerId, fence: hold.fence },
           {
-            resumeCheckpoint: hold.takeover.resumeCheckpoint,
+            resumeCheckpoint:
+              hold.takeover.resumeCheckpoint ??
+              (!enteredModelTurn ? queuedProtectedInputAnswer(run) : null),
             heldForTakeover: hold.takeover.heldForTakeover,
             dispatchHandedOff: hold.dispatchHandedOff,
             leaseValid: hold.lease.valid,

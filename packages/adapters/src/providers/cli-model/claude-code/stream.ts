@@ -155,6 +155,7 @@ function toolResultBlocks(message: ToolResultMessage): { result: Block; after: B
 /** The transcript as stream-json input frames; the CLI answers the last one. */
 export function claudeCodeFrames(context: TranscriptContext, model: Model<Api>): Frame[] {
   const frames: Frame[] = [];
+  const pendingToolIds = new Set<string>();
   let after: Block[] = [];
   let mergeNextUser = false;
   const addUser = (blocks: Block[], merge = true) => {
@@ -169,6 +170,8 @@ export function claudeCodeFrames(context: TranscriptContext, model: Model<Api>):
   };
   for (const message of transformMessages(context.messages, model, normalizeToolCallId)) {
     if (message.role === "toolResult") {
+      // Pi can drop an interrupted assistant reply but leave its results in the transcript.
+      if (!pendingToolIds.delete(message.toolCallId)) continue;
       const blocks = toolResultBlocks(message);
       addUser([blocks.result]);
       after.push(...blocks.after);
@@ -176,10 +179,14 @@ export function claudeCodeFrames(context: TranscriptContext, model: Model<Api>):
       continue;
     }
     flushAfter();
+    pendingToolIds.clear();
     if (message.role === "user") {
       addUser(contentBlocks((message as UserMessage).content), mergeNextUser);
     } else if (message.role === "assistant") {
       const content = assistantBlocks(message);
+      for (const block of content) {
+        if (block.type === "tool_use" && typeof block.id === "string") pendingToolIds.add(block.id);
+      }
       if (content.length)
         frames.push({ type: "assistant", message: { role: "assistant", content } });
     }
@@ -213,6 +220,17 @@ const ERROR_STATUS: Record<string, number> = {
   server_error: 503,
   overloaded: 529,
 };
+
+const STREAM_ERROR_STATUS = new Map([
+  ["authentication_error", 401],
+  ["billing_error", 402],
+  ["invalid_request_error", 400],
+  ["not_found_error", 404],
+  ["permission_error", 403],
+  ["rate_limit_error", 429],
+  ["api_error", 500],
+  ["overloaded_error", 529],
+]);
 
 function emptyUsage(): Usage {
   return {
@@ -249,6 +267,8 @@ function textOf(content: unknown): string {
 }
 
 function apiError(code: unknown, detail: string, reportedStatus?: unknown): Error {
+  if (code === "max_output_tokens")
+    return new Error("ROST_MODEL_OUTPUT_LIMIT: Claude Code reported an output limit.");
   const text = sanitizeSensitiveText(detail).trim();
   const status =
     (typeof code === "string" ? ERROR_STATUS[code] : undefined) ??
@@ -263,18 +283,83 @@ function apiError(code: unknown, detail: string, reportedStatus?: unknown): Erro
 }
 
 class Aborted extends Error {}
-class MissingSavedSession extends Error {}
+class UnusableSavedSession extends Error {}
 
-function missingSavedSession(event: Record<string, unknown>): boolean {
+function isProviderActivity(event: Record<string, unknown>): boolean {
   return (
-    event.subtype === "error_during_execution" &&
-    event.is_error === true &&
-    event.num_turns === 0 &&
-    event.api_error_status == null &&
-    Array.isArray(event.errors) &&
-    event.errors.length === 1 &&
-    typeof event.errors[0] === "string" &&
-    /^No conversation found with that session ID\.?$/i.test(event.errors[0].trim())
+    event.type === "assistant" ||
+    event.type === "stream_event" ||
+    (event.type === "system" && event.subtype === "api_retry")
+  );
+}
+
+function sessionBoundary(event: Record<string, unknown>) {
+  if (event.type === "conversation_reset") return "reset";
+  if (event.type !== "system") return;
+  switch (event.subtype) {
+    case "model_refusal_fallback":
+      return "fallback";
+    case "model_refusal_no_fallback":
+      return "refusal";
+    case "session_writes_lost":
+      return "writes-lost";
+    case "compact_boundary":
+      return "compact";
+    case "worker_shutting_down":
+      return "shutdown";
+  }
+}
+
+function isNestedAssistant(event: Record<string, unknown>): boolean {
+  if (event.type === "assistant" && typeof event.agent_id === "string" && event.agent_id)
+    return true;
+  return (
+    (event.type === "assistant" || event.type === "stream_event") &&
+    typeof event.parent_tool_use_id === "string" &&
+    event.parent_tool_use_id.length > 0
+  );
+}
+
+function belongsToDifferentPrompt(event: Record<string, unknown>, promptId: string): boolean {
+  const answered = event.user_message_uuids;
+  if (
+    answered != null &&
+    (!Array.isArray(answered) || answered.length !== 1 || answered[0] !== promptId)
+  )
+    return true;
+  if (event.user_message_uuid != null && event.user_message_uuid !== promptId) return true;
+  if (event.type !== "result") return false;
+  const origin = (event.origin as { kind?: unknown } | null)?.kind;
+  return (
+    origin === "task-notification" ||
+    origin === "peer" ||
+    origin === "channel" ||
+    origin === "auto-continuation" ||
+    origin === "coordinator"
+  );
+}
+
+function cannotResumeSavedSession(
+  event: Record<string, unknown>,
+  sessionId: string,
+  resumeAt: string,
+): boolean {
+  if (
+    event.session_id !== sessionId ||
+    event.subtype !== "error_during_execution" ||
+    event.is_error !== true ||
+    event.num_turns !== 0 ||
+    event.api_error_status != null ||
+    (event.duration_api_ms !== undefined && event.duration_api_ms !== 0) ||
+    !Array.isArray(event.errors) ||
+    event.errors.length !== 1 ||
+    typeof event.errors[0] !== "string"
+  )
+    return false;
+  const detail = event.errors[0].trim();
+  return (
+    /^No conversation found with that session ID\.?$/i.test(detail) ||
+    detail === `No message found with message.uuid of: ${resumeAt}`
   );
 }
 
@@ -337,32 +422,53 @@ async function exitError(child: ClaudeCodeProcess, during: string): Promise<Erro
 
 /** Read-only helpers the CLI adds for any MCP server; Rakazo's server offers no resources. */
 const MCP_RESOURCE_TOOLS = new Set(["ListMcpResourcesTool", "ReadMcpResourceTool"]);
+const CLAUDE_TOOL_SETUP_ERROR =
+  "ROST_CLAUDE_TOOL_SETUP: Claude Code could not load Rakazo's tools.";
 
 /**
- * The CLI must offer Rakazo's tools only: its own tools stay off, and when the request has tools
- * the tool server must be connected, so the model never answers without them.
+ * An init can precede a refreshed inventory. Reject unexpected capabilities immediately but
+ * allow an incomplete inventory to become ready before inference starts.
  */
-function checkInit(event: Record<string, unknown>, expectTools: boolean): void {
-  if (event.subtype !== "init") return;
-  const tools = Array.isArray(event.tools) ? event.tools : [];
-  const builtIn = tools.filter(
-    (name) =>
-      typeof name === "string" && !name.startsWith(TOOL_PREFIX) && !MCP_RESOURCE_TOOLS.has(name),
+function checkInit(event: Record<string, unknown>, offeredTools: ReadonlySet<string>): boolean {
+  if (!Array.isArray(event.tools) || !Array.isArray(event.mcp_servers)) return false;
+  const tools = event.tools;
+  if (
+    tools.some(
+      (name) =>
+        typeof name === "string" && !name.startsWith(TOOL_PREFIX) && !MCP_RESOURCE_TOOLS.has(name),
+    )
+  ) {
+    throw new Error("ROST_CLAUDE_TOOL_SETUP: Claude Code started with its own tools enabled.");
+  }
+  if (
+    tools.some(
+      (name) => typeof name === "string" && name.startsWith(TOOL_PREFIX) && !offeredTools.has(name),
+    )
+  )
+    throw new Error("ROST_CLAUDE_TOOL_SETUP: Claude Code advertised an unexpected Rakazo tool.");
+  const servers = event.mcp_servers;
+  if (servers.some((entry) => entry?.name !== TOOL_SERVER))
+    throw new Error("ROST_CLAUDE_TOOL_SETUP: Claude Code advertised an unexpected MCP server.");
+  if (tools.some((name) => typeof name !== "string")) return false;
+  if (offeredTools.size === 0) return servers.length === 0;
+  const advertised = new Set(tools);
+  return (
+    servers.length === 1 &&
+    servers[0]?.status === "connected" &&
+    [...offeredTools].every((name) => advertised.has(name))
   );
-  if (builtIn.length) {
-    throw new Error(`Claude Code started with its own tools enabled: ${builtIn.join(", ")}.`);
-  }
-  const server = (Array.isArray(event.mcp_servers) ? event.mcp_servers : []).find(
-    (entry) => entry && typeof entry === "object" && entry.name === TOOL_SERVER,
-  ) as { status?: unknown } | undefined;
-  if (expectTools && server?.status !== "connected") {
-    throw new Error("Claude Code could not load Rakazo's tools.");
-  }
 }
 
 interface OpenBlock {
   index: number;
   json: string;
+}
+
+function claudeBlockIndex(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error("Claude Code returned an invalid or repeated content block index.");
+  }
+  return value;
 }
 
 /**
@@ -396,7 +502,7 @@ export function streamClaudeCode(
     let place: { configDir: string; cwd: string } | undefined;
     const launched: string[] = [];
     let saved: string | undefined;
-    let refused = false;
+    let discardPrevious = false;
     const stop = () => child?.stop();
     options.signal?.addEventListener("abort", stop, { once: true });
     try {
@@ -412,14 +518,7 @@ export function streamClaudeCode(
         description: tool.description,
         inputSchema: tool.parameters,
       }));
-      // A session only continues the same prompt: a new system prompt, tool list or model starts over.
-      const seed = [model.id, system, manifest];
       const messages = frames.map((frame) => frame.message);
-      const resumable = takeSession(
-        transcriptHashes(seed, messages),
-        (index) => frames[index]?.type === "assistant",
-      );
-      taken = resumable;
       files = await mkdtemp(join(tmpdir(), "rakazo-claude-code-request-"));
       const cwd = workingFolder();
       await checkClaudeCode(cwd, options.signal);
@@ -483,14 +582,26 @@ export function streamClaudeCode(
       );
       const configDir = tokenConfig?.sessionsDir ?? cliConfigDir(env, cwd);
       place = { configDir, cwd };
+      // Pi supplies a host-owned conversation ID. Identical prompt bytes do not establish ownership.
+      const seed = options.sessionId
+        ? [options.sessionId, configDir, cwd, model.id, system, manifest]
+        : undefined;
+      const resumable = seed
+        ? takeSession(
+            transcriptHashes(seed, messages),
+            (index) => frames[index]?.type === "assistant",
+          )
+        : undefined;
+      taken = resumable;
       const idleMs = modelStreamIdleTimeoutMs();
 
-      // Reload saved history only when the CLI confirms the session is missing before a model call.
+      // Reload host history only after a confirmed missing session or fork point, before inference.
       for (const resume of resumable ? [resumable, undefined] : [undefined]) {
-        let answered = false;
+        let providerAttempted = false;
         try {
           options.signal?.throwIfAborted();
           const sessionId = randomUUID();
+          const promptId = randomUUID();
           launched.push(sessionId);
           child = startClaudeCode(
             [
@@ -511,11 +622,89 @@ export function streamClaudeCode(
             { cwd, env },
           );
           const running = child;
-          const read = () => nextEvent(running, options.signal, idleMs);
+          let transcriptWritesLost = false;
+          let inventoryReady = false;
+          const read = async () => {
+            const event = await nextEvent(running, options.signal, idleMs);
+            if (!event || isNestedAssistant(event)) return event;
+            const boundary = sessionBoundary(event);
+            const isInit = event.type === "system" && event.subtype === "init";
+            // Resumed histories also replay old shutdown notices, with no live marker.
+            if (boundary === "shutdown" && resume) return event;
+            const isTurnEnvelope =
+              event.type === "assistant" ||
+              event.type === "stream_event" ||
+              event.type === "result";
+            const continuedInterruptedTurn =
+              isTurnEnvelope &&
+              typeof event.resume_reason === "string" &&
+              event.resume_reason.length > 0;
+            if (
+              (boundary ||
+                continuedInterruptedTurn ||
+                isProviderActivity(event) ||
+                isTurnEnvelope ||
+                isInit) &&
+              (boundary || continuedInterruptedTurn || isInit || event.session_id !== undefined) &&
+              event.session_id !== sessionId
+            )
+              throw new Error("Claude Code returned output for a different session.");
+            if (isInit) inventoryReady = checkInit(event, offeredToolNames);
+            if (boundary === "fallback")
+              throw new Error("ROST_MODEL_ROUTE_CHANGED: Unapproved model rerouting was blocked.");
+            if (boundary === "reset")
+              throw new Error(
+                "ROST_NATIVE_CONTEXT_RESET: Unexpected Claude Code conversation reset.",
+              );
+            if (boundary === "compact")
+              throw new Error("ROST_NATIVE_CONTEXT_RESET: Unexpected Claude Code compaction.");
+            if (boundary === "shutdown")
+              throw new Error("ROST_RUNTIME_RESTARTING: Claude Code shut down during the turn.");
+            if (continuedInterruptedTurn)
+              throw new Error(
+                "ROST_NATIVE_INTERRUPTED: Unexpected automatic Claude Code continuation.",
+              );
+            if (isTurnEnvelope && belongsToDifferentPrompt(event, promptId))
+              throw new Error(
+                "ROST_NATIVE_TURN_MISMATCH: Claude Code answered a different request.",
+              );
+            if (event.type === "result") {
+              if (
+                event.terminal_reason === "aborted_streaming" ||
+                event.terminal_reason === "aborted_tools"
+              )
+                throw new Aborted("Claude Code interrupted the turn.");
+              if (
+                event.terminal_reason === "tool_deferred" ||
+                event.terminal_reason === "tool_deferred_unavailable" ||
+                event.stop_reason === "tool_deferred" ||
+                event.deferred_tool_use != null
+              )
+                throw new Error("ROST_CLAUDE_TOOL_DEFERRED: Claude Code deferred tool execution.");
+            }
+            if (boundary === "refusal")
+              throw new Error("The model refused to complete the request");
+            if (
+              boundary === "writes-lost" &&
+              Array.isArray(event.lost) &&
+              event.lost.includes("transcript")
+            ) {
+              transcriptWritesLost = true;
+              if (
+                resume &&
+                Array.isArray(event.transcript_session_ids) &&
+                event.transcript_session_ids.includes(resume.session.id)
+              )
+                discardPrevious = true;
+            }
+            return event;
+          };
 
           for (const frame of resume ? frames.slice(resume.held) : frames) {
             options.signal?.throwIfAborted();
-            const write = running.write(`${JSON.stringify(frame)}\n`).then(
+            // Only the live prompt has an ID to echo; historical acknowledgements stay anonymous.
+            const input = frame === frames.at(-1) ? { ...frame, uuid: promptId } : frame;
+            const write = running.write(`${JSON.stringify(input)}\n`).then(
               () => true,
               () => false,
             );
@@ -527,9 +716,14 @@ export function streamClaudeCode(
             for (;;) {
               const event = await read();
               if (!event) throw await exitError(running, "while loading the conversation");
-              if (event.type === "system") checkInit(event, tools.length > 0);
+              if (isProviderActivity(event)) {
+                throw new Error(
+                  "Claude Code attempted inference while loading conversation history.",
+                );
+              }
               if (event.type !== "result") continue;
-              if (resume && missingSavedSession(event)) throw new MissingSavedSession();
+              if (resume && cannotResumeSavedSession(event, sessionId, resume.session.resumeAt))
+                throw new UnusableSavedSession();
               if (event.num_turns !== 0 || event.is_error) {
                 throw new Error(
                   "This Claude Code version cannot load conversation history. Run `claude update`.",
@@ -541,6 +735,7 @@ export function streamClaudeCode(
           running.closeInput();
 
           const blocks = new Map<number, OpenBlock>();
+          const seenBlocks = new Set<number>();
           const closedTools = new Map<number, string>();
           let started = false;
           const start = () => {
@@ -549,7 +744,8 @@ export function streamClaudeCode(
             stream.push({ type: "start", partial: output });
           };
           let messageComplete = false;
-          let receivedStopReason = false;
+          let receivedMessageStart = false;
+          let receivedStopReason: unknown = null;
           /** The CLI's id for the first part of the reply it saved. */
           let replyId: string | undefined;
           /** The session holds this reply from `resumeAt` on, where the next step continues. */
@@ -565,6 +761,11 @@ export function streamClaudeCode(
                 const ids = new Set<string>();
                 if (!closedTools.size)
                   throw new Error("The model requested tools without providing any calls.");
+                if (
+                  closedTools.size !==
+                  output.content.filter((part) => part.type === "toolCall").length
+                )
+                  throw new Error("Claude Code ended a reply with incomplete content blocks.");
                 const calls = [...closedTools].map(([contentIndex, json]) => {
                   const toolCall = output.content[contentIndex] as ToolCall;
                   if (!toolCall.id.trim() || ids.has(toolCall.id))
@@ -588,7 +789,7 @@ export function streamClaudeCode(
                 throw new Error("The model returned a tool without requesting execution.");
               }
               const content = assistantBlocks(output);
-              if (resumeAt && content.length && output.stopReason !== "length") {
+              if (seed && resumeAt && content.length && output.stopReason !== "length") {
                 const reply = { role: "assistant", content };
                 saved = sessionId;
                 saveSession(transcriptHashes(seed, [...messages, reply]).at(-1)!, {
@@ -610,12 +811,12 @@ export function streamClaudeCode(
           for (;;) {
             const event = await read();
             if (!event) throw await exitError(running, "before replying");
-            if (event.type === "system") {
-              checkInit(event, tools.length > 0);
-              continue;
-            }
+            if (isProviderActivity(event)) providerAttempted = true;
+            // A subagent envelope is not the root reply or a continuation anchor.
+            if (isNestedAssistant(event)) continue;
+            if (event.type === "system") continue;
             if (event.type === "assistant") {
-              answered = true;
+              if (event.aborted === true) throw new Aborted("Claude Code interrupted the reply.");
               const message = (event.message ?? {}) as Record<string, unknown>;
               if (event.error || message.error) {
                 throw apiError(event.error ?? message.error, textOf(message.content));
@@ -624,14 +825,19 @@ export function streamClaudeCode(
               continue;
             }
             if (event.type === "result") {
-              if (resume && !answered && missingSavedSession(event))
-                throw new MissingSavedSession();
-              // After a tool call the CLI refuses to run it and stops at its turn limit.
+              if (
+                resume &&
+                !providerAttempted &&
+                cannotResumeSavedSession(event, sessionId, resume.session.resumeAt)
+              )
+                throw new UnusableSavedSession();
+              // The CLI's one-turn limit is the only confirmed handoff for an unexecuted tool.
               const turnLimit =
                 messageComplete &&
                 output.stopReason === "toolUse" &&
-                event.subtype === "error_max_turns";
-              if (event.is_error && !turnLimit) {
+                event.subtype === "error_max_turns" &&
+                event.is_error === true;
+              if ((event.is_error === true && !turnLimit) || event.api_error_status != null) {
                 const detail =
                   typeof event.result === "string"
                     ? event.result
@@ -640,15 +846,38 @@ export function streamClaudeCode(
                       : String(event.subtype ?? "");
                 throw apiError(undefined, detail, event.api_error_status);
               }
+              if (!inventoryReady) throw new Error(CLAUDE_TOOL_SETUP_ERROR);
               if (!messageComplete) throw new Error("Claude Code finished without a reply.");
+              const terminal = event.terminal_reason;
+              const validResult = turnLimit
+                ? terminal == null || terminal === "max_turns"
+                : output.stopReason !== "toolUse" &&
+                  event.subtype === "success" &&
+                  event.is_error === false &&
+                  (terminal == null || terminal === "completed");
+              if (
+                !validResult ||
+                !receivedMessageStart ||
+                // The CLI can count the loop stopped by max_turns in addition to the model reply.
+                (event.num_turns !== 1 && !(turnLimit && event.num_turns === 2)) ||
+                (event.stop_reason != null && event.stop_reason !== receivedStopReason)
+              )
+                throw new Error(
+                  "ROST_CLAUDE_TERMINAL_MISMATCH: Claude Code did not confirm its streamed reply.",
+                );
               const saving = { id: sessionId, configDir, cwd };
               const resumeAt =
-                replyId &&
-                (await bestEffort(
-                  "Find where the Claude Code session continues",
-                  entryBefore(saving, replyId),
-                ));
-              if (!resumeAt) {
+                !transcriptWritesLost && seed && replyId
+                  ? await bestEffort(
+                      "Find where the Claude Code session continues",
+                      entryBefore(saving, replyId),
+                    )
+                  : undefined;
+              if (seed && transcriptWritesLost) {
+                getLogger().warn(
+                  "Claude Code could not persist the transcript; the next step uses Rakazo's stored conversation",
+                );
+              } else if (seed && !resumeAt) {
                 getLogger().warn(
                   "Claude Code's session could not be found; the next step replays the conversation",
                 );
@@ -657,10 +886,25 @@ export function streamClaudeCode(
               return;
             }
             if (event.type !== "stream_event") continue;
-            answered = true;
+            const native = (event.event ?? {}) as Record<string, unknown>;
+            if (native.type === "error") {
+              const type = (native.error as { type?: unknown } | null)?.type;
+              throw apiError(
+                undefined,
+                "The model stream failed.",
+                typeof type === "string" ? STREAM_ERROR_STATUS.get(type) : undefined,
+              );
+            }
+            if (native.type !== "ping" && !inventoryReady) throw new Error(CLAUDE_TOOL_SETUP_ERROR);
+            if (native.type === "message_start") {
+              if (receivedMessageStart || messageComplete)
+                throw new Error(
+                  "ROST_CLAUDE_TERMINAL_MISMATCH: Claude Code streamed a second reply.",
+                );
+              receivedMessageStart = true;
+            }
             // The reply is complete; a CLI that went on is not answering this request.
             if (messageComplete) continue;
-            const native = (event.event ?? {}) as Record<string, unknown>;
             switch (native.type) {
               case "message_start": {
                 const message = (native.message ?? {}) as Record<string, unknown>;
@@ -671,18 +915,36 @@ export function streamClaudeCode(
                 break;
               }
               case "content_block_start": {
+                const index = claudeBlockIndex(native.index);
+                if (seenBlocks.has(index))
+                  throw new Error(
+                    "Claude Code returned an invalid or repeated content block index.",
+                  );
+                seenBlocks.add(index);
                 start();
-                const index = Number(native.index);
                 const block = (native.content_block ?? {}) as Record<string, unknown>;
                 const contentIndex = output.content.length;
                 if (block.type === "text") {
-                  output.content.push({ type: "text", text: "" });
+                  const text = typeof block.text === "string" ? block.text : "";
+                  output.content.push({ type: "text", text });
                   blocks.set(index, { index: contentIndex, json: "" });
                   stream.push({ type: "text_start", contentIndex, partial: output });
+                  if (text)
+                    stream.push({ type: "text_delta", contentIndex, delta: text, partial: output });
                 } else if (block.type === "thinking") {
-                  output.content.push({ type: "thinking", thinking: "", thinkingSignature: "" });
+                  const thinking = typeof block.thinking === "string" ? block.thinking : "";
+                  const thinkingSignature =
+                    typeof block.signature === "string" ? block.signature : "";
+                  output.content.push({ type: "thinking", thinking, thinkingSignature });
                   blocks.set(index, { index: contentIndex, json: "" });
                   stream.push({ type: "thinking_start", contentIndex, partial: output });
+                  if (thinking)
+                    stream.push({
+                      type: "thinking_delta",
+                      contentIndex,
+                      delta: thinking,
+                      partial: output,
+                    });
                 } else if (block.type === "redacted_thinking") {
                   output.content.push({
                     type: "thinking",
@@ -698,6 +960,9 @@ export function streamClaudeCode(
                     partial: output,
                   });
                 } else if (block.type === "tool_use") {
+                  const input = block.input === undefined ? {} : block.input;
+                  if (!input || typeof input !== "object" || Array.isArray(input))
+                    throw new Error("The model returned malformed tool arguments.");
                   const name = String(block.name ?? "");
                   // A call the request did not offer (the CLI's own MCP resource tools, or a deferred
                   // tool named before find_tool lists it) goes to the agent loop under a name no offered
@@ -716,7 +981,7 @@ export function streamClaudeCode(
                     type: "toolCall",
                     id: typeof block.id === "string" ? block.id : "",
                     name: callName,
-                    arguments: {},
+                    arguments: input as ToolCall["arguments"],
                   });
                   blocks.set(index, { index: contentIndex, json: "" });
                   stream.push({ type: "toolcall_start", contentIndex, partial: output });
@@ -724,7 +989,7 @@ export function streamClaudeCode(
                 break;
               }
               case "content_block_delta": {
-                const open = blocks.get(Number(native.index));
+                const open = blocks.get(claudeBlockIndex(native.index));
                 const delta = (native.delta ?? {}) as Record<string, unknown>;
                 if (!open) break;
                 const block = output.content[open.index]!;
@@ -747,9 +1012,12 @@ export function streamClaudeCode(
                     partial: output,
                   });
                 } else if (delta.type === "signature_delta" && block.type === "thinking") {
-                  block.thinkingSignature = `${block.thinkingSignature ?? ""}${String(delta.signature ?? "")}`;
+                  if (typeof delta.signature === "string")
+                    block.thinkingSignature = delta.signature;
                 } else if (delta.type === "input_json_delta" && block.type === "toolCall") {
-                  const json = String(delta.partial_json ?? "");
+                  if (typeof delta.partial_json !== "string")
+                    throw new Error("The model returned malformed tool arguments.");
+                  const json = delta.partial_json;
                   open.json += json;
                   block.arguments = parseStreamingJson(open.json);
                   stream.push({
@@ -762,7 +1030,7 @@ export function streamClaudeCode(
                 break;
               }
               case "content_block_stop": {
-                const key = Number(native.index);
+                const key = claudeBlockIndex(native.index);
                 const open = blocks.get(key);
                 if (!open) break;
                 blocks.delete(key);
@@ -782,7 +1050,7 @@ export function streamClaudeCode(
                     partial: output,
                   });
                 } else {
-                  closedTools.set(open.index, open.json || "{}");
+                  closedTools.set(open.index, open.json || JSON.stringify(block.arguments));
                 }
                 break;
               }
@@ -791,7 +1059,10 @@ export function streamClaudeCode(
                 applyUsage(output.usage, native.usage);
                 const reason = delta.stop_reason;
                 if (reason == null) break;
-                receivedStopReason = true;
+                if (receivedStopReason !== null && receivedStopReason !== reason) {
+                  throw new Error("Claude Code returned conflicting stop reasons.");
+                }
+                receivedStopReason = reason;
                 if (reason === "max_tokens") {
                   if (output.content.some((part) => part.type === "toolCall")) {
                     output.stopReason = "error";
@@ -819,7 +1090,7 @@ export function streamClaudeCode(
                 break;
               }
               case "message_stop": {
-                if (!receivedStopReason)
+                if (receivedStopReason === null)
                   throw new Error("Claude Code ended a reply without a stop reason.");
                 if (blocks.size && output.stopReason !== "error" && output.stopReason !== "length")
                   throw new Error("Claude Code ended a reply with incomplete content blocks.");
@@ -835,14 +1106,16 @@ export function streamClaudeCode(
         } catch (error) {
           if (
             !resume ||
-            answered ||
+            providerAttempted ||
             options.signal?.aborted ||
-            !(error instanceof MissingSavedSession)
+            !(error instanceof UnusableSavedSession)
           ) {
             throw error;
           }
-          refused = true;
-          getLogger().warn("Claude Code saved session is missing; loading the stored conversation");
+          discardPrevious = true;
+          getLogger().warn(
+            "Claude Code could not resume its saved session; loading the stored conversation",
+          );
           child?.stop();
         }
       }
@@ -866,8 +1139,8 @@ export function streamClaudeCode(
       if (place) {
         for (const id of launched) if (id !== saved) forgetSessionFiles({ id, ...place });
       }
-      // A fork replaces the session it continued; one that was not used stays for the next try.
-      if (taken && (saved || refused)) forgetSessionFiles(taken.session);
+      // Keep an earlier prefix only if it was not replaced, missing, or reported incomplete.
+      if (taken && (saved || discardPrevious)) forgetSessionFiles(taken.session);
       else if (taken) saveSession(taken.key, taken.session);
       if (files)
         await bestEffort(

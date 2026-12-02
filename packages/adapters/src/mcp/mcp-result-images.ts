@@ -2,7 +2,11 @@ import type { AgentToolResultContent } from "@rakazo/adapter-kit";
 import { AttachmentValidationError, decodeAttachmentBase64 } from "@rakazo/core";
 import { imageHeaderDimensions } from "../media/image-dimensions.js";
 import { detectImageMimeType } from "../media/image-mime-type.js";
-import { MCP_IMAGE_ATTACHED, MCP_IMAGE_NOT_ATTACHED } from "./mcp-result-images.prompt.js";
+import {
+  MCP_IMAGE_ATTACHED,
+  MCP_IMAGE_NOT_ATTACHED,
+  MCP_IMAGE_OMITTED_TEXT_MODEL,
+} from "./mcp-result-images.prompt.js";
 
 type ToolResultImage = Extract<AgentToolResultContent, { type: "image" }>;
 
@@ -12,7 +16,10 @@ type ToolResultImage = Extract<AgentToolResultContent, { type: "image" }>;
  * moves each image into its own part and leaves a short note where its data was. A result without
  * image parts comes back as it is.
  */
-export function liftMcpResultImages(result: unknown): {
+export function liftMcpResultImages(
+  result: unknown,
+  allowsImages = true,
+): {
   result: unknown;
   images: ToolResultImage[];
 } {
@@ -22,6 +29,7 @@ export function liftMcpResultImages(result: unknown): {
   const images: ToolResultImage[] = [];
   const content = record.content.map((part) => {
     if (!isImagePart(part)) return part;
+    if (!allowsImages) return { ...part, data: MCP_IMAGE_OMITTED_TEXT_MODEL };
     const image = toolResultImage(part.data);
     if (image) images.push(image);
     return { ...part, data: image ? MCP_IMAGE_ATTACHED : MCP_IMAGE_NOT_ATTACHED };

@@ -4,3 +4,5 @@ export const MCP_IMAGE_ATTACHED = "[image attached]";
 /** Stands in for an image's base64 when it is not a valid PNG or JPEG within the size limit. */
 export const MCP_IMAGE_NOT_ATTACHED =
   "[image not attached: not a valid PNG or JPEG, or larger than the size limit]";
+
+export const MCP_IMAGE_OMITTED_TEXT_MODEL = "[tool image omitted: model does not support images]";

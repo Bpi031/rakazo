@@ -18,6 +18,7 @@ describe.skipIf(!url)("Native session contention with isolated PostgreSQL", () =
       [id + "-user", "running"],
       [id + "-routine", "running"],
     ]);
+    const attempt = (runId: string) => ({ runId, leaseOwner: "fixture", leaseFence: 1 });
     let generation = 0;
     // Identity/run lookups are synthetic. Reservations and advisory locks use
     // real independent transactions, so concurrent callers cannot both win.
@@ -36,6 +37,7 @@ describe.skipIf(!url)("Native session contention with isolated PostgreSQL", () =
               }),
             },
             run: {
+              updateMany: async () => ({ count: 1 }),
               findUniqueOrThrow: async ({ where }: { where: { id: string } }) => ({
                 status: states.get(where.id),
               }),
@@ -44,7 +46,7 @@ describe.skipIf(!url)("Native session contention with isolated PostgreSQL", () =
         ),
     } as unknown as typeof prisma);
     vi.spyOn(service, "actor").mockImplementation(
-      async (runId) =>
+      async ({ runId }) =>
         ({
           actor,
           bot: { computer: { scope: "team" } },
@@ -67,7 +69,7 @@ describe.skipIf(!url)("Native session contention with isolated PostgreSQL", () =
     try {
       const runs = [...states.keys()];
       const outcomes = await Promise.allSettled(
-        runs.map((run) => service.prepare(run, "same-runtime")),
+        runs.map((run) => service.prepare(attempt(run), "same-runtime")),
       );
       expect(outcomes.filter((x) => x.status === "fulfilled")).toHaveLength(1);
       const loser = outcomes.findIndex((x) => x.status === "rejected");
@@ -90,9 +92,9 @@ describe.skipIf(!url)("Native session contention with isolated PostgreSQL", () =
         where: { id: row.id },
         data: { status: "completed", payload, digest: teamDigest(payload) },
       });
-      expect((await service.prepare(runs[loser]!, "same-runtime")).previous?.threadId).toBe(
-        "native-thread",
-      );
+      expect(
+        (await service.prepare(attempt(runs[loser]!), "same-runtime")).previous?.threadId,
+      ).toBe("native-thread");
       const continued = await prisma.agentWorkbenchRecord.findUniqueOrThrow({
         where: { id: row.id },
       });
@@ -113,7 +115,7 @@ describe.skipIf(!url)("Native session contention with isolated PostgreSQL", () =
         },
       });
       generation++;
-      expect(await service.prepare(id + "-restored", "same-runtime")).toMatchObject({
+      expect(await service.prepare(attempt(id + "-restored"), "same-runtime")).toMatchObject({
         previous: null,
         workspace: {
           cwd: `/home/rakazo/bots/${id}`,

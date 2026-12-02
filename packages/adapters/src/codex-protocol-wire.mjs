@@ -7,6 +7,25 @@ import { managedReasoning } from "./managed-reasoning.mjs";
 export const MAX_FRAME_BYTES = 2 * 1024 * 1024;
 export const MAX_HISTORY_BYTES = 512 * 1024;
 
+export function rpcFailure(method, error) {
+  if (error?.code === -32600) {
+    if (error.data?.reason === "serverShuttingDown")
+      return new Error("ROST_RUNTIME_RESTARTING: The bot's agent runtime is shutting down.");
+    if (
+      method === "thread/resume" &&
+      (error.data?.type === "modelProviderMismatch" ||
+        (typeof error.message === "string" &&
+          /^failed to load configuration: Model provider `[^`\r\n]{1,128}` not found$/.test(
+            error.message,
+          )))
+    )
+      return new Error(
+        "ROST_NATIVE_PROVIDER_MISMATCH: The saved session's model connection is unavailable.",
+      );
+  }
+  return new Error(`Codex ${method} failed`);
+}
+
 export function boundedToolResult(result, toolName, executionId) {
   const bytes = Buffer.byteLength(JSON.stringify(result));
   if (bytes <= 512 * 1024) return result;
@@ -37,7 +56,10 @@ export function runtimeFailure(error) {
     message.startsWith("unexpected status 422 ");
   let code = "ROST_MODEL_RUNTIME";
   let detail = "Rakazo could not finish the agent turn.";
-  if (
+  if (/\binference_model_wait_expired\b/.test(replySignal)) {
+    code = "ROST_RUNTIME_MODEL_WAIT_EXPIRED";
+    detail = "The model request did not finish in time.";
+  } else if (
     /\binference_output_limit\b/.test(replySignal) ||
     (rejectedReply &&
       replySignal.includes("the model reached its output limit before completing its reply."))

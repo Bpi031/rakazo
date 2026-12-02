@@ -428,6 +428,13 @@ describe("Pi runtime transient model retries", () => {
     "permission denied; terminated",
     "context_length_exceeded; 503 overloaded",
     "bad request; terminated",
+    "ROST_MODEL_ROUTE_CHANGED: Unapproved model rerouting was blocked.",
+    "ROST_NATIVE_CONTEXT_RESET: Unexpected Claude Code conversation reset.",
+    "ROST_NATIVE_TURN_MISMATCH: Claude Code answered a different request.",
+    "ROST_CLAUDE_TOOL_SETUP: Claude Code could not load Rakazo's tools.",
+    "ROST_CLAUDE_TOOL_DEFERRED: Claude Code deferred tool execution.",
+    "ROST_CLAUDE_TERMINAL_MISMATCH: Claude Code did not confirm its streamed reply.",
+    "ROST_MODEL_OUTPUT_LIMIT: Claude Code reported an output limit.",
   ])("does not retry or switch on %s", async (error) => {
     providerState.stream.mockImplementation(() =>
       stream(primary, message(primary, [], "error", error)),

@@ -7,11 +7,79 @@ const modelReplies = new Map([
   ["ROST_MODEL_CONTEXT_LIMIT", "This request is too large for the model."],
 ]);
 
-/** Classify managed Codex failures without exposing raw diagnostics. */
+/** Classify runtime and native CLI failures without exposing raw diagnostics. */
 export function nativeRunError(details: string): { summary: string; details: string } | null {
   const reason = details.trim();
   const [code = ""] = reason.split(":", 1);
-  if (code === "ROST_RUNTIME_STREAM_IDLE") {
+  if (code === "ROST_NATIVE_REQUEST_INVALID") {
+    return {
+      summary: "Rakazo rejected a stale or invalid Codex request.",
+      details:
+        "Rakazo did not act on that request or restart the turn. Check any existing roster job before continuing.",
+    };
+  }
+  if (code === "ROST_CLAUDE_TOOL_SETUP") {
+    return {
+      summary: "Rakazo could not verify the tools available to Claude Code.",
+      details:
+        "Rakazo did not run any tools from the reply or repeat the turn. Ask the operator to check the Claude Code tool setup.",
+    };
+  }
+  if (code === "ROST_CLAUDE_TOOL_DEFERRED" || code === "ROST_CLAUDE_TERMINAL_MISMATCH") {
+    return {
+      summary:
+        code === "ROST_CLAUDE_TOOL_DEFERRED"
+          ? "Claude Code deferred a tool, so Rakazo did not execute it."
+          : "Rakazo could not verify that Claude Code finished its reply.",
+      details:
+        "Rakazo did not run any tools from the reply or repeat the turn. Check any existing roster job before continuing.",
+    };
+  }
+  if (code === "ROST_NATIVE_TURN_MISMATCH") {
+    return {
+      summary: "The agent runtime returned a reply for a different request.",
+      details:
+        "Rakazo discarded the reply and did not replay the turn. Check any existing roster job before continuing.",
+    };
+  }
+  if (code === "ROST_MODEL_ROUTE_CHANGED" || code === "ROST_NATIVE_CONTEXT_RESET") {
+    return {
+      summary:
+        code === "ROST_MODEL_ROUTE_CHANGED"
+          ? "Rakazo blocked an unexpected model switch."
+          : "The agent runtime unexpectedly changed the conversation history.",
+      details:
+        "Rakazo discarded the reply and did not replay the turn. Check any existing roster job before continuing.",
+    };
+  }
+  if (code === "ROST_NATIVE_PROVIDER_MISMATCH") {
+    return {
+      summary: "The saved agent session cannot use the current model connection.",
+      details:
+        "No automatic retry or model change was made. Ask the operator to check the model connection and check any existing roster job before continuing.",
+    };
+  }
+  if (code === "ROST_RUNTIME_RESTARTING") {
+    return {
+      summary: "The bot's agent runtime is shutting down or restarting.",
+      details:
+        "No automatic retry was made. Wait for the bot's computer to be available and check any existing roster job before continuing.",
+    };
+  }
+  if (code === "ROST_NATIVE_INTERRUPTED") {
+    return {
+      summary: "The previous agent turn was interrupted.",
+      details:
+        "Rakazo did not replay the interrupted turn. Check any existing roster job or saved output before sending a new request.",
+    };
+  }
+  if (code === "ROST_RUNTIME_MODEL_WAIT_EXPIRED") {
+    return {
+      summary: "The model request did not finish in time.",
+      details: "No automatic retry was made. Check any existing roster job before continuing.",
+    };
+  }
+  if (code === "ROST_RUNTIME_STREAM_IDLE" || code === "ROST_RUNTIME_CONNECTION_LOST") {
     return {
       summary: "Rakazo stopped receiving updates from the bot's computer.",
       details:
@@ -20,6 +88,9 @@ export function nativeRunError(details: string): { summary: string; details: str
   }
   if (
     reason === "Claude Code ended a reply without a stop reason." ||
+    reason === "Claude Code returned conflicting stop reasons." ||
+    reason === "Claude Code returned an invalid or repeated content block index." ||
+    reason === "Claude Code ended a reply with incomplete content blocks." ||
     reason === "The model returned an unsupported stop reason."
   ) {
     return {

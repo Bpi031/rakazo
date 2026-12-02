@@ -23,6 +23,7 @@ import {
   isConversationalRun,
   isSecretAskBlock,
   messageReaction,
+  protectedInputAnswerCheckpoint,
   resolveAskChoice,
   SITE_SENDING_TOOLS,
 } from "@rakazo/core";
@@ -244,6 +245,7 @@ async function commitAnswerRunInput(
       botId: true,
       userId: true,
       checkpoint: true,
+      leaseFence: true,
       trigger: true,
       clientNonce: true,
       taskId: true,
@@ -392,7 +394,11 @@ async function commitAnswerRunInput(
             ...(input.answerMessageId ? { sourceMessageId: input.answerMessageId } : {}),
           }
         : {}),
-      ...(choiceAsk ? { checkpoint: null } : {}),
+      ...(approvalAsk || secretAsk
+        ? { checkpoint: protectedInputAnswerCheckpoint(run.leaseFence) }
+        : choiceAsk
+          ? { checkpoint: null }
+          : {}),
     },
   });
   if (queued.count !== 1) return null;

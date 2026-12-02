@@ -3679,6 +3679,7 @@ describe("answerRunInput approvals", () => {
             botId: "bot-1",
             userId: options.ownerId ?? "user-1",
             trigger: options.trigger ?? "message",
+            leaseFence: 17,
             task: { prompt: "Sign in to the example site" },
           }),
           findUnique: vi.fn().mockResolvedValue({ status: "queued" }),
@@ -3742,7 +3743,7 @@ describe("answerRunInput approvals", () => {
           OR: expect.any(Array),
           status: "waiting_input",
         },
-        data: { status: "queued" },
+        data: { status: "queued", checkpoint: "protected-input-answered:17" },
       });
       const request = {
         runId: "run-1",

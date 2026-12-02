@@ -4,6 +4,7 @@ import type {
   RuntimeSession,
   RuntimeSessionRequest,
 } from "@rakazo/adapter-kit";
+export const managedModelPhase: unique symbol;
 export function openComputerRuntime(
   base: string,
   token: string,

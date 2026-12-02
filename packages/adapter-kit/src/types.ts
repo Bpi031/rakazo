@@ -869,7 +869,7 @@ export interface AgentRunRequest {
    * `limit` hits, so what it marks as read from outside is only what the model is shown.
    */
   searchTools?: (request: ToolSearchRequest) => Promise<ToolSearchHit[]>;
-  /** Called after a tool returns; implementations must not persist raw result contents. */
+  /** Invoked after a tool returns. Async audit delivery is best effort; never persist raw results. */
   onToolCompleted?: (completion: AgentToolCompletion) => Promise<void> | void;
   /**
    * Called before `done` with an opaque record of the turn as the model was sent it and answered.

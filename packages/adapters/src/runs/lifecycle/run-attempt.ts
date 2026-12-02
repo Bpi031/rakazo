@@ -1,6 +1,6 @@
 import type { AgentContextStrategy } from "@rakazo/adapter-kit";
 import type { RunStatus } from "@rakazo/contracts";
-import { BACKGROUND_HELPER_TRIGGER, isTerminal } from "@rakazo/core";
+import { BACKGROUND_HELPER_TRIGGER, isTerminal, queuedProtectedInputAnswer } from "@rakazo/core";
 import {
   accountDeactivated,
   appendEventInTransaction,
@@ -181,7 +181,14 @@ async function startClaimedAttempt(
   // Only takeover resumes need the computer before model work starts.
   const needsComputerNow = heldForTakeover || Boolean(takeoverResume);
   if (leaseTarget.computerSwitching) {
-    await requeueComputerRun(deps, runId, workerId, fence, resumeCheckpoint, heldForTakeover);
+    await requeueComputerRun(
+      deps,
+      runId,
+      workerId,
+      fence,
+      resumeCheckpoint ?? queuedProtectedInputAnswer(run),
+      heldForTakeover,
+    );
     return;
   }
   if (takeoverResume) {

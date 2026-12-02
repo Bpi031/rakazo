@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { NativeSessionFinish, SandboxProvider } from "@rakazo/adapter-kit";
 import type { Actor } from "@rakazo/contracts";
 import { CompletionReceipt, NativeDecision, NativePreferences } from "@rakazo/contracts";
+import { protectedInputAnswerCheckpoint } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import { assertCheckpointGeneration, readJsonColumn } from "@rakazo/db";
 import { z } from "zod";
@@ -11,6 +12,7 @@ import {
   managedWorkspace,
   workspaceRelativeRoots,
 } from "./managed-workspace.js";
+import { lockNativeAttempt, type NativeAttempt, NativeAttemptLostError } from "./native-attempt.js";
 import { readManagedRuntimeAsset } from "./storage/managed-runtime-assets.js";
 import { teamDigest } from "./teams/team-policy.js";
 import { memberScope } from "./teams/team-storage.js";
@@ -37,6 +39,8 @@ function readNative<T extends z.ZodType>(schema: T, row: { id: string; payload: 
   );
 }
 export const nativeEnabled = () => process.env.ROST_AGENT_NATIVE === "1";
+export { type NativeAttempt, NativeAttemptLostError } from "./native-attempt.js";
+
 export class NativeSessionBusyError extends Error {
   constructor() {
     super("ROST_NATIVE_SESSION_BUSY: Another owned agent turn is using this private session.");
@@ -128,8 +132,10 @@ export class NativeControl {
       });
     });
   }
-  async actor(runId: string) {
-    const run = await this.db.run.findUniqueOrThrow({ where: { id: runId } });
+  async actor(attempt: NativeAttempt) {
+    const run = await this.db.run.findUniqueOrThrow({ where: { id: attempt.runId } });
+    if (run.leaseOwner !== attempt.leaseOwner || run.leaseFence !== attempt.leaseFence)
+      throw new NativeAttemptLostError();
     if (run.status !== "running") throw new Error("Live owned agent turn required");
     if (typeof run.checkpointGeneration === "number")
       await assertCheckpointGeneration(this.db, run.threadId, run.checkpointGeneration);
@@ -137,36 +143,47 @@ export class NativeControl {
     const bot = await this.owned(actor, run.botId);
     return { actor, run, bot };
   }
-  async observe(runId: string, kind: string, payload: unknown) {
-    const { actor, run } = await this.actor(runId);
+  async observe(attempt: NativeAttempt, kind: string, payload: unknown) {
+    const { actor, run } = await this.actor(attempt);
     if (
       !["capabilities", "watch", "diff", "files", "review", "completion"].includes(kind) ||
       Buffer.byteLength(JSON.stringify(payload)) > 200000
     )
       throw new Error("Native observation cap");
-    const id = teamDigest({ runId, kind });
-    return this.db.agentWorkbenchRecord.upsert({
-      where: { id },
-      create: {
-        id,
-        ...this.where(actor, run.botId),
-        runId,
-        kind: "native_" + kind,
-        status: "observed",
-        digest: teamDigest(payload),
-        payload: json(payload),
-      },
-      update: { digest: teamDigest(payload), payload: json(payload) },
+    const id = teamDigest({ runId: attempt.runId, kind });
+    return this.db.$transaction(async (tx) => {
+      await lockNativeAttempt(tx, attempt, run);
+      if (typeof run.checkpointGeneration === "number")
+        await assertCheckpointGeneration(tx, run.threadId, run.checkpointGeneration);
+      return tx.agentWorkbenchRecord.upsert({
+        where: { id },
+        create: {
+          id,
+          ...this.where(actor, run.botId),
+          runId: attempt.runId,
+          kind: "native_" + kind,
+          status: "observed",
+          digest: teamDigest(payload),
+          payload: json(payload),
+        },
+        update: { digest: teamDigest(payload), payload: json(payload) },
+      });
     });
   }
-  async prepare(runId: string, fingerprint: string) {
-    const { actor, run, bot } = await this.actor(runId);
+  async prepare(
+    attempt: NativeAttempt,
+    fingerprint: string,
+    claimedInputCheckpoint?: string | null,
+  ) {
+    const { runId, leaseFence } = attempt;
+    const { actor, run, bot } = await this.actor(attempt);
     const workspace = managedWorkspace(bot.computer?.scope ?? "dedicated", run.botId);
     const view = await this.view(actor, run.botId);
     const p = view.preferences;
     const id = this.key(actor, run.botId, "native_session");
     return this.db.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 0))`;
+      await lockNativeAttempt(tx, attempt, run);
       const thread = await tx.thread.findFirstOrThrow({
         where: { id: run.threadId, spaceId: actor.spaceId, botId: run.botId },
         select: {
@@ -183,14 +200,18 @@ export class NativeControl {
       )
         throw new Error("Checkpoint branch changed");
       // Clearing chat increments its generation; native history must not resurrect it.
-      const ownedFingerprint = teamDigest({
-        fingerprint,
-        threadId: run.threadId,
-        historyGeneration: thread.historyCompactionGeneration,
-        branchId: thread.activeBranchId ?? null,
-        checkpointGeneration: thread.checkpointGeneration ?? 0,
-        workspace,
-      });
+      // Codex persists the original dynamic tool catalog in the thread.
+      const fingerprintForMode = (mode: typeof p.mode) =>
+        teamDigest({
+          fingerprint,
+          mode,
+          threadId: run.threadId,
+          historyGeneration: thread.historyCompactionGeneration,
+          branchId: thread.activeBranchId ?? null,
+          checkpointGeneration: thread.checkpointGeneration ?? 0,
+          workspace,
+        });
+      const ownedFingerprint = fingerprintForMode(p.mode);
       const row = await tx.agentWorkbenchRecord.findUnique({ where: { id } });
       const saved = row ? readNative(sessionPayload, row) : null;
       const priorRun = row?.runId
@@ -200,23 +221,39 @@ export class NativeControl {
         row?.runId === runId &&
         row.status === "needs_review" &&
         saved?.paused === true &&
-        run.leaseFence > (saved.leaseFence ?? Number.MAX_SAFE_INTEGER);
+        leaseFence > (saved.leaseFence ?? Number.MAX_SAFE_INTEGER);
+      // A host card can be answered before the old CLI worker finalizes its pause.
+      // Only pre-model setup may requeue this exact marker; it never follows tool execution.
+      const answeredHostInput =
+        row?.runId === runId &&
+        (row.status === "running" || row.status === "needs_review") &&
+        saved?.leaseFence !== undefined &&
+        leaseFence > saved.leaseFence &&
+        claimedInputCheckpoint === protectedInputAnswerCheckpoint(saved.leaseFence);
       if (
         priorRun &&
         ["queued", "leased", "running", "waiting_input", "waiting_takeover"].includes(
           priorRun.status,
         ) &&
-        !answeredPause
+        !answeredPause &&
+        !answeredHostInput
       ) {
         // A different queued turn may wait. A duplicate attempt of this run must
         // not release/requeue the live owner's lease or replay its tool effects.
         if (row!.runId !== runId) throw new NativeSessionBusyError();
+        if (saved?.leaseFence !== undefined && saved.leaseFence < leaseFence)
+          throw new Error(
+            "ROST_NATIVE_INTERRUPTED: A previous worker left this agent turn incomplete.",
+          );
         throw new Error("Native session already owned");
       }
+      // An explicit read-only fork copies owned history to a new thread, never its executable catalog.
+      const matchesRequestedSession =
+        saved?.fingerprint === ownedFingerprint ||
+        (p.action === "fork" &&
+          saved?.fingerprint === fingerprintForMode(p.mode === "plan" ? "execute" : "plan"));
       const previous =
-        row?.status === "completed" &&
-        priorRun?.status === "completed" &&
-        saved?.fingerprint === ownedFingerprint
+        row?.status === "completed" && priorRun?.status === "completed" && matchesRequestedSession
           ? saved
           : null;
       // Restored history always starts from the reconstructed branch. An old
@@ -233,7 +270,7 @@ export class NativeControl {
         sessionKey: id,
         revision: p.revision,
         currentRunId: runId,
-        leaseFence: run.leaseFence,
+        leaseFence,
       };
       await tx.agentWorkbenchRecord.upsert({
         where: { id },
@@ -265,43 +302,57 @@ export class NativeControl {
       };
     });
   }
-  async finish(runId: string, value: NativeSessionFinish) {
+  async finish(attempt: NativeAttempt, value: NativeSessionFinish) {
+    const { runId, leaseFence, leaseOwner } = attempt;
     const run = await this.db.run.findUniqueOrThrow({ where: { id: runId } });
-    if (typeof run.checkpointGeneration === "number")
-      await assertCheckpointGeneration(this.db, run.threadId, run.checkpointGeneration);
+    if (
+      run.leaseFence !== leaseFence ||
+      (run.leaseOwner !== leaseOwner && (run.leaseOwner !== null || run.status === "running"))
+    )
+      throw new NativeAttemptLostError();
     const actor = { userId: run.userId, spaceId: run.spaceId, email: "", isDeploymentOwner: false };
     await this.owned(actor, run.botId);
     const id = this.key(actor, run.botId, "native_session");
-    const row = await this.db.agentWorkbenchRecord.findUniqueOrThrow({ where: { id } });
-    if (row.runId !== runId || row.status !== "running")
-      throw new Error("Native completion ownership changed");
-    const saved = readNative(sessionPayload, row);
-    const conversationOnly = saved.action === "fork";
-    const completed =
-      value.completed === true &&
-      !conversationOnly &&
-      run.status === "running" &&
-      typeof value.threadId === "string" &&
-      typeof value.turnId === "string";
-    const payload = {
-      fingerprint: saved.fingerprint,
-      threadId: value.threadId ?? null,
-      turnId: value.turnId ?? null,
-      usage: value.usage ?? null,
-      completed,
-      conversationOnly,
-      paused: value.paused === true,
-      leaseFence: saved.leaseFence,
-    };
-    const changed = await this.db.agentWorkbenchRecord.updateMany({
-      where: { id, runId, status: "running" },
-      data: {
-        status: completed ? "completed" : "needs_review",
-        payload: json(payload),
-        digest: teamDigest(payload),
-      },
+    await this.db.$transaction(async (tx) => {
+      await lockNativeAttempt(tx, attempt, run, true);
+      const current = await tx.run.findUniqueOrThrow({
+        where: { id: runId },
+        select: { status: true, threadId: true, checkpointGeneration: true },
+      });
+      if (typeof current.checkpointGeneration === "number")
+        await assertCheckpointGeneration(tx, current.threadId, current.checkpointGeneration);
+      const row = await tx.agentWorkbenchRecord.findUniqueOrThrow({ where: { id } });
+      if (row.runId !== runId || row.status !== "running")
+        throw new Error("Native completion ownership changed");
+      const saved = readNative(sessionPayload, row);
+      if (saved.leaseFence !== leaseFence) throw new NativeAttemptLostError();
+      const conversationOnly = saved.action === "fork" || saved.action === "review";
+      const completed =
+        value.completed === true &&
+        !conversationOnly &&
+        current.status === "running" &&
+        typeof value.threadId === "string" &&
+        typeof value.turnId === "string";
+      const payload = {
+        fingerprint: saved.fingerprint,
+        threadId: value.threadId ?? null,
+        turnId: value.turnId ?? null,
+        usage: value.usage ?? null,
+        completed,
+        conversationOnly,
+        paused: value.paused === true,
+        leaseFence,
+      };
+      const changed = await tx.agentWorkbenchRecord.updateMany({
+        where: { id, runId, status: "running", digest: row.digest },
+        data: {
+          status: completed ? "completed" : "needs_review",
+          payload: json(payload),
+          digest: teamDigest(payload),
+        },
+      });
+      if (changed.count !== 1) throw new Error("Native completion ownership changed");
     });
-    if (changed.count !== 1) throw new Error("Native completion ownership changed");
   }
   async files(actor: Actor, botId: string, input: Record<string, unknown>) {
     const files = readManagedRuntimeAsset("native-files.py");
@@ -343,21 +394,24 @@ export class NativeControl {
     await this.owned(actor, botId);
     return result;
   }
-  async tool(runId: string, name: string, args: Record<string, unknown>) {
-    const { actor, run } = await this.actor(runId);
-    if (name === "workspace_list" && Object.keys(args).length === 0)
-      return this.files(actor, run.botId, { operation: "inventory" });
-    if (
-      name === "workspace_read" &&
-      Object.keys(args).join(",") === "path" &&
-      typeof args.path === "string"
-    )
-      return this.files(actor, run.botId, { operation: "read", path: args.path });
-    throw new Error("Read-only native tool denied");
+  async tool(attempt: NativeAttempt, name: string, args: Record<string, unknown>) {
+    const { actor, run } = await this.actor(attempt);
+    const input =
+      name === "workspace_list" && Object.keys(args).length === 0
+        ? { operation: "inventory" }
+        : name === "workspace_read" &&
+            Object.keys(args).join(",") === "path" &&
+            typeof args.path === "string"
+          ? { operation: "read", path: args.path }
+          : null;
+    if (!input) throw new Error("Read-only native tool denied");
+    const result = await this.files(actor, run.botId, input);
+    await this.actor(attempt);
+    return result;
   }
-  async receipt(runId: string, raw: unknown) {
+  async receipt(attempt: NativeAttempt, raw: unknown) {
     const claim = CompletionReceipt.parse(raw);
-    const { actor, run } = await this.actor(runId);
+    const { actor, run } = await this.actor(attempt);
     const all = [...claim.deliverables, ...claim.evidence];
     const paths = [...new Set(all.map((f) => f.path))];
     let observed: z.infer<typeof receiptFiles>["files"] = [];
@@ -389,7 +443,7 @@ export class NativeControl {
       policyApprovalGranted: false,
       solveStarted: false,
     };
-    await this.observe(runId, "completion", payload);
+    await this.observe(attempt, "completion", payload);
     return {
       message:
         status === "needs_review"

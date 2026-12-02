@@ -2,6 +2,32 @@ import { expect, it } from "vitest";
 import { normalizeRunError } from "./run-error.js";
 
 it.each([
+  ["ROST_CLAUDE_TERMINAL_MISMATCH", "Rakazo could not verify that Claude Code finished its reply."],
+  ["ROST_CLAUDE_TOOL_DEFERRED", "Claude Code deferred a tool, so Rakazo did not execute it."],
+])("explains %s without exposing deferred arguments or suggesting replay", (code, summary) => {
+  const result = normalizeRunError(`${code}: private tool input`);
+  expect(result.summary).toBe(summary);
+  expect(result.details).toContain("did not run any tools from the reply or repeat the turn");
+  expect(result.details).not.toContain("private tool input");
+  expect(result.recovery).toBeUndefined();
+});
+
+it("reports a stale CLI request without suggesting a replay or model switch", () => {
+  const result = normalizeRunError("ROST_NATIVE_REQUEST_INVALID: private request detail");
+  expect(result.summary).toBe("Rakazo rejected a stale or invalid Codex request.");
+  expect(result.details).toContain("did not act on that request or restart the turn");
+  expect(result.details).not.toContain("private request detail");
+  expect(result.recovery).toBeUndefined();
+});
+
+it("reports a Claude tool setup failure without exposing the inventory", () => {
+  const result = normalizeRunError("ROST_CLAUDE_TOOL_SETUP: private inventory");
+  expect(result.summary).toBe("Rakazo could not verify the tools available to Claude Code.");
+  expect(result.details).not.toContain("private inventory");
+  expect(result.recovery).toBeUndefined();
+});
+
+it.each([
   "Native session already owned",
   "ROST_NATIVE_SESSION_BUSY: Another owned agent turn is using this private session.",
 ])("classifies local ownership contention without blaming the provider: %s", (details) => {
@@ -16,8 +42,52 @@ it("does not relabel unrelated provider failures", () => {
   );
 });
 it.each([
+  ["ROST_MODEL_ROUTE_CHANGED", "Rakazo blocked an unexpected model switch."],
+  ["ROST_NATIVE_CONTEXT_RESET", "The agent runtime unexpectedly changed the conversation history."],
+  ["ROST_NATIVE_TURN_MISMATCH", "The agent runtime returned a reply for a different request."],
+])("reports %s without releasing native details or suggesting a model change", (code, summary) => {
+  const result = normalizeRunError(`${code}: private diagnostic`);
+  expect(result.summary).toBe(summary);
+  expect(result.details).toContain("did not replay");
+  expect(result.details).not.toContain("private diagnostic");
+  expect(result.recovery).toBeUndefined();
+});
+it("explains an interrupted native turn without replay or model recovery", () => {
+  const result = normalizeRunError("ROST_NATIVE_INTERRUPTED: private diagnostic");
+  expect(result.summary).toBe("The previous agent turn was interrupted.");
+  expect(result.details).toContain("did not replay");
+  expect(result.details).toContain("existing roster job");
+  expect(result.details).not.toContain("private diagnostic");
+  expect(result.recovery).toBeUndefined();
+});
+it.each([
+  [
+    "ROST_NATIVE_PROVIDER_MISMATCH",
+    "The saved agent session cannot use the current model connection.",
+  ],
+  ["ROST_RUNTIME_RESTARTING", "The bot's agent runtime is shutting down or restarting."],
+])(
+  "reports the local restart or resume rejection %s with recovery context only",
+  (code, summary) => {
+    const result = normalizeRunError(`${code}: private diagnostic`);
+    expect(result.summary).toBe(summary);
+    expect(result.details).toContain("No automatic retry");
+    expect(result.details).toContain("existing roster job");
+    expect(result.details).not.toContain("private diagnostic");
+    expect(result.recovery).toBeUndefined();
+  },
+);
+it.each([
   [
     "ROST_RUNTIME_STREAM_IDLE: private diagnostic",
+    "Rakazo stopped receiving updates from the bot's computer.",
+  ],
+  [
+    "ROST_RUNTIME_MODEL_WAIT_EXPIRED: private diagnostic",
+    "The model request did not finish in time.",
+  ],
+  [
+    "ROST_RUNTIME_CONNECTION_LOST: private diagnostic",
     "Rakazo stopped receiving updates from the bot's computer.",
   ],
   [

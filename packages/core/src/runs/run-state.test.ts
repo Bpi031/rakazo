@@ -16,6 +16,7 @@ import {
   messageBypassesTakeoverWait,
   messageSteersRun,
   QUEUE_HOLDING_RUN_STATUSES,
+  queuedProtectedInputAnswer,
   STOPPED_HELPER_RESULT,
   WAITING_ON_USER_RUN_STATUSES,
   WORKING_RUN_STATUSES,
@@ -23,6 +24,21 @@ import {
 } from "./run-state.js";
 
 describe("run state machine", () => {
+  it("carries only a canonical queued protected-input answer into setup", () => {
+    const checkpoint = "protected-input-answered:17";
+    expect(queuedProtectedInputAnswer({ status: "queued", checkpoint })).toBe(checkpoint);
+    expect(queuedProtectedInputAnswer({ status: "running", checkpoint })).toBeNull();
+    for (const invalid of [
+      null,
+      "takeover",
+      "protected-input-answered:",
+      "protected-input-answered:017",
+      "protected-input-answered:-1",
+    ]) {
+      expect(queuedProtectedInputAnswer({ status: "queued", checkpoint: invalid })).toBeNull();
+    }
+  });
+
   it("keeps paused cards active without holding admission, while takeover still holds it", () => {
     expect(isActive("waiting_input")).toBe(true);
     expect(QUEUE_HOLDING_RUN_STATUSES).toEqual(["queued", "leased", "running", "waiting_takeover"]);

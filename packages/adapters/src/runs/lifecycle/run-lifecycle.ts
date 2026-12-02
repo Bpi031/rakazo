@@ -6,6 +6,7 @@ import {
   SandboxUnresponsiveError,
 } from "@rakazo/adapter-kit";
 import type { RunStatus } from "@rakazo/contracts";
+import type { ProtectedInputAnswerCheckpoint } from "@rakazo/core";
 import {
   assertTransition,
   BACKGROUND_HELPER_TRIGGER,
@@ -277,8 +278,10 @@ export function mayOpenModelStream(
   );
 }
 
+type RequeueCheckpoint = TakeoverResumeCheckpoint | ProtectedInputAnswerCheckpoint | null;
+
 function computerRunRequeueData(
-  resumeCheckpoint: TakeoverResumeCheckpoint | null,
+  resumeCheckpoint: RequeueCheckpoint,
   error: string | null = null,
   heldForTakeover = false,
 ) {
@@ -297,7 +300,7 @@ export async function writeComputerRunRequeue(
   runId: string,
   workerId: string,
   fence: number,
-  resumeCheckpoint: TakeoverResumeCheckpoint | null,
+  resumeCheckpoint: RequeueCheckpoint,
   heldForTakeover = false,
   error: string | null = null,
   retryAt: Date | null = new Date(Date.now() + computerRetryDelay(fence)),
@@ -382,7 +385,7 @@ export async function requeueComputerRun(
   runId: string,
   workerId: string,
   fence: number,
-  resumeCheckpoint: TakeoverResumeCheckpoint | null,
+  resumeCheckpoint: RequeueCheckpoint,
   heldForTakeover = false,
   untilReleased = false,
 ): Promise<void> {
@@ -423,38 +426,56 @@ export async function claimRun(
 ) {
   const fence = nextFence(run.leaseFence);
   const now = new Date();
+  const observed = { id: run.id, leaseFence: run.leaseFence, ...continueRunClaimFence(run) };
   // A Space being deleted starts nothing; its runs wait for the deletion to end or be called
   // off. Its lock comes before the run row, so a claim committing meanwhile is seen.
-  const leased = await deps.prisma.$transaction(async (tx) =>
-    !(await spaceTakesWork(tx, run.spaceId))
-      ? { count: 0 }
-      : tx.run.updateMany({
-          where: {
-            id: run.id,
-            ...continueRunClaimFence(run),
-            AND: [
-              { OR: [{ wakeAt: null }, { wakeAt: { lte: now } }] },
-              claimWaitsForChat(run, now),
-            ],
-            OR: [
-              { status: { in: ["queued", "waiting_input", "waiting_takeover"] } },
-              {
-                status: { in: ["leased", "running"] },
-                leaseExpiresAt: { lte: now },
-              },
-            ],
+  const leased = await deps.prisma.$transaction(async (tx) => {
+    if (!(await spaceTakesWork(tx, run.spaceId))) return { count: 0 };
+    if (
+      run.status === "waiting_input" &&
+      (await tx.agentWorkbenchRecord.findFirst({
+        where: {
+          runId: run.id,
+          spaceId: run.spaceId,
+          botId: run.botId,
+          kind: "native_session",
+          status: { in: ["running", "needs_review"] },
+          payload: { path: ["leaseFence"], equals: run.leaseFence },
+        },
+        select: { id: true },
+      }))
+    ) {
+      // A delayed scheduler nudge is not an answer. Do not clear a wake for a
+      // concurrently answered card: the answer transaction changes the status to queued.
+      await tx.run.updateMany({
+        where: { ...observed, wakeAt: { not: null } },
+        data: { wakeAt: null },
+      });
+      return { count: 0 };
+    }
+    return tx.run.updateMany({
+      where: {
+        ...observed,
+        AND: [{ OR: [{ wakeAt: null }, { wakeAt: { lte: now } }] }, claimWaitsForChat(run, now)],
+        OR: [
+          { status: { in: ["queued", "waiting_input", "waiting_takeover"] } },
+          {
+            status: { in: ["leased", "running"] },
+            leaseExpiresAt: { lte: now },
           },
-          data: {
-            status: "leased",
-            leaseOwner: workerId,
-            leaseFence: fence,
-            leaseExpiresAt: new Date(Date.now() + 5 * 60_000),
-            error: null,
-            checkpoint: null,
-            wakeAt: null,
-          },
-        }),
-  );
+        ],
+      },
+      data: {
+        status: "leased",
+        leaseOwner: workerId,
+        leaseFence: fence,
+        leaseExpiresAt: new Date(Date.now() + 5 * 60_000),
+        error: null,
+        checkpoint: null,
+        wakeAt: null,
+      },
+    });
+  });
   if (leased.count !== 1) return undefined;
 
   const current = await deps.prisma.run.findUniqueOrThrow({
@@ -490,7 +511,7 @@ export async function retryRunSetup(
   run: Parameters<typeof failRunBeforeTurn>[1],
   attempt: { id: string; workerId: string; fence: number },
   plan: {
-    resumeCheckpoint: TakeoverResumeCheckpoint | null;
+    resumeCheckpoint: RequeueCheckpoint;
     heldForTakeover: boolean;
     dispatchHandedOff: boolean;
     leaseValid: boolean;
