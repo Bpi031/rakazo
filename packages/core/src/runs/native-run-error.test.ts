@@ -16,6 +16,35 @@ it("does not relabel unrelated provider failures", () => {
   );
 });
 it.each([
+  [
+    "ROST_RUNTIME_STREAM_IDLE: private diagnostic",
+    "Rakazo stopped receiving updates from the bot's computer.",
+  ],
+  [
+    "Claude Code ended a reply without a stop reason.",
+    "Rakazo could not verify that the model finished its reply.",
+  ],
+  [
+    "The model returned an unsupported stop reason.",
+    "Rakazo could not verify that the model finished its reply.",
+  ],
+])("does not report %s as a generic provider error", (failure, summary) => {
+  const result = normalizeRunError(failure);
+  expect(result.summary).toBe(summary);
+  expect(result.details).toContain("No automatic retry");
+  expect(result.details).not.toContain("private diagnostic");
+  expect(result.recovery).toBeUndefined();
+});
+it.each([
+  "Computer runtime request failed: 409",
+  "Computer runtime request failed: 503",
+  "Computer runtime failed",
+])("identifies a local transport failure without blaming the provider: %s", (failure) => {
+  expect(normalizeRunError(failure)).toMatchObject({
+    summary: "Rakazo could not communicate with the bot's computer.",
+  });
+});
+it.each([
   "Authorized managed computer is required",
   "Managed runtime sessions are not supported on this computer",
 ])("shows a local computer startup error for %s", (details) => {
@@ -25,6 +54,7 @@ it.each([
   expect(error.recovery).toBeUndefined();
 });
 it.each([
+  ["ROST_MODEL_RUNTIME", "Rakazo could not finish the agent turn."],
   ["ROST_MODEL_OUTPUT_LIMIT", "The model reached its output limit before finishing."],
   ["ROST_MODEL_RESPONSE_FILTERED", "The model service did not deliver a complete reply."],
   ["ROST_MODEL_RESPONSE_INVALID", "The model service returned a reply Rost could not use."],

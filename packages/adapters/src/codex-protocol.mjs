@@ -1,4 +1,10 @@
 import { getLogger } from "@rakazo/logging";
+import {
+  isInternalTermination,
+  isTerminatingReplyResult,
+  isToolPauseResult,
+  terminatingReplyText,
+} from "./approvals/approval-effect.js";
 import { BOT_PATH_GUIDANCE, botPathGuidance, canonicalToolPaths } from "./bot-path-contract.mjs";
 import { codexImages, codexQuestion } from "./codex-inputs.mjs";
 import {
@@ -43,7 +49,6 @@ export class CodexProtocolRuntime {
   constructor(options) {
     this.options = options;
     this.active = new Map();
-    this.creating = new Set();
   }
   describe() {
     return {
@@ -54,12 +59,35 @@ export class CodexProtocolRuntime {
     };
   }
   async abort(runId) {
-    await this.active.get(runId)?.close();
+    const owner = this.active.get(runId);
+    owner?.controller.abort();
+    await owner?.close?.();
   }
 
-  async *run(request, context = {}) {
-    if (this.active.has(request.runId) || this.creating.has(request.runId))
-      throw new Error("Codex run is already active");
+  run(request, context = {}) {
+    const controller = new AbortController();
+    const signal = context.signal
+      ? AbortSignal.any([controller.signal, context.signal])
+      : controller.signal;
+    const events = this.runEvents(request, { ...context, signal }, controller);
+    return {
+      [Symbol.asyncIterator]() {
+        return this;
+      },
+      next: () => events.next(),
+      return: () => {
+        controller.abort();
+        return events.return();
+      },
+      throw: (error) => {
+        controller.abort();
+        return events.throw(error);
+      },
+    };
+  }
+
+  async *runEvents(request, context, controller) {
+    if (this.active.has(request.runId)) throw new Error("Codex run is already active");
     if (
       !request.openRuntimeSession ||
       !context.spaceId ||
@@ -70,6 +98,17 @@ export class CodexProtocolRuntime {
       throw new Error("Authorized managed computer is required");
     if (!this.options.models.includes(request.model.id) || request.model.oauth)
       throw new Error("Unapproved Codex model route");
+    if (context.signal.aborted) return;
+    const owner = { controller };
+    this.active.set(request.runId, owner);
+    try {
+      yield* this.ownedRun(request, context, owner);
+    } finally {
+      if (this.active.get(request.runId) === owner) this.active.delete(request.runId);
+    }
+  }
+
+  async *ownedRun(request, context, owner) {
     const effort = managedEffort(
       request.model.id,
       request.model.thinkingLevel,
@@ -91,53 +130,60 @@ export class CodexProtocolRuntime {
           }),
         )
       : null;
-    const workspace = preparation?.workspace ??
-      request.workspace ?? { cwd: "/home/rakazo", roots: ["/home/rakazo/workspace"] };
-    const taskGuidance = TASK_EXECUTION_GUIDANCE.replace(
-      BOT_PATH_GUIDANCE,
-      botPathGuidance(workspace),
-    );
-    const teamWorkspace = workspace.cwd !== "/home/rakazo";
-    const watchRoots = new Map(
-      workspace.roots.map((root, index) => [
-        teamWorkspace ? `workspace-${index}` : "private-workspace",
-        root,
-      ]),
-    );
-    let pendingWatches = 0;
-    const readonly =
-      request.nativeWorker === true ||
-      preparation?.mode === "plan" ||
-      ["review", "fork"].includes(preparation?.action);
-    const currentImages = request.currentTurnImages ?? [];
-    // Historical images are bounded attachments, not implicit permission to reread unrelated files.
-    const historyImages = request.history.flatMap((x) => x.images ?? []);
-    const room = Math.max(0, 4 - currentImages.length);
-    const inputImages = codexImages(
-      [...(room ? historyImages.slice(-room) : []), ...currentImages],
-      this.options.modalities?.[request.model.id]?.includes("image"),
-    );
-    if (request.resumeFromCheckpoint)
-      throw new Error("Native Codex checkpoint recovery is not enabled");
-    const history = request.history.map(({ role, content }) => ({ role, content }));
-    const prompt = JSON.stringify({ history, current_request: request.prompt });
-    if (Buffer.byteLength(prompt) > MAX_HISTORY_BYTES)
-      throw new Error("Codex history exceeds finite staging allowance");
-    const capability = issueCapability(this.options.key, {
-      space: context.spaceId,
-      user: context.userId,
-      bot: request.botId,
-      run: request.runId,
-      model: request.model.id,
-      ...(effort ? { effort } : {}),
-      ...(preparation
-        ? { nativeLane: request.nativeWorker ? "helper" : readonly ? "plan" : "execute" }
-        : {}),
-    });
-    this.creating.add(request.runId);
-    let session;
+    const finishNative = async (value) => {
+      if (!preparation) return;
+      try {
+        await request.nativeControl.finish(value);
+      } catch {
+        getLogger().warn("Codex native session finish could not be recorded");
+      }
+    };
+    let setup;
     try {
-      session = await request.openRuntimeSession({
+      if (context.signal.aborted) return;
+      const workspace = preparation?.workspace ??
+        request.workspace ?? { cwd: "/home/rakazo", roots: ["/home/rakazo/workspace"] };
+      const taskGuidance = TASK_EXECUTION_GUIDANCE.replace(
+        BOT_PATH_GUIDANCE,
+        botPathGuidance(workspace),
+      );
+      const teamWorkspace = workspace.cwd !== "/home/rakazo";
+      const watchRoots = new Map(
+        workspace.roots.map((root, index) => [
+          teamWorkspace ? `workspace-${index}` : "private-workspace",
+          root,
+        ]),
+      );
+      const readonly =
+        request.nativeWorker === true ||
+        preparation?.mode === "plan" ||
+        ["review", "fork"].includes(preparation?.action);
+      const currentImages = request.currentTurnImages ?? [];
+      // Historical images are bounded attachments, not implicit permission to reread unrelated files.
+      const historyImages = request.history.flatMap((x) => x.images ?? []);
+      const room = Math.max(0, 4 - currentImages.length);
+      const inputImages = codexImages(
+        [...(room ? historyImages.slice(-room) : []), ...currentImages],
+        this.options.modalities?.[request.model.id]?.includes("image"),
+      );
+      if (request.resumeFromCheckpoint)
+        throw new Error("Native Codex checkpoint recovery is not enabled");
+      const history = request.history.map(({ role, content }) => ({ role, content }));
+      const prompt = JSON.stringify({ history, current_request: request.prompt });
+      if (Buffer.byteLength(prompt) > MAX_HISTORY_BYTES)
+        throw new Error("Codex history exceeds finite staging allowance");
+      const capability = issueCapability(this.options.key, {
+        space: context.spaceId,
+        user: context.userId,
+        bot: request.botId,
+        run: request.runId,
+        model: request.model.id,
+        ...(effort ? { effort } : {}),
+        ...(preparation
+          ? { nativeLane: request.nativeWorker ? "helper" : readonly ? "plan" : "execute" }
+          : {}),
+      });
+      const session = await request.openRuntimeSession({
         runtime: "codex",
         runId: request.runId,
         model: request.model.id,
@@ -153,12 +199,38 @@ export class CodexProtocolRuntime {
             }
           : {}),
       });
+      setup = {
+        workspace,
+        taskGuidance,
+        teamWorkspace,
+        watchRoots,
+        readonly,
+        inputImages,
+        prompt,
+        session,
+      };
+    } catch (error) {
+      if (!context.signal.aborted) throw error;
     } finally {
-      this.creating.delete(request.runId);
+      if (!setup) await finishNative({ completed: false, paused: false });
     }
-    this.active.set(request.runId, session);
+    if (!setup) return;
+    const {
+      workspace,
+      taskGuidance,
+      teamWorkspace,
+      watchRoots,
+      readonly,
+      inputImages,
+      prompt,
+      session,
+    } = setup;
+    let pendingWatches = 0;
+    let closed;
+    const close = () => (closed ??= Promise.resolve().then(() => session.close()));
+    owner.close = close;
     const interrupt = () => {
-      void session.close().catch(() => {
+      void close().catch(() => {
         getLogger().warn("Codex session close failed during interrupt");
       });
     };
@@ -192,6 +264,7 @@ export class CodexProtocolRuntime {
       steeringFailure,
       closing = false;
     const send = async (method, params) => {
+      context.signal.throwIfAborted();
       const id = ++sequence;
       pending.set(id, method);
       await session.send({ id, method, params });
@@ -204,8 +277,10 @@ export class CodexProtocolRuntime {
       callId: `${request.runId}:codex${preparation ? ":" + threadId : ""}${request.nativeWorker ? ":helper:" + preparation.sessionKey : ""}`,
       ...usageFromCodex(usageDelta(lastUsage, preparation?.previous?.usage)),
     });
+    let usageAttempted = false;
     const accountUsage = async (event) => {
       if (!request.onUsage) return;
+      usageAttempted = true;
       try {
         await request.onUsage(event);
         event.accounted = true;
@@ -296,17 +371,21 @@ export class CodexProtocolRuntime {
     };
     const pauseNative = async () => {
       if (!preparation) return;
-      await session.close();
-      await accountUsage(usageEvent());
-      await request.nativeControl.finish({
-        completed: false,
-        paused: true,
-        threadId,
-        turnId,
-        usage: lastUsage,
-      });
-      finalizedPause = true;
-      if (this.active.get(request.runId) === session) this.active.delete(request.runId);
+      await close();
+      try {
+        await accountUsage(usageEvent());
+      } finally {
+        context.signal.throwIfAborted();
+        await request.nativeControl.finish({
+          completed: false,
+          paused: true,
+          threadId,
+          turnId,
+          usage: lastUsage,
+        });
+        finalizedPause = true;
+        if (this.active.get(request.runId) === owner) this.active.delete(request.runId);
+      }
     };
     const startTurn = async () => {
       turnId = undefined;
@@ -381,7 +460,7 @@ export class CodexProtocolRuntime {
       await startTurn();
     };
     try {
-      if (context.signal?.aborted) throw new Error("Codex run was cancelled before initialization");
+      if (context.signal.aborted) return;
       await send("initialize", {
         clientInfo: { name: "rost_rakazo", version: "0.1.0" },
         capabilities: { experimentalApi: true },
@@ -630,6 +709,7 @@ export class CodexProtocolRuntime {
             throw new Error("Invalid Codex tool arguments");
           const executionId = `${request.runId}:codex:${p.callId}`;
           yield { type: "tool", name: tool.name, args, executionId };
+          if (context.signal.aborted) return;
           let result;
           if (readonly && !nativeReadNames.has(tool.name)) {
             result = {
@@ -688,6 +768,7 @@ export class CodexProtocolRuntime {
               task: String(args.task ?? ""),
               status: "running",
             };
+            if (context.signal.aborted) return;
             try {
               const helper = await request.runHelper(args, executionId);
               yield {
@@ -732,10 +813,13 @@ export class CodexProtocolRuntime {
               type: "status",
               value: { activity: { kind: activityKind, status: "running" } },
             };
+            if (context.signal.aborted) return;
             const started = Date.now();
             let value, failure;
+            let pausedForInput = false;
             try {
               value = await request.executeTool(tool.name, args, executionId, tool.route);
+              pausedForInput = isInternalTermination(value) && isToolPauseResult(value);
             } catch (error) {
               value = !context.signal?.aborted && missingWorkspaceFile(tool.name, error);
               if (!value) {
@@ -744,22 +828,37 @@ export class CodexProtocolRuntime {
               }
               failure = new Error(value.error);
             } finally {
-              await Promise.resolve(
-                request.onToolCompleted?.({
+              try {
+                await request.onToolCompleted?.({
                   name: tool.name,
                   executionId,
                   durationMs: Math.max(0, Date.now() - started),
                   result: value,
                   error: failure,
-                }),
-              ).catch(() => {
+                  ...(pausedForInput ? { paused: true } : {}),
+                });
+              } catch {
                 getLogger().warn("Codex tool completion could not be recorded");
-              });
+              }
             }
-            pause =
-              value?.terminate === true ||
-              value?.details?.approval === "paused" ||
-              value?.details?.secret === "paused";
+            if (context.signal.aborted) return;
+            if (pausedForInput) {
+              // The executor can stop consuming as soon as a tool asks for approval.
+              // Persist the pause before yielding or sending the provider another result.
+              pause = true;
+              await pauseNative();
+              return;
+            }
+            if (isTerminatingReplyResult(value)) {
+              const text = terminatingReplyText(value);
+              if (!text) throw new Error("The terminating tool did not provide a reply");
+              await close();
+              await accountUsage(usageEvent());
+              context.signal.throwIfAborted();
+              // Rakazo has an answer, but the paused native tool turn itself never completed.
+              yield { type: "done", text };
+              return;
+            }
             const contentItems =
               value?.kind === "agent_tool_result"
                 ? value.content.map((item) => {
@@ -816,6 +915,7 @@ export class CodexProtocolRuntime {
             };
           }
           // The dynamic-tool wire schema uses contentItems, not model output text.
+          if (context.signal.aborted) return;
           if (result.content) {
             result.contentItems = result.content;
             delete result.content;
@@ -883,9 +983,9 @@ export class CodexProtocolRuntime {
           const value = statusFromCodex(message.method, p);
           if (value) yield { type: "status", value };
         } else if (message.method === "turn/completed") {
+          if (p.threadId !== threadId) throw new Error("Unbound Codex terminal event");
           if (compacting) {
-            if (p.turn?.status !== "completed")
-              throw new Error("Native compaction failed; no fallback");
+            if (p.turn?.status !== "completed") throw runtimeFailure(p.turn?.error);
             compacting = false;
             await startTurn();
             continue;
@@ -905,7 +1005,13 @@ export class CodexProtocolRuntime {
               yield { type: "text", text: reviewText || finalText };
             } else if (request.nativeWorker) yield { type: "text", text: finalText };
             else {
-              const receipt = await request.nativeControl.receipt(JSON.parse(finalText));
+              let parsedReceipt;
+              try {
+                parsedReceipt = JSON.parse(finalText);
+              } catch {
+                throw runtimeFailure({ code: "INFERENCE_RESPONSE_INVALID" });
+              }
+              const receipt = await request.nativeControl.receipt(parsedReceipt);
               yield { type: "text", text: receipt.message };
             }
           }
@@ -955,12 +1061,19 @@ export class CodexProtocolRuntime {
           const value = statusFromCodex(message.method, p);
           if (value) yield { type: "status", value };
         } else if (message.method === "error") {
+          if (p.threadId !== threadId || typeof p.turnId !== "string")
+            throw new Error("Unbound Codex error event");
+          // A retry notification is not a terminal failure. The adapter never starts a new turn.
+          if (p.willRetry === true) continue;
           throw runtimeFailure(p.error);
         } else if (message.method === "model/rerouted") {
           throw new Error("ROST_MODEL_ROUTE_CHANGED: Unapproved model rerouting was blocked.");
         }
       }
-      if (!completed && !pause) throw new Error("Codex stream ended without a terminal event");
+      if (!context.signal.aborted && !completed && !pause)
+        throw new Error("Codex stream ended without a terminal event");
+    } catch (error) {
+      if (!context.signal.aborted) throw error;
     } finally {
       closing = true;
       if (steeringTimer) clearInterval(steeringTimer);
@@ -970,17 +1083,21 @@ export class CodexProtocolRuntime {
         if (unacknowledgedSteering.size && request.deferSteering)
           await request.deferSteering([...unacknowledgedSteering]);
       } finally {
-        if (preparation && !finalizedPause) {
-          await request.nativeControl
-            .finish({ completed, paused: false, threadId, turnId, usage: lastUsage })
-            .catch(() => {
-              getLogger().warn("Codex native session finish could not be recorded");
-            });
-        }
         try {
-          if (!finalizedPause) await session.close();
+          if (lastUsage && !usageAttempted) {
+            try {
+              await accountUsage(usageEvent());
+            } catch {
+              getLogger().warn("Codex failed turn usage could not be recorded");
+            }
+          }
+          if (!finalizedPause)
+            await finishNative({ completed, paused: false, threadId, turnId, usage: lastUsage });
         } finally {
-          if (this.active.get(request.runId) === session) this.active.delete(request.runId);
+          if (!finalizedPause)
+            await close().catch(() => {
+              getLogger().warn("Codex session close failed");
+            });
         }
       }
     }

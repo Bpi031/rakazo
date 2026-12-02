@@ -1,8 +1,10 @@
 import type { AgentRunRequest, AgentRuntimeEvent, RuntimeSession } from "@rakazo/adapter-kit";
 import { formTools, QuestionForm, QuestionFormInput } from "@rakazo/contracts";
 import { normalizeRunError } from "@rakazo/core";
+import { deferred } from "@rakazo/core/test-async";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { approvalPausedToolResult, terminatingToolResult } from "./approvals/approval-effect.js";
 import { CodexProtocolRuntime } from "./codex-protocol.mjs";
 import { validateCodexQuestion } from "./codex-question-validation.js";
 import { NativeSessionBusyError } from "./native-control.js";
@@ -39,6 +41,7 @@ function scenario(
   calls: (PlainQuestion | { native: unknown[] })[],
   validator: typeof validateCodexQuestion | null = validateCodexQuestion,
   replyError?: unknown,
+  nativeFrames: Record<string, unknown>[] = [],
 ) {
   const sent: Record<string, unknown>[] = [];
   const queue: Record<string, unknown>[] = [];
@@ -91,6 +94,7 @@ function scenario(
               ...("native" in call ? { questions: call.native } : { arguments: call }),
             },
           })),
+          ...nativeFrames,
           ...(replyError
             ? [
                 {
@@ -118,9 +122,12 @@ function scenario(
     history: [],
     prompt: "Ask for a decision",
     instructions: "",
-    tools: formTools,
+    tools: [
+      ...formTools,
+      { name: "write_fixture", description: "Write a fixture", inputSchema: { type: "object" } },
+    ],
     openRuntimeSession: async () => session,
-    executeTool: async () => {
+    executeTool: async (): Promise<unknown> => {
       throw new Error("No effects may be executed");
     },
     onUsage: async (event: Extract<AgentRuntimeEvent, { type: "usage" }>) => {
@@ -139,7 +146,7 @@ function scenario(
       finish: async (v: { completed?: boolean; paused?: boolean }) => {
         finished.push(v);
       },
-      receipt: async () => {
+      receipt: async (): Promise<{ message: string; status: string }> => {
         throw new Error("No receipts expected");
       },
       tool: async () => {
@@ -154,13 +161,16 @@ function scenario(
     validateQuestion: validator ?? undefined,
   });
   const events: AgentRuntimeEvent[] = [];
-  const run = async () => {
-    for await (const e of runtime.run(request, {
+  const frames = (signal?: AbortSignal) =>
+    runtime.run(request, {
       spaceId: "s",
       userId: "u",
       botId: "b",
       runId: "r",
-    })) {
+      signal,
+    });
+  const run = async (signal?: AbortSignal) => {
+    for await (const e of frames(signal)) {
       if (e.type === "ask") {
         expect(closed).toBe(1);
         expect(writes).toHaveLength(1);
@@ -168,10 +178,270 @@ function scenario(
       events.push(e);
     }
   };
-  return { run, events, sent, writes, finished, request };
+  return { run, frames, events, sent, writes, finished, request, runtime, session };
 }
 
+describe("native session lifecycle", () => {
+  it("finalizes owned state when the computer fails to open before the turn", async () => {
+    const f = scenario([]);
+    vi.spyOn(f.request, "openRuntimeSession").mockRejectedValue(new Error("Computer unavailable"));
+    await expect(f.run()).rejects.toThrow("Computer unavailable");
+    expect(f.sent).toEqual([]);
+    expect(f.writes).toEqual([]);
+    expect(f.finished).toEqual([{ completed: false, paused: false }]);
+  });
+
+  it.each(["signal", "runtime"])(
+    "does not open a session after %s cancellation during setup",
+    async (method) => {
+      const f = scenario([]);
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      const prepare = f.request.nativeControl.prepare;
+      vi.spyOn(f.request.nativeControl, "prepare").mockImplementation(async () => {
+        entered.resolve();
+        await release.promise;
+        return prepare();
+      });
+      const open = vi.spyOn(f.request, "openRuntimeSession");
+      const controller = new AbortController();
+      const attempt = f.run(controller.signal);
+      await entered.promise;
+      if (method === "signal") controller.abort();
+      else await f.runtime.abort(f.request.runId);
+      release.resolve();
+      await attempt;
+      expect(open).not.toHaveBeenCalled();
+      expect(f.finished).toEqual([{ completed: false, paused: false }]);
+      expect(f.events).toEqual([]);
+    },
+  );
+
+  it("records usage from an earlier model response before a terminal failure, once", async () => {
+    const f = scenario([], null, { message: "INFERENCE_OUTPUT_LIMIT" });
+    await expect(f.run()).rejects.toThrow("ROST_MODEL_OUTPUT_LIMIT:");
+    expect(f.writes).toEqual([expect.objectContaining({ totalTokens: 230 })]);
+    expect(f.finished).toEqual([expect.objectContaining({ completed: false })]);
+    expect(f.sent.filter((event) => event.method === "turn/start")).toHaveLength(1);
+  });
+
+  it("does not dispatch a tool after cancellation during its running notification", async () => {
+    const f = scenario([], null, undefined, [
+      {
+        id: 101,
+        method: "item/tool/call",
+        params: {
+          threadId: "t",
+          turnId: "v",
+          callId: "write-once",
+          tool: "rakazo__write_fixture",
+          arguments: {},
+        },
+      },
+    ]);
+    const execute = vi.spyOn(f.request, "executeTool");
+    const close = vi.spyOn(f.session, "close");
+    const iterator = f.frames()[Symbol.asyncIterator]();
+    for (;;) {
+      const next = await iterator.next();
+      if (next.done) throw new Error("Tool activity was not reached");
+      if (next.value.type === "status" && next.value.value.activity?.status === "running") break;
+    }
+    await f.runtime.abort(f.request.runId);
+    expect((await iterator.next()).done).toBe(true);
+    expect(execute).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+    expect(f.finished).toEqual([expect.objectContaining({ completed: false })]);
+  });
+
+  it("closes a quiet session when the consumer returns with a pending read", async () => {
+    const f = scenario([]);
+    const polling = deferred<void>();
+    const released = deferred<void>();
+    f.session.messages = {
+      [Symbol.asyncIterator]() {
+        return {
+          next: async () => {
+            polling.resolve();
+            await released.promise;
+            return { done: true, value: undefined };
+          },
+        };
+      },
+    };
+    const close = vi.spyOn(f.session, "close").mockImplementation(async () => released.resolve());
+    const iterator = f.frames()[Symbol.asyncIterator]();
+    const next = iterator.next();
+    await polling.promise;
+    const stopped = iterator.return?.();
+    expect((await next).done).toBe(true);
+    await stopped;
+    expect(close).toHaveBeenCalledOnce();
+    expect(f.finished).toEqual([expect.objectContaining({ completed: false })]);
+  });
+});
+
+describe("tool result control", () => {
+  const tool = {
+    id: 101,
+    method: "item/tool/call",
+    params: {
+      threadId: "t",
+      turnId: "v",
+      callId: "one",
+      tool: "rakazo__write_fixture",
+      arguments: {},
+    },
+  };
+  const final = [
+    {
+      method: "item/completed",
+      params: {
+        threadId: "t",
+        turnId: "v",
+        item: { id: "answer", type: "agentMessage", text: "{}" },
+      },
+    },
+    { method: "turn/completed", params: { threadId: "t", turn: { id: "v", status: "completed" } } },
+  ];
+
+  it("records a trusted approval pause without sending a completion status or replying to Codex", async () => {
+    const nextTool = { ...tool, id: 102, params: { ...tool.params, callId: "two" } };
+    const f = scenario([], null, undefined, [tool, nextTool]);
+    const execute = vi
+      .spyOn(f.request, "executeTool")
+      .mockResolvedValue(approvalPausedToolResult());
+    await f.run();
+    expect(execute).toHaveBeenCalledOnce();
+    expect(f.finished).toEqual([expect.objectContaining({ completed: false, paused: true })]);
+    expect(f.writes).toHaveLength(1);
+    expect(f.sent.some((event) => event.id === 101 || event.id === 102)).toBe(false);
+    expect(f.events.some((event) => event.type === "done" || event.type === "ask")).toBe(false);
+    expect(
+      f.events.some(
+        (event) => event.type === "status" && event.value.activity?.status === "completed",
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps the trusted pause resumable even if usage persistence fails", async () => {
+    const f = scenario([], null, undefined, [tool]);
+    vi.spyOn(f.request, "executeTool").mockResolvedValue(approvalPausedToolResult());
+    const usage = vi
+      .spyOn(f.request, "onUsage")
+      .mockRejectedValue(new Error("Private ledger failure"));
+    await expect(f.run()).rejects.toThrow(/^ROST_USAGE_RECORD_FAILED:/);
+    expect(usage).toHaveBeenCalledOnce();
+    expect(f.finished).toEqual([expect.objectContaining({ completed: false, paused: true })]);
+    expect(f.sent.some((event) => event.id === 101)).toBe(false);
+  });
+
+  it("treats JSON pause flags from ordinary tool data as data, not control", async () => {
+    const f = scenario([], null, undefined, [tool, ...final]);
+    vi.spyOn(f.request, "executeTool").mockResolvedValue(
+      JSON.parse(JSON.stringify(approvalPausedToolResult())),
+    );
+    f.request.nativeControl.receipt = async () => ({
+      message: "Continue normally",
+      status: "complete",
+    });
+    await f.run();
+    expect(f.sent.find((event) => event.id === 101)?.result).toMatchObject({ success: true });
+    expect(f.events.at(-1)).toEqual({ type: "done" });
+    expect(f.finished).toEqual([expect.objectContaining({ completed: true, paused: false })]);
+  });
+
+  it("uses a trusted terminating tool reply without saving an incomplete native session for resume", async () => {
+    const f = scenario([], null, undefined, [tool, ...final]);
+    const text = "The protected action was not performed.";
+    const execute = vi
+      .spyOn(f.request, "executeTool")
+      .mockResolvedValue(terminatingToolResult(text, { refused: true }));
+    await f.run();
+    expect(execute).toHaveBeenCalledOnce();
+    expect(f.sent.some((event) => event.id === 101)).toBe(false);
+    expect(f.events.at(-1)).toEqual({ type: "done", text });
+    expect(f.finished).toEqual([expect.objectContaining({ completed: false, paused: false })]);
+  });
+});
+
 describe("model reply failures", () => {
+  it("reports a malformed completion without exposing text or publishing a receipt", async () => {
+    const f = scenario([], null, undefined, [
+      {
+        method: "item/completed",
+        params: {
+          threadId: "t",
+          turnId: "v",
+          item: { id: "answer", type: "agentMessage", text: "PRIVATE MALFORMED PAYLOAD" },
+        },
+      },
+      {
+        method: "turn/completed",
+        params: { threadId: "t", turn: { id: "v", status: "completed" } },
+      },
+    ]);
+    const receipt = vi.spyOn(f.request.nativeControl, "receipt");
+    const attempt = f.run();
+    await expect(attempt).rejects.toThrow(/^ROST_MODEL_RESPONSE_INVALID:/);
+    await expect(attempt).rejects.not.toThrow("PRIVATE MALFORMED PAYLOAD");
+    expect(receipt).not.toHaveBeenCalled();
+    expect(f.writes).toHaveLength(1);
+    expect(f.events.some((event) => event.type === "done" || event.type === "text")).toBe(false);
+    expect(f.finished).toEqual([expect.objectContaining({ completed: false })]);
+  });
+
+  it("waits for a terminal event while the same Codex turn is recovering", async () => {
+    const f = scenario([], null, undefined, [
+      {
+        method: "error",
+        params: {
+          threadId: "t",
+          turnId: "v",
+          willRetry: true,
+          error: { message: "Transient provider stream error" },
+        },
+      },
+      {
+        method: "item/completed",
+        params: {
+          threadId: "t",
+          turnId: "v",
+          item: { id: "answer", type: "agentMessage", text: "{}" },
+        },
+      },
+      {
+        method: "turn/completed",
+        params: { threadId: "t", turn: { id: "v", status: "completed" } },
+      },
+    ]);
+    f.request.nativeControl.receipt = async () => ({ message: "Recovered", status: "complete" });
+    await f.run();
+    expect(f.sent.filter((event) => event.method === "turn/start")).toHaveLength(1);
+    expect(f.events.slice(-2)).toEqual([{ type: "text", text: "Recovered" }, { type: "done" }]);
+    expect(f.finished).toEqual([expect.objectContaining({ completed: true })]);
+  });
+
+  it.each([
+    ["The model reached its output limit before completing its reply.", "ROST_MODEL_OUTPUT_LIMIT"],
+    ["The model service did not deliver a complete reply.", "ROST_MODEL_RESPONSE_FILTERED"],
+    ["The model service returned an unusable reply.", "ROST_MODEL_RESPONSE_INVALID"],
+    ["Other unrecognized failure.", "ROST_MODEL_RUNTIME"],
+  ])(
+    "classifies the Codex 422 envelope with only the human-readable reason: %s",
+    async (message, code) => {
+      const f = scenario([], null, {
+        message: `unexpected status 422 Unprocessable Entity: ${message}, url: https://private.invalid`,
+        codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 422 } },
+        additionalDetails: null,
+      });
+      await expect(f.run()).rejects.toThrow(new RegExp(`^${code}:`));
+      expect(f.sent.filter((event) => event.method === "turn/start")).toHaveLength(1);
+      expect(f.events.some((event) => event.type === "done" || event.type === "tool")).toBe(false);
+      expect(f.finished).toEqual([expect.objectContaining({ completed: false })]);
+    },
+  );
+
   it.each([
     [
       "INFERENCE_OUTPUT_LIMIT",

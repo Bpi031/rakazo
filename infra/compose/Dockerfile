@@ -68,8 +68,9 @@ RUN /tmp/apt-security.sh
 # Prisma's migration engine detects and links against OpenSSL. A stdio MCP server that runs on
 # another machine is launched over ssh, which the slim base image does not ship.
 # The server rasterizes plot labels with Fontconfig and needs an installed font.
+# Direct Docker checkpoints run their Python helper in the API image, not in the bot.
 RUN apt-get update && apt-get upgrade -y --no-install-recommends \
-  && apt-get install -y --no-install-recommends openssl openssh-client fontconfig fonts-dejavu-core \
+  && apt-get install -y --no-install-recommends openssl openssh-client fontconfig fonts-dejavu-core python3 \
   && rm -rf /var/lib/apt/lists/*
 # Managed stdio package installs need npm; the Node image bundles an older copy.
 RUN npm install --global --ignore-scripts npm@11.21.2 && npm cache clean --force
@@ -93,4 +94,9 @@ EXPOSE 3100 5173 7091
 # deploy-main.sh sends it only to an API whose image names one.
 LABEL org.rakazo.run-drain-signal=SIGUSR2
 USER node
+RUN probe="$(mktemp -d)" \
+  && mkdir -m 700 "$probe/workspace" "$probe/blobs" \
+  && printf '%s\n' '{"operation":"capture"}' | python3 -I /app/packages/adapters/src/checkpoint-files.py \
+    --direct "$probe/workspace" "$probe/blobs" \
+  && rm -r "$probe"
 CMD ["pnpm", "--filter", "@rakazo/api", "start"]

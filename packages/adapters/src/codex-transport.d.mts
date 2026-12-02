@@ -10,4 +10,5 @@ export function openComputerRuntime(
   computer: ComputerRef,
   request: RuntimeSessionRequest,
   context: AdapterContext,
+  fetcher?: typeof fetch,
 ): Promise<RuntimeSession>;

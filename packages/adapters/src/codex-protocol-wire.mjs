@@ -32,15 +32,28 @@ export function runtimeFailure(error) {
     .filter((part) => typeof part === "string")
     .map((part) => part.slice(0, 32768).toLowerCase())
     .join(" ");
+  const rejectedReply =
+    error?.codexErrorInfo?.httpConnectionFailed?.httpStatusCode === 422 ||
+    message.startsWith("unexpected status 422 ");
   let code = "ROST_MODEL_RUNTIME";
-  let detail = "Rost's model connection failed.";
-  if (/\binference_output_limit\b/.test(replySignal)) {
+  let detail = "Rakazo could not finish the agent turn.";
+  if (
+    /\binference_output_limit\b/.test(replySignal) ||
+    (rejectedReply &&
+      replySignal.includes("the model reached its output limit before completing its reply."))
+  ) {
     code = "ROST_MODEL_OUTPUT_LIMIT";
     detail = "The model reached its output limit before finishing its reply.";
-  } else if (/\binference_response_filtered\b/.test(replySignal)) {
+  } else if (
+    /\binference_response_filtered\b/.test(replySignal) ||
+    (rejectedReply && replySignal.includes("the model service did not deliver a complete reply."))
+  ) {
     code = "ROST_MODEL_RESPONSE_FILTERED";
     detail = "The model service did not deliver a complete reply.";
-  } else if (/\binference_response_invalid\b/.test(replySignal)) {
+  } else if (
+    /\binference_response_invalid\b/.test(replySignal) ||
+    (rejectedReply && replySignal.includes("the model service returned an unusable reply."))
+  ) {
     code = "ROST_MODEL_RESPONSE_INVALID";
     detail = "The model service returned a reply Rost could not use.";
   } else if (

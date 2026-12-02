@@ -14,7 +14,11 @@ import type {
 } from "@earendil-works/pi-ai";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import type { AgentRunRequest, AgentRuntime, AgentRuntimeEvent } from "@rakazo/adapter-kit";
-import { normalizeRunError } from "@rakazo/core";
+import {
+  MODEL_CONTEXT_TOO_SMALL_ERROR,
+  MODEL_OUTPUT_CUT_ERROR,
+  normalizeRunError,
+} from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -370,6 +374,24 @@ describe.skipIf(process.platform === "win32")("Claude Code CLI provider", () => 
     }
   });
 
+  it("does not replay a resumed turn after the provider rejects it", async () => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", mkdtempSync(join(tmpdir(), "rakazo-claude-config-")));
+    try {
+      fakeClaude("tool");
+      const reply = (await run(hello)).message;
+      const cli = fakeClaude("rate-limit-on-resume");
+      const { message } = await run({
+        ...hello,
+        messages: [...hello.messages, reply, { role: "user", content: "Thanks", timestamp: 3 }],
+      });
+      expect(message.stopReason).toBe("error");
+      expect(message.errorMessage).toContain("429");
+      expect(cli.read().args).toContain("--resume");
+    } finally {
+      vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+    }
+  });
+
   it("does not launch the model after cancellation during file setup", async () => {
     const cli = fakeClaude("reply");
     const controller = new AbortController();
@@ -451,8 +473,58 @@ describe.skipIf(process.platform === "win32")("Claude Code CLI provider", () => 
     expect(message.content).toEqual([
       { type: "toolCall", id: "toolu_1", name: "lookup", arguments: { city: "Taipei" } },
     ]);
+    expect(events.map((event) => event.type).slice(-2)).toEqual(["toolcall_end", "done"]);
     expect(events.at(-1)?.type).toBe("done");
     expect(await cli.survived()).toBe(false);
+  });
+
+  it.each([
+    ["cut-tool", MODEL_OUTPUT_CUT_ERROR],
+    ["malformed-tool", "The model returned malformed tool arguments."],
+    ["tool-late-error", "503"],
+    ["duplicate-tool-id", "The model returned invalid tool call identifiers."],
+    ["missing-tool-id", "The model returned invalid tool call identifiers."],
+  ])("withholds tool execution on %s", async (scenario, error) => {
+    fakeClaude(scenario);
+    const { events, message } = await run(hello);
+    expect(message.stopReason).toBe("error");
+    expect(message.errorMessage).toContain(error);
+    expect(message.content.some((part) => part.type === "toolCall")).toBe(false);
+    expect(events.some((event) => event.type === "toolcall_end" || event.type === "done")).toBe(
+      false,
+    );
+  });
+
+  it("does not publish a paused provider turn as a completed reply", async () => {
+    fakeClaude("paused-provider-turn");
+    const { events, message } = await run(hello);
+    expect(message.stopReason).toBe("error");
+    expect(message.errorMessage).toBe("The model paused before completing its reply.");
+    expect(events.some((event) => event.type === "done")).toBe(false);
+  });
+
+  it.each([
+    ["missing-stop-reason", "Claude Code ended a reply without a stop reason."],
+    ["unknown-stop-reason", "The model returned an unsupported stop reason."],
+  ])("does not report %s as a completed reply", async (scenario, error) => {
+    fakeClaude(scenario);
+    const { events, message } = await run(hello);
+    expect(message.stopReason).toBe("error");
+    expect(message.errorMessage).toBe(error);
+    expect(events.some((event) => event.type === "done")).toBe(false);
+  });
+
+  it("distinguishes context exhaustion from a text-only reply cut at its output limit", async () => {
+    fakeClaude("context-limit");
+    const { message } = await run(hello);
+    expect(message.stopReason).toBe("error");
+    expect(message.errorMessage).toBe(MODEL_CONTEXT_TOO_SMALL_ERROR);
+    expect(normalizeRunError(message.errorMessage!).kind).toBe("context");
+
+    fakeClaude("text-limit");
+    const short = await run(hello);
+    expect(short.message.stopReason).toBe("length");
+    expect(short.events.at(-1)?.type).toBe("done");
   });
 
   it("replays earlier turns as history the CLI does not answer", async () => {

@@ -21,12 +21,12 @@ import {
   getCurrentSystemPrompt,
   getCurrentTools,
   parseStreamingJson,
-  parseToolCallArguments,
 } from "@earendil-works/pi-ai";
 import {
   splitErrorToolResultImages,
   transformMessages,
 } from "@earendil-works/pi-ai/api/transform-messages";
+import { MODEL_CONTEXT_TOO_SMALL_ERROR, MODEL_OUTPUT_CUT_ERROR } from "@rakazo/core";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import { sanitizeSensitiveText } from "../../../runtime/pi/pi-runtime-errors.js";
 import { modelStreamIdleTimeoutMs } from "../../../runtime/pi/pi-runtime-limits.js";
@@ -263,6 +263,20 @@ function apiError(code: unknown, detail: string, reportedStatus?: unknown): Erro
 }
 
 class Aborted extends Error {}
+class MissingSavedSession extends Error {}
+
+function missingSavedSession(event: Record<string, unknown>): boolean {
+  return (
+    event.subtype === "error_during_execution" &&
+    event.is_error === true &&
+    event.num_turns === 0 &&
+    event.api_error_status == null &&
+    Array.isArray(event.errors) &&
+    event.errors.length === 1 &&
+    typeof event.errors[0] === "string" &&
+    /^No conversation found with that session ID\.?$/i.test(event.errors[0].trim())
+  );
+}
 
 /**
  * Waits for one exchange with the CLI: reading an event or writing a frame. The CLI prints
@@ -371,6 +385,9 @@ export function streamClaudeCode(
     stopReason: "stop",
     timestamp: Date.now(),
   };
+  const discardTools = () => {
+    output.content = output.content.filter((part) => part.type !== "toolCall");
+  };
   void (async () => {
     let child: ClaudeCodeProcess | undefined;
     let files: string | undefined;
@@ -468,7 +485,7 @@ export function streamClaudeCode(
       place = { configDir, cwd };
       const idleMs = modelStreamIdleTimeoutMs();
 
-      // A session that cannot be continued (gone, or refused by the CLI) is replayed in full.
+      // Reload saved history only when the CLI confirms the session is missing before a model call.
       for (const resume of resumable ? [resumable, undefined] : [undefined]) {
         let answered = false;
         try {
@@ -512,6 +529,7 @@ export function streamClaudeCode(
               if (!event) throw await exitError(running, "while loading the conversation");
               if (event.type === "system") checkInit(event, tools.length > 0);
               if (event.type !== "result") continue;
+              if (resume && missingSavedSession(event)) throw new MissingSavedSession();
               if (event.num_turns !== 0 || event.is_error) {
                 throw new Error(
                   "This Claude Code version cannot load conversation history. Run `claude update`.",
@@ -523,6 +541,7 @@ export function streamClaudeCode(
           running.closeInput();
 
           const blocks = new Map<number, OpenBlock>();
+          const closedTools = new Map<number, string>();
           let started = false;
           const start = () => {
             if (started) return;
@@ -530,16 +549,46 @@ export function streamClaudeCode(
             stream.push({ type: "start", partial: output });
           };
           let messageComplete = false;
+          let receivedStopReason = false;
           /** The CLI's id for the first part of the reply it saved. */
           let replyId: string | undefined;
           /** The session holds this reply from `resumeAt` on, where the next step continues. */
           const finish = (resumeAt?: string) => {
             start();
             if (output.stopReason === "error") {
+              discardTools();
               stream.push({ type: "error", reason: "error", error: output });
             } else {
+              if (output.stopReason === "toolUse") {
+                // A closed content block still can be truncated, or followed by a CLI failure.
+                // Validate the entire batch before giving any call to the agent.
+                const ids = new Set<string>();
+                if (!closedTools.size)
+                  throw new Error("The model requested tools without providing any calls.");
+                const calls = [...closedTools].map(([contentIndex, json]) => {
+                  const toolCall = output.content[contentIndex] as ToolCall;
+                  if (!toolCall.id.trim() || ids.has(toolCall.id))
+                    throw new Error("The model returned invalid tool call identifiers.");
+                  ids.add(toolCall.id);
+                  let args: unknown;
+                  try {
+                    args = JSON.parse(json);
+                  } catch {
+                    throw new Error("The model returned malformed tool arguments.");
+                  }
+                  if (!args || typeof args !== "object" || Array.isArray(args))
+                    throw new Error("The model returned malformed tool arguments.");
+                  return { contentIndex, toolCall, args: args as ToolCall["arguments"] };
+                });
+                for (const { contentIndex, toolCall, args } of calls) {
+                  toolCall.arguments = args;
+                  stream.push({ type: "toolcall_end", contentIndex, toolCall, partial: output });
+                }
+              } else if (closedTools.size) {
+                throw new Error("The model returned a tool without requesting execution.");
+              }
               const content = assistantBlocks(output);
-              if (resumeAt && content.length) {
+              if (resumeAt && content.length && output.stopReason !== "length") {
                 const reply = { role: "assistant", content };
                 saved = sessionId;
                 saveSession(transcriptHashes(seed, [...messages, reply]).at(-1)!, {
@@ -575,6 +624,8 @@ export function streamClaudeCode(
               continue;
             }
             if (event.type === "result") {
+              if (resume && !answered && missingSavedSession(event))
+                throw new MissingSavedSession();
               // After a tool call the CLI refuses to run it and stops at its turn limit.
               const turnLimit =
                 messageComplete &&
@@ -663,7 +714,7 @@ export function streamClaudeCode(
                   }
                   output.content.push({
                     type: "toolCall",
-                    id: String(block.id ?? ""),
+                    id: typeof block.id === "string" ? block.id : "",
                     name: callName,
                     arguments: {},
                   });
@@ -731,14 +782,7 @@ export function streamClaudeCode(
                     partial: output,
                   });
                 } else {
-                  const parsed = parseToolCallArguments(open.json || "{}");
-                  const toolCall: ToolCall = Object.assign(block, parsed);
-                  stream.push({
-                    type: "toolcall_end",
-                    contentIndex: open.index,
-                    toolCall,
-                    partial: output,
-                  });
+                  closedTools.set(open.index, open.json || "{}");
                 }
                 break;
               }
@@ -746,20 +790,38 @@ export function streamClaudeCode(
                 const delta = (native.delta ?? {}) as Record<string, unknown>;
                 applyUsage(output.usage, native.usage);
                 const reason = delta.stop_reason;
-                if (reason === "max_tokens" || reason === "model_context_window_exceeded") {
-                  output.stopReason = "length";
+                if (reason == null) break;
+                receivedStopReason = true;
+                if (reason === "max_tokens") {
+                  if (output.content.some((part) => part.type === "toolCall")) {
+                    output.stopReason = "error";
+                    output.errorMessage = MODEL_OUTPUT_CUT_ERROR;
+                  } else {
+                    output.stopReason = "length";
+                  }
+                } else if (reason === "model_context_window_exceeded") {
+                  output.stopReason = "error";
+                  output.errorMessage = MODEL_CONTEXT_TOO_SMALL_ERROR;
                 } else if (reason === "tool_use") {
                   output.stopReason = "toolUse";
                 } else if (reason === "refusal") {
                   output.stopReason = "error";
                   output.errorMessage = "The model refused to complete the request";
-                } else if (typeof reason === "string") {
+                } else if (reason === "pause_turn") {
+                  output.stopReason = "error";
+                  output.errorMessage = "The model paused before completing its reply.";
+                } else if (reason === "end_turn" || reason === "stop_sequence") {
                   output.stopReason = "stop";
+                } else {
+                  output.stopReason = "error";
+                  output.errorMessage = "The model returned an unsupported stop reason.";
                 }
                 break;
               }
               case "message_stop": {
-                if (blocks.size)
+                if (!receivedStopReason)
+                  throw new Error("Claude Code ended a reply without a stop reason.");
+                if (blocks.size && output.stopReason !== "error" && output.stopReason !== "length")
                   throw new Error("Claude Code ended a reply with incomplete content blocks.");
                 messageComplete = true;
                 if (output.stopReason === "error") {
@@ -771,20 +833,21 @@ export function streamClaudeCode(
             }
           }
         } catch (error) {
-          if (!resume || answered || options.signal?.aborted || error instanceof Aborted) {
+          if (
+            !resume ||
+            answered ||
+            options.signal?.aborted ||
+            !(error instanceof MissingSavedSession)
+          ) {
             throw error;
           }
           refused = true;
-          getLogger().warn(
-            "Claude Code could not continue its session; replaying the conversation",
-            {
-              error: error instanceof Error ? error.message : String(error),
-            },
-          );
+          getLogger().warn("Claude Code saved session is missing; loading the stored conversation");
           child?.stop();
         }
       }
     } catch (error) {
+      discardTools();
       const aborted = options.signal?.aborted || error instanceof Aborted;
       output.stopReason = aborted ? "aborted" : "error";
       output.errorMessage = aborted

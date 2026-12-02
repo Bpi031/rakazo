@@ -125,6 +125,18 @@ async function chat() {
     }),
   );
 
+  if (scenario === "rate-limit-on-resume" && args.includes("--resume")) {
+    out({
+      type: "result",
+      subtype: "error_during_execution",
+      is_error: true,
+      num_turns: 1,
+      api_error_status: 429,
+      errors: ["Fixture API rate limit"],
+    });
+    return;
+  }
+
   /** Writes a marker if the process is still running later, which it should not be. */
   function lingerAfter(ms) {
     setTimeout(() => {
@@ -152,6 +164,12 @@ async function chat() {
     case "slow-reply":
     case "late-error":
     case "lost-session":
+    case "rate-limit-on-resume":
+    case "context-limit":
+    case "text-limit":
+    case "paused-provider-turn":
+    case "missing-stop-reason":
+    case "unknown-stop-reason":
     case "reply": {
       stream({
         type: "message_start",
@@ -183,7 +201,17 @@ async function chat() {
       stream({ type: "content_block_stop", index: 1 });
       stream({
         type: "message_delta",
-        delta: { stop_reason: "end_turn" },
+        delta: {
+          stop_reason:
+            scenario === "missing-stop-reason"
+              ? null
+              : ({
+                  "context-limit": "model_context_window_exceeded",
+                  "text-limit": "max_tokens",
+                  "paused-provider-turn": "pause_turn",
+                  "unknown-stop-reason": "future_stop_reason",
+                }[scenario] ?? "end_turn"),
+        },
         usage: { output_tokens: 7 },
       });
       stream({ type: "message_stop" });
@@ -201,6 +229,11 @@ async function chat() {
     case "wrong-prefix":
     case "bare-tool":
     case "incomplete-tool":
+    case "cut-tool":
+    case "malformed-tool":
+    case "tool-late-error":
+    case "duplicate-tool-id":
+    case "missing-tool-id":
     case "tool": {
       process.on("SIGTERM", () => {});
       stream({ type: "message_start", message: { id: "msg_2", usage } });
@@ -209,7 +242,7 @@ async function chat() {
         index: 0,
         content_block: {
           type: "tool_use",
-          id: "toolu_1",
+          id: scenario === "missing-tool-id" ? undefined : "toolu_1",
           name:
             {
               "unoffered-tool": "mcp__rakazo__feedback",
@@ -224,21 +257,50 @@ async function chat() {
         index: 0,
         delta: { type: "input_json_delta", partial_json: '{"city":' },
       });
-      stream({
-        type: "content_block_delta",
-        index: 0,
-        delta: { type: "input_json_delta", partial_json: '"Taipei"}' },
-      });
+      if (scenario !== "cut-tool" && scenario !== "malformed-tool") {
+        stream({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "input_json_delta", partial_json: '"Taipei"}' },
+        });
+      }
       if (scenario !== "incomplete-tool") stream({ type: "content_block_stop", index: 0 });
+      if (scenario === "duplicate-tool-id") {
+        stream({
+          type: "content_block_start",
+          index: 1,
+          content_block: {
+            type: "tool_use",
+            id: "toolu_1",
+            name: "mcp__rakazo__lookup",
+            input: {},
+          },
+        });
+        stream({
+          type: "content_block_delta",
+          index: 1,
+          delta: {
+            type: "input_json_delta",
+            partial_json: '{"city":"Paris"}',
+          },
+        });
+        stream({ type: "content_block_stop", index: 1 });
+      }
       stream({
         type: "message_delta",
-        delta: { stop_reason: "tool_use" },
+        delta: { stop_reason: scenario === "cut-tool" ? "max_tokens" : "tool_use" },
         usage: { output_tokens: 9 },
       });
       stream({ type: "message_stop" });
       out({ type: "assistant", uuid: "reply-2", message: { role: "assistant", content: [] } });
       // The CLI refuses to run the tool and stops at its turn limit.
-      out({ type: "result", subtype: "error_max_turns", is_error: true, num_turns: 1 });
+      out({
+        type: "result",
+        subtype: scenario === "tool-late-error" ? "success" : "error_max_turns",
+        is_error: true,
+        num_turns: 1,
+        ...(scenario === "tool-late-error" ? { result: "API Error: 503 final result failed" } : {}),
+      });
       // A CLI that kept going would run the tool or ask the model again.
       lingerAfter(800);
       break;

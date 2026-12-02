@@ -48,7 +48,7 @@ function protocolSession() {
       });
       push({
         method: "turn/completed",
-        params: { turn: { id: "native-turn", status: "completed" } },
+        params: { threadId: "native-thread", turn: { id: "native-turn", status: "completed" } },
       });
     }
   });

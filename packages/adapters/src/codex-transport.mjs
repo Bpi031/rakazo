@@ -1,5 +1,6 @@
 import { abortableDelay, deadlineSignal } from "@rakazo/core";
-import { MAX_FRAME_BYTES } from "./codex-protocol.mjs";
+import { MAX_FRAME_BYTES } from "./codex-protocol-wire.mjs";
+import { modelStreamIdleTimeoutMs } from "./runtime/pi/pi-runtime-limits.js";
 
 export async function openComputerRuntime(
   base,
@@ -28,9 +29,13 @@ export async function openComputerRuntime(
     "x-rakazo-run-id": request.runId,
   };
   const root = `${base.replace(/\/$/, "")}/computers/${encodeURIComponent(computer.id)}/agent-sessions`;
+  const stop = new AbortController();
+  const activeSignal = context.signal
+    ? AbortSignal.any([context.signal, stop.signal])
+    : stop.signal;
   let closed = false,
     poll = false;
-  const call = async (url, method, body, signal = context.signal) => {
+  const call = async (url, method, body, signal = activeSignal) => {
     const response = await fetcher(url, {
       method,
       headers,
@@ -66,6 +71,34 @@ export async function openComputerRuntime(
   if (typeof started.id !== "string" || !/^[a-f0-9-]{36}$/.test(started.id))
     throw new Error("Invalid computer session identity");
   const url = `${root}/${started.id}`;
+  const idleMs = modelStreamIdleTimeoutMs();
+  // Arm only while reading; the caller may be executing a tool between events.
+  const waitForBatch = async (cursor) => {
+    const idle = new AbortController();
+    const signal = idleMs ? AbortSignal.any([activeSignal, idle.signal]) : activeSignal;
+    const timer = idleMs ? setTimeout(() => idle.abort(), idleMs) : undefined;
+    try {
+      while (!closed) {
+        const result = await call(`${url}?after=${cursor}`, "GET", undefined, signal);
+        if (closed) return;
+        if (!Array.isArray(result?.events) || result.events.length > 128)
+          throw new Error("Invalid runtime event batch");
+        if (result.events.length || result.error || result.closed) return result;
+        await abortableDelay(100, signal);
+        signal.throwIfAborted();
+      }
+    } catch (error) {
+      if (closed) return;
+      if (idle.signal.aborted && !activeSignal.aborted) {
+        throw new Error(
+          "ROST_RUNTIME_STREAM_IDLE: The bot's computer stopped sending agent events.",
+        );
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   return {
     async send(message) {
       if (closed) throw new Error("Computer runtime input session is closed");
@@ -82,10 +115,10 @@ export async function openComputerRuntime(
         poll = true;
         let cursor = 0;
         while (!closed) {
-          const result = await call(`${url}?after=${cursor}`, "GET");
-          if (!Array.isArray(result.events) || result.events.length > 128)
-            throw new Error("Invalid runtime event batch");
+          const result = await waitForBatch(cursor);
+          if (!result || closed) return;
           for (const event of result.events) {
+            if (closed) return;
             if (
               event.sequence !== cursor + 1 ||
               !event.message ||
@@ -97,16 +130,13 @@ export async function openComputerRuntime(
           }
           if (result.error) throw new Error("Computer runtime failed");
           if (result.closed) return;
-          if (!result.events.length) {
-            await abortableDelay(100, context.signal);
-            context.signal?.throwIfAborted();
-          }
         }
       },
     },
     async close() {
       if (closed) return;
       closed = true;
+      stop.abort();
       // Cleanup must still run after the caller's turn signal was cancelled.
       await call(url, "DELETE", undefined, AbortSignal.timeout(10000));
     },
