@@ -352,6 +352,7 @@ export async function prepareRunComputer(
                   computerMode,
                   markWorkspaceDirty: workspaceCheckpoint.markDirty,
                 }),
+                computerMode,
               );
             }
           });

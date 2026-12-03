@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ArtifactStore } from "@rakazo/adapter-kit";
 import type { PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
@@ -38,25 +39,31 @@ describe("office artifact delivery", () => {
       $queryRaw: vi.fn().mockResolvedValue([{ lock: "1" }]),
       thread: { update: vi.fn().mockResolvedValue({ activeBranchId: "restored-branch" }) },
     };
-    const result = await attachWorkspaceFileToThread(
-      {
-        prisma: {
-          artifact,
-          run,
-          $transaction: async (operation: (client: typeof tx) => Promise<unknown>) => operation(tx),
-        } as unknown as PrismaClient,
-        artifacts: { put } as unknown as ArtifactStore,
-      },
-      {
-        spaceId: "space",
-        userId: "owner",
-        botId: "bot",
-        runId: "run",
-        filePath: `output/roster.${extension}`,
-        bytes,
-        operationId: "delivery",
-      },
+    const deps = {
+      prisma: {
+        artifact,
+        run,
+        $transaction: async (operation: (client: typeof tx) => Promise<unknown>) => operation(tx),
+      } as unknown as PrismaClient,
+      artifacts: { put } as unknown as ArtifactStore,
+    };
+    const input = {
+      spaceId: "space",
+      userId: "owner",
+      botId: "bot",
+      runId: "run",
+      filePath: `output/roster.${extension}`,
+      bytes,
+      operationId: "delivery",
+      expectedSha256: createHash("sha256").update(bytes).digest("hex"),
+    };
+    const changed = { ...input, bytes: new Uint8Array([80, 75, 3, 4, 0, 254]) };
+    await expect(attachWorkspaceFileToThread(deps, changed)).rejects.toThrow(
+      /changed after readback/i,
     );
+    expect(put).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    const result = await attachWorkspaceFileToThread(deps, input);
     expect(put).toHaveBeenCalledWith(
       { name: `roster.${extension}`, mimeType, bytes },
       expect.objectContaining({ spaceId: "space", userId: "owner", botId: "bot" }),

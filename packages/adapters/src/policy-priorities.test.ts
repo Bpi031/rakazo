@@ -52,6 +52,43 @@ const computer = {
   homeKey: "b",
   kind: "docker",
 };
+
+it.each([
+  ["inspect", "Policy review failed; inspect private diagnostics", "ROST_POLICY_FILE_UNAVAILABLE"],
+  ["review", "Source changed; load a fresh review", "ROST_POLICY_FILES_CHANGED"],
+])(
+  "lets the agent recover from a file rejection during priority %s",
+  async (operation, error, code) => {
+    prisma.run.findUniqueOrThrow.mockResolvedValue({
+      status: "running",
+      trigger: "user",
+      userId: "u",
+      spaceId: "s",
+      botId: "b",
+    });
+    execute.mockImplementation(async function* () {
+      yield { type: "stdout", data: JSON.stringify({ error }) };
+      yield { type: "exit", code: 1 };
+    });
+    const { botId: _bot, ...paths } = inspection;
+    expect(
+      await service.agent("run", {
+        operation,
+        ...paths,
+        ...(operation === "review" ? { sourceSha256: source, changes: change } : {}),
+      }),
+    ).toMatchObject({
+      code,
+      error: expect.any(String),
+      policyApprovalGranted: false,
+      solveStarted: false,
+    });
+    expect(execute).toHaveBeenCalledOnce();
+    const saved = await readdir(directory, { recursive: true });
+    expect(saved.filter((name) => /\.(json|lock)$/.test(name))).toEqual([]);
+  },
+);
+
 beforeEach(async () => {
   directory = await mkdtemp(path.join(tmpdir(), "priority-service-"));
   source = "a".repeat(64);

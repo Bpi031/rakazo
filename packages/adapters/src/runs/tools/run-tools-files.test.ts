@@ -1,106 +1,88 @@
-import { SandboxFileTooLargeError, SandboxProviderAccountError } from "@rakazo/adapter-kit";
+import { SandboxFileTooLargeError } from "@rakazo/adapter-kit";
 import { describe, expect, it, vi } from "vitest";
 import type { RunContext } from "../assembly/run-context.js";
 import type { ToolCall } from "./run-tool-gate.js";
-import { fileTools } from "./run-tools-files.js";
+import { fileTools, readWorkspaceFile } from "./run-tools-files.js";
 
-function setup() {
-  const stored = {
-    id: "computer-1",
-    homeKey: "home-1",
-    scope: "team",
-    kind: "boat",
-    providerRef: "sandbox-1",
-    screenGeneration: 5,
-    homeRevision: "revision-1",
-    homeRevisionAt: new Date(),
+function fixture(signal = new AbortController().signal) {
+  const readFile = vi.fn();
+  const computer = vi.fn().mockResolvedValue({ id: "computer" });
+  const put = vi.fn();
+  const run = {
+    id: "run",
+    spaceId: "space",
+    userId: "owner",
+    botId: "bot",
+    threadId: "thread",
+    trigger: "routine",
   };
-  const findFirst = vi.fn().mockResolvedValue(stored);
-  const readStoppedFile = vi.fn().mockResolvedValue(new TextEncoder().encode("saved SECRET"));
-  const readFile = vi.fn().mockResolvedValue(new TextEncoder().encode("live contents"));
-  const get = vi.fn().mockResolvedValue(stored);
-  const controller = new AbortController();
   const ctx = {
-    bot: { id: "bot-1" },
-    run: { spaceId: "space-1" },
-    computer: { stored, kind: stored.kind, mode: "team", lazy: {}, get },
-    context: { signal: controller.signal },
-    deps: { prisma: { computer: { findFirst } }, sandbox: { readStoppedFile, readFile } },
-    secrets: ["SECRET"],
+    deps: {
+      artifacts: { put },
+      sandbox: { readFile },
+      maxUploadSizeBytes: 1024 * 1024,
+      events: { append: vi.fn().mockResolvedValue(undefined) },
+      prisma: { run: { findUnique: vi.fn().mockResolvedValue(run) } },
+    },
+    bot: { id: "bot" },
+    computer: { mode: "dedicated", get: computer },
+    context: { signal },
+    run,
+    runId: run.id,
+    source: {},
+    thread: { id: run.threadId },
+    secrets: [],
   } as unknown as RunContext;
-  const read = (path: string) =>
-    fileTools.read_file!(ctx, { name: "read_file", args: { path } } as unknown as ToolCall);
-  return { read, readStoppedFile, get, findFirst, stored, controller };
+  const filePath = "workspace/output/roster.xlsx";
+  const call = {
+    name: "attach_file",
+    executionId: "delivery",
+    finish: async (result: unknown) => result,
+  } as ToolCall;
+  return {
+    readFile,
+    computer,
+    put,
+    read: (file = filePath) => readWorkspaceFile(ctx, call, file),
+    attach: (expectedSha256: string) =>
+      fileTools.attach_file!(ctx, { ...call, args: { path: filePath, expectedSha256 } }),
+  };
 }
 
-describe("read_file with a suspended computer", () => {
-  it("returns redacted text from the stopped disk without claiming the computer", async () => {
-    const { read, readStoppedFile, get, findFirst, stored } = setup();
-    const result = await read("notes.txt");
-    expect(result).toMatchObject({ path: "notes.txt", totalLines: 1 });
-    expect(JSON.stringify(result)).not.toContain("SECRET");
-    expect(readStoppedFile).toHaveBeenCalledWith(
-      expect.objectContaining({ providerRef: stored.providerRef }),
-      "bots/bot-1/notes.txt",
-      expect.anything(),
-      expect.objectContaining({ savedAt: stored.homeRevisionAt }),
-    );
-    expect(findFirst).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          state: "suspended",
-          screenGeneration: stored.screenGeneration,
-        }),
-      }),
-    );
-    expect(get).not.toHaveBeenCalled();
+describe("workspace attachment reads", () => {
+  it("reports a file above the configured attachment limit as too large, not missing", async () => {
+    const f = fixture();
+    f.readFile.mockRejectedValue(new SandboxFileTooLargeError(1024 * 1024));
+    await expect(f.read()).resolves.toEqual({ error: "file exceeds the 1 MiB attachment limit" });
   });
 
-  it("discards saved bytes if the computer changes before the read returns", async () => {
-    const { read, findFirst, get, stored } = setup();
-    findFirst.mockResolvedValueOnce(stored).mockResolvedValueOnce(null);
-    await expect(read("notes.txt")).resolves.toMatchObject({ content: "live contents" });
-    expect(get).toHaveBeenCalledOnce();
-  });
-
-  it("uses the live reader when the provider's optional snapshot read fails", async () => {
-    const { read, readStoppedFile, get } = setup();
-    readStoppedFile.mockRejectedValueOnce(new SandboxProviderAccountError());
-    await expect(read("notes.txt")).resolves.toMatchObject({ content: "live contents" });
-    expect(get).toHaveBeenCalledOnce();
-  });
-
-  it("does not wake the computer if the run is cancelled during the snapshot read", async () => {
-    const { read, readStoppedFile, get, controller } = setup();
-    readStoppedFile.mockImplementationOnce(async () => {
-      controller.abort();
-      controller.signal.throwIfAborted();
+  it("does not report cancellation as a missing workbook", async () => {
+    const controller = new AbortController();
+    const f = fixture(controller.signal);
+    const reason = new Error("fixture run cancelled");
+    f.readFile.mockImplementation(async () => {
+      controller.abort(reason);
+      throw reason;
     });
-    await expect(read("notes.txt")).rejects.toMatchObject({ name: "AbortError" });
-    expect(get).not.toHaveBeenCalled();
+    await expect(f.read()).rejects.toBe(reason);
   });
 
-  it("reports a verified oversized file without waking, and retries if the computer changed", async () => {
-    const { read, readStoppedFile, findFirst, get, stored } = setup();
-    const tooLarge = new SandboxFileTooLargeError(250_000);
-    readStoppedFile.mockRejectedValueOnce(tooLarge);
-    await expect(read("notes.txt")).resolves.toMatchObject({
-      error: expect.stringContaining("file is over"),
+  it("returns a recovery result instead of posting changed bytes from a completion routine", async () => {
+    const f = fixture();
+    f.readFile.mockResolvedValue(new Uint8Array([1, 2, 3]));
+    await expect(f.attach("a".repeat(64))).resolves.toEqual({
+      error: expect.stringMatching(/changed after readback.*not attached/i),
+      path: "workspace/output/roster.xlsx",
     });
-    expect(get).not.toHaveBeenCalled();
-
-    readStoppedFile.mockRejectedValueOnce(tooLarge);
-    findFirst.mockResolvedValueOnce(stored).mockResolvedValueOnce(null);
-    await expect(read("notes.txt")).resolves.toMatchObject({ content: "live contents" });
-    expect(get).toHaveBeenCalledOnce();
+    expect(f.put).not.toHaveBeenCalled();
   });
 
-  it("uses the live computer to materialize attachments before reading", async () => {
-    const { read, findFirst, get } = setup();
-    await expect(read("attachments/upload.txt")).resolves.toMatchObject({
-      content: "live contents",
+  it("does not open a computer to attach with a malformed readback digest", async () => {
+    const f = fixture();
+    await expect(f.attach("invalid")).resolves.toMatchObject({
+      error: expect.stringContaining("readback receipt"),
     });
-    expect(findFirst).not.toHaveBeenCalled();
-    expect(get).toHaveBeenCalledOnce();
+    expect(f.computer).not.toHaveBeenCalled();
+    expect(f.put).not.toHaveBeenCalled();
   });
 });

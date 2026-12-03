@@ -927,4 +927,32 @@ describe("earlier file queue", () => {
     queue.add([file("a")]);
     expect(queue.take().map((f) => f.artifactId)).toEqual(["a"]);
   });
+
+  it("does not requeue a managed dedicated upload that already reached its canonical path", () => {
+    vi.stubEnv("AGENT_RUNTIME", "codex");
+    try {
+      const queue = createEarlierFileQueue();
+      queue.add([file("a"), file("b")]);
+      const taken = queue.take();
+      queue.copiedTo(
+        taken,
+        [
+          {
+            name: "a.md",
+            mimeType: "text/markdown",
+            size: 1,
+            path: "workspace/inputs/uploads/a.md",
+          },
+        ],
+        "dedicated",
+      );
+      queue.add([file("a"), file("b")]);
+      expect(queue.take().map((f) => f.artifactId)).toEqual(["b"]);
+      queue.computerStarted();
+      queue.add([file("a")]);
+      expect(queue.take().map((f) => f.artifactId)).toEqual(["a"]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

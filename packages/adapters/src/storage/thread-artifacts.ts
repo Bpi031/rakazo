@@ -6,6 +6,7 @@ import type {
   ComputerRef,
   SandboxProvider,
 } from "@rakazo/adapter-kit";
+import { isSandboxProviderOutage } from "@rakazo/adapter-kit";
 import type { AttachmentImageMimeType, ComputerMode, MessageBlock } from "@rakazo/contracts";
 import {
   ARTIFACT_DESCRIPTION_MAX_LENGTH,
@@ -23,6 +24,7 @@ import {
   attachmentStoredName,
   inferAttachmentMimeType,
   messageBlockForArtifact,
+  RunInputAttachmentError,
   validateAttachmentMimeType,
 } from "@rakazo/core";
 import type { Artifact, Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
@@ -63,6 +65,7 @@ export async function attachWorkspaceFileToThread(
     operationId: string;
     name?: string;
     description?: string;
+    expectedSha256?: string;
     /** Checkpoint a caller's durable state atomically with attachment creation. */
     onAttached?: (tx: Prisma.TransactionClient, artifact: Artifact) => Promise<void>;
   },
@@ -103,8 +106,13 @@ export async function attachWorkspaceFileToThread(
     run.botId !== input.botId
   )
     throw new IsolationError();
-  const stored = await deps.artifacts.put({ name, mimeType, bytes: input.bytes }, context);
   const hash = createHash("sha256").update(input.bytes).digest("hex");
+  if (input.expectedSha256 !== undefined && hash !== input.expectedSha256.toLowerCase()) {
+    throw new Error(
+      "The file changed after readback and was not attached. Verify the saved file again; do not start another solve.",
+    );
+  }
+  const stored = await deps.artifacts.put({ name, mimeType, bytes: input.bytes }, context);
   // Concurrent runs in one thread contend for its sequence counters when onAttached posts
   // a message; Postgres aborts a deadlock victim, which commits nothing, so retry it.
   const row = await withTransactionRetry(() =>
@@ -194,11 +202,38 @@ function threadFileMetadata(
     name: row.name,
     mimeType: row.mimeType,
     size: row.size,
-    path:
-      usesManagedComputers() && mode === "dedicated"
-        ? `workspace/inputs/uploads/${row.id}${attachmentExtensionForMimeType(row.mimeType)}`
-        : attachmentComputerPath(row.id, row.mimeType),
+    path: threadFilePath(row.id, row.mimeType, mode),
   };
+}
+
+function threadFilePath(id: string, mimeType: string, mode?: ComputerMode) {
+  return usesManagedComputers() && mode === "dedicated"
+    ? `workspace/inputs/uploads/${id}${attachmentExtensionForMimeType(mimeType)}`
+    : attachmentComputerPath(id, mimeType);
+}
+
+function inputTooLarge(maxBytes: number) {
+  return new RunInputAttachmentError(
+    "RAKAZO_INPUT_ATTACHMENT_TOO_LARGE",
+    `Attached file exceeds the ${attachmentSizeLabel(maxBytes)} limit`,
+  );
+}
+
+async function checkedAttachmentRows(
+  deps: { prisma: PrismaClient; maxUploadSizeBytes?: number },
+  blocks: MessageBlock[] | undefined,
+  context: AdapterContext,
+) {
+  const attached = attachmentBlocks(blocks);
+  if (!attached.length) return [];
+  const byId = await attachedArtifacts(deps.prisma, attached, context);
+  return attached.map((block) => {
+    const row = byId.get(block.artifactId);
+    if (!row) throw new RunInputAttachmentError("RAKAZO_INPUT_ATTACHMENT_UNAVAILABLE");
+    const maxBytes = deps.maxUploadSizeBytes ?? ATTACHMENT_MAX_BYTES;
+    if (row.size > maxBytes) throw inputTooLarge(maxBytes);
+    return row;
+  });
 }
 
 /** Resolve current attachments without reading their bytes or waking a computer. */
@@ -208,19 +243,9 @@ export async function listCurrentTurnFiles(
   context: AdapterContext,
   mode?: ComputerMode,
 ): Promise<MaterializedThreadFile[]> {
-  const attached = attachmentBlocks(blocks);
-  if (!attached.length) return [];
-  const byId = await attachedArtifacts(deps.prisma, attached, context);
-  return attached.map((block) => {
-    const row = byId.get(block.artifactId);
-    if (!row) throw new Error(`Attached file is unavailable: ${block.name}`);
-    if (row.size > (deps.maxUploadSizeBytes ?? ATTACHMENT_MAX_BYTES)) {
-      throw new Error(
-        `Attached file exceeds the ${attachmentSizeLabel(deps.maxUploadSizeBytes ?? ATTACHMENT_MAX_BYTES)} limit: ${row.name}`,
-      );
-    }
-    return threadFileMetadata(row, mode);
-  });
+  return (await checkedAttachmentRows(deps, blocks, context)).map((row) =>
+    threadFileMetadata(row, mode),
+  );
 }
 
 export async function materializeCurrentTurnFiles(
@@ -250,44 +275,67 @@ async function materializeThreadFiles(
 ): Promise<MaterializedThreadFile[]> {
   // Images seen inline for vision are not on disk, so they are copied too; otherwise a bot can
   // describe a photo it cannot attach, forward, or hand to a tool.
-  const fileBlocks = attachmentBlocks(blocks);
-  if (!fileBlocks.length) return [];
-  const byId = await attachedArtifacts(deps.prisma, fileBlocks, input.context);
+  // Reject any missing or oversize metadata before writing any member of this batch.
+  const rows = await checkedAttachmentRows(deps, blocks, input.context);
   const materialized: MaterializedThreadFile[] = [];
+  const verify = usesManagedComputers() && input.computerMode === "dedicated";
+  const maxBytes = deps.maxUploadSizeBytes ?? ATTACHMENT_MAX_BYTES;
+  const { signal } = input.context;
 
-  for (const block of fileBlocks) {
-    const row = byId.get(block.artifactId);
-    if (!row) throw new Error(`Attached file is unavailable: ${block.name}`);
+  for (const row of rows) {
+    signal.throwIfAborted();
     const metadata = threadFileMetadata(row, input.computerMode);
     const workspacePath = resolveBotWorkspacePath(
       input.computerMode,
       input.context.botId,
       metadata.path,
     );
-    const verify = usesManagedComputers() && input.computerMode === "dedicated";
-    const matches = (bytes: Uint8Array) =>
-      bytes.byteLength === row.size &&
+    const matches = (bytes?: Uint8Array) =>
+      bytes?.byteLength === row.size &&
       createHash("sha256").update(bytes).digest("hex") === row.hash;
-    const exists = preserveExisting
-      ? await deps.sandbox.readFile(await input.computer(), workspacePath, input.context).then(
-          (bytes) => !verify || matches(bytes),
-          () => false,
-        )
-      : false;
-    if (!exists) {
-      const bytes = await deps.artifacts.get(row.storageKey, input.context);
-      if (bytes.byteLength > (deps.maxUploadSizeBytes ?? ATTACHMENT_MAX_BYTES)) {
-        throw new Error(
-          `Attached file exceeds the ${attachmentSizeLabel(deps.maxUploadSizeBytes ?? ATTACHMENT_MAX_BYTES)} limit: ${row.name}`,
-        );
+    const readCopy = async (computer: ComputerRef) => {
+      try {
+        const bytes = verify
+          ? await deps.sandbox.readFile(computer, workspacePath, input.context, { maxBytes })
+          : await deps.sandbox.readFile(computer, workspacePath, input.context);
+        signal.throwIfAborted();
+        return bytes;
+      } catch (error) {
+        signal.throwIfAborted();
+        if (isSandboxProviderOutage(error)) throw error;
+        return undefined;
       }
-      if (verify && !matches(bytes)) throw new Error("Attached file integrity check failed");
+    };
+    const computer = preserveExisting || verify ? await input.computer() : undefined;
+    const existing = computer ? await readCopy(computer) : undefined;
+    const exists = verify ? matches(existing) : existing !== undefined;
+    if (!exists) {
+      const bytes = await deps.artifacts
+        .get(row.storageKey, input.context)
+        .catch((error: unknown) => {
+          signal.throwIfAborted();
+          if (error instanceof Error && "code" in error && error.code === "ENOENT")
+            throw new RunInputAttachmentError("RAKAZO_INPUT_ATTACHMENT_UNAVAILABLE");
+          throw error;
+        });
+      signal.throwIfAborted();
+      if (bytes.byteLength > maxBytes) throw inputTooLarge(maxBytes);
+      if (verify && !matches(bytes))
+        throw new RunInputAttachmentError(
+          "RAKAZO_INPUT_ATTACHMENT_INTEGRITY",
+          "Attached file integrity check failed",
+        );
+      const destination = computer ?? (await input.computer());
+      signal.throwIfAborted();
       input.markWorkspaceDirty?.();
       await deps.sandbox.writeFile(
-        await input.computer(),
+        destination,
         { path: workspacePath, content: bytes },
         input.context,
       );
+      signal.throwIfAborted();
+      if (verify && !matches(await readCopy(destination)))
+        throw new RunInputAttachmentError("RAKAZO_INPUT_ATTACHMENT_COPY_UNVERIFIED");
     }
     materialized.push(metadata);
   }
@@ -347,10 +395,14 @@ export function createEarlierFileQueue(limit = EARLIER_FILES_PENDING) {
       return taken;
     },
     /** Record which taken files reached the computer, by the paths the copy returned. */
-    copiedTo(taken: ReadonlyArray<FileBlock>, files: ReadonlyArray<MaterializedThreadFile>) {
+    copiedTo(
+      taken: ReadonlyArray<FileBlock>,
+      files: ReadonlyArray<MaterializedThreadFile>,
+      mode?: ComputerMode,
+    ) {
       const paths = new Set(files.map((file) => file.path));
       for (const file of taken)
-        if (paths.has(attachmentComputerPath(file.artifactId, file.mimeType)))
+        if (paths.has(threadFilePath(file.artifactId, file.mimeType, mode)))
           copied.add(file.artifactId);
     },
     /** A newly started computer has none of the earlier copies. */

@@ -49,6 +49,21 @@ it("does not blame the model provider for the historical Rost review error", () 
   });
 });
 
+it.each([
+  ["RAKAZO_INPUT_ATTACHMENT_UNAVAILABLE", "Rakazo could not find one of the submitted files."],
+  ["RAKAZO_INPUT_ATTACHMENT_TOO_LARGE", "One of the submitted files exceeds the upload limit."],
+  ["RAKAZO_INPUT_ATTACHMENT_INTEGRITY", "Rakazo could not verify an uploaded file."],
+  [
+    "RAKAZO_INPUT_ATTACHMENT_COPY_UNVERIFIED",
+    "Rakazo could not verify the file copied to the workspace.",
+  ],
+])("reports %s as an input-file problem, not a provider failure", (code, summary) => {
+  const error = normalizeRunError(`${code}: /private/fixture.xlsx`);
+  expect(error).toMatchObject({ summary, details: expect.stringContaining("roster job") });
+  expect(error.details).not.toContain("/private/");
+  expect(error.recovery).toBeUndefined();
+});
+
 it("returns the provider's status and the message unwrapped from its envelope", () => {
   expect(normalizeRunError('403: {"error":{"message":"Weekly key limit exceeded"}}')).toMatchObject(
     { status: 403, providerMessage: "Weekly key limit exceeded" },

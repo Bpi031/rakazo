@@ -15,6 +15,7 @@ import {
   nextFence,
   PERSON_RUN_TRIGGERS,
   redactSecrets,
+  RunInputAttachmentError,
   truncatePlainText,
   userRunError,
 } from "@rakazo/core";
@@ -534,10 +535,11 @@ export async function retryRunSetup(
   // Only Recover brings this computer back, so the run ends now rather than starting it again.
   const recoveryRequired = computerNeedsRecovery(setupError);
   const diskTooLarge = setupError instanceof SandboxDiskTooLargeError;
+  const invalidInput = setupError instanceof RunInputAttachmentError;
   const setupMessage = redactSecrets(
     recoveryRequired
       ? computerRunError(setupError)
-      : userRunError(diskTooLarge ? setupError : failure),
+      : userRunError(diskTooLarge || invalidInput ? setupError : failure),
     runSecrets,
   );
   const reportedSetupError = sanitizedError(setupError, (text) => redactSecrets(text, runSecrets));
@@ -550,9 +552,12 @@ export async function retryRunSetup(
     setupError instanceof PausedTurnToolsUnavailableError ||
     setupError instanceof PausedTurnModelUnlistedError ||
     setupError instanceof VaultKeyUnavailableError;
-  // Computer recovery needs user action, and a task without authorization must end.
+  // Recovery, invalid attached inputs, and missing authorization require user action.
   const cannotContinue =
-    recoveryRequired || diskTooLarge || setupError instanceof RunOriginUnauthorizedError;
+    recoveryRequired ||
+    diskTooLarge ||
+    invalidInput ||
+    setupError instanceof RunOriginUnauthorizedError;
   // Named here, not left to the log context, so the line is found by run wherever it is written.
   const runFields = {
     "run.id": runId,

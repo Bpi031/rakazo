@@ -160,6 +160,114 @@ beforeEach(() => {
   service = new PolicyWorkflow({ prisma: prisma as unknown as PrismaClient, sandbox: { execute } });
 });
 afterEach(() => vi.unstubAllEnvs());
+
+function rejectHelper(message: string, code = 1) {
+  execute.mockImplementation(async function* () {
+    yield { type: "stdout", data: JSON.stringify({ error: message }) };
+    yield { type: "exit", code };
+  });
+}
+
+it.each([
+  [
+    "Policy workflow failed; inspect private evidence. No retry was made.",
+    "ROST_POLICY_FILE_UNAVAILABLE",
+  ],
+  ["Rost could not complete the policy check or review.", "ROST_POLICY_CHECK_FAILED"],
+  ["Review dependency changed", "ROST_POLICY_FILES_CHANGED"],
+])("returns a recoverable source review result for %s", async (message, code) => {
+  rejectHelper(message);
+  expect(await service.agent("run", "failed-file-review", input)).toMatchObject({
+    code,
+    error: expect.any(String),
+    policyApprovalGranted: false,
+    computeAllowanceGranted: false,
+    solveStarted: false,
+  });
+  expect(row).toBeNull();
+  expect(execute).toHaveBeenCalledOnce();
+});
+
+it("does not classify unknown or interrupted helper failures as a correctable file error", async () => {
+  rejectHelper("Rost could not complete the policy check or review.", 124);
+  await expect(service.agent("run", "interrupted-review", input)).rejects.toThrow();
+  rejectHelper("Unrecognized capture failure");
+  await expect(service.agent("run", "unknown-review", input)).rejects.toThrow();
+  expect(row).toBeNull();
+});
+
+it("reports an approved review with a missing file as unavailable and prevents adoption", async () => {
+  const review = await proposed();
+  await service.decide(actor, review.id, review.digest, "approve");
+  rejectHelper("Policy workflow failed; inspect private evidence. No retry was made.");
+  expect(
+    await service.agent("run", "status", { operation: "status", id: review.id }),
+  ).toMatchObject({
+    status: "verification_unavailable",
+    receipt: null,
+    policyApprovalGranted: false,
+    solveStarted: false,
+  });
+  expect(await service.agent("run", "apply", { operation: "apply", id: review.id })).toMatchObject({
+    status: "verification_unavailable",
+    adopted: false,
+    receipt: null,
+    policyApprovalGranted: false,
+    solveStarted: false,
+  });
+  expect(row!.status).toBe("approved");
+});
+
+it("does not replace a matching review when its files become unavailable during recheck", async () => {
+  const review = await proposed();
+  const saved = structuredClone(row);
+  const captureOnce = execute.getMockImplementation()!;
+  rejectHelper("Working directory is unavailable");
+  execute.mockImplementationOnce(captureOnce);
+  expect(await service.agent("run", "second-review", input)).toMatchObject({
+    id: review.id,
+    status: "verification_unavailable",
+    policyApprovalGranted: false,
+    solveStarted: false,
+  });
+  expect(row).toEqual(saved);
+});
+
+it.each(["review", "amendment_review"])(
+  "returns a recoverable result when %s uses the baseline as its candidate",
+  async (operation) => {
+    execute.mockImplementation(async function* () {
+      yield {
+        type: "stdout",
+        data: JSON.stringify({
+          error: "Keep the baseline unchanged; prepare a separate candidate file",
+        }),
+      };
+      yield { type: "exit", code: 1 };
+    });
+    const { purpose, ...paths } = input;
+    const request = {
+      ...paths,
+      operation,
+      policy: input.baseline,
+      ...(operation === "review"
+        ? { purpose }
+        : { changes: [{ ruleId: "quota", personId: "staff", action: "exclude" }] }),
+    };
+    const result = await service.agent("run", "bad-review", request);
+    expect(result).toMatchObject({
+      status: "candidate_required",
+      error: expect.stringContaining("separate"),
+      action: expect.stringContaining("policy_workflow current"),
+      policyApprovalGranted: false,
+      computeAllowanceGranted: false,
+      solveStarted: false,
+    });
+    expect(execute).not.toHaveBeenCalled();
+    expect(row).toBeNull();
+  },
+);
+
 it("manager chat starts no approval workflow for an ordinary unchanged-policy run", async () => {
   vi.stubEnv("ROST_POLICY_REVIEW_MODE", "manager_chat");
   expect(
@@ -217,9 +325,14 @@ it("records manager-message-bound source checks without inventing approval and a
     "disabled",
   );
   snapshot.candidate.sourceSha256 = "c".repeat(64);
-  await expect(
-    service.agent("later", "changed", { operation: "apply", id: result.id }),
-  ).rejects.toThrow();
+  expect(
+    await service.agent("later", "changed", { operation: "apply", id: result.id }),
+  ).toMatchObject({
+    status: "stale",
+    adopted: false,
+    policyApprovalGranted: false,
+    solveStarted: false,
+  });
 });
 it("supports selected person changes in chat without an extra approval or diagnosis gate", async () => {
   vi.stubEnv("ROST_POLICY_REVIEW_MODE", "manager_chat");

@@ -9,6 +9,7 @@ import { toComputerRef } from "../computers/screens/computer-support.js";
 import { readRostConflictStatus } from "../rost-conflict-status.js";
 import { managerRole, teamDigest } from "../teams/team-policy.js";
 import { memberScope } from "../teams/team-storage.js";
+import { PolicyFileRejection, policyFileRejection } from "./policy-file-rejection.js";
 import {
   amendmentDigest,
   amendmentHelper,
@@ -225,8 +226,13 @@ export class PolicyWorkflow {
       if (event.type === "exit") code = event.code;
     }
     const value = workflowResult.parse(JSON.parse(stdout));
-    if (code !== 0 || value.error)
+    if (code !== 0 || value.error) {
+      if (operation === "capture" || operation === "capture_amendment") {
+        const rejected = policyFileRejection(code, value.error);
+        if (rejected) throw rejected;
+      }
       throw new Error(typeof value.error === "string" ? value.error : "Policy workflow failed");
+    }
     return { value, computerId: bot.computerId };
   }
   private async load(actor: Actor, id: string, allowHistory = false) {
@@ -281,24 +287,31 @@ export class PolicyWorkflow {
     const { row, payload } = await this.load(actor, id);
     const now = Date.now();
     let status = row.expiresAt && row.expiresAt.getTime() <= now ? "expired" : row.status;
+    let fileRejection: PolicyFileRejection | undefined;
     if (status === "checked" && !managerChatPolicy()) status = "review_required";
     if (status === "approved" || status === "pending" || status === "checked") {
-      const fresh = await this.execute(
-        actor,
-        row.botId,
-        payload.review.kind === "relaxation"
-          ? {
-              ...payload.review.capture,
-              operation: "check_relaxation",
-              snapshot: payload.review.snapshot,
-            }
-          : payload.review.capture,
-      );
-      if (
-        fresh.computerId !== payload.review.computerId ||
-        teamDigest(fresh.value) !== teamDigest(payload.review.snapshot)
-      )
-        status = "stale";
+      try {
+        const fresh = await this.execute(
+          actor,
+          row.botId,
+          payload.review.kind === "relaxation"
+            ? {
+                ...payload.review.capture,
+                operation: "check_relaxation",
+                snapshot: payload.review.snapshot,
+              }
+            : payload.review.capture,
+        );
+        if (
+          fresh.computerId !== payload.review.computerId ||
+          teamDigest(fresh.value) !== teamDigest(payload.review.snapshot)
+        )
+          status = "stale";
+      } catch (error) {
+        if (!(error instanceof PolicyFileRejection)) throw error;
+        fileRejection = error;
+        status = error.code === "ROST_POLICY_FILES_CHANGED" ? "stale" : "verification_unavailable";
+      }
     }
     return {
       id,
@@ -327,7 +340,10 @@ export class PolicyWorkflow {
             ? payload.review.kind === "relaxation"
               ? "Exact native relaxation approved. Use policy_workflow apply with this ID; never manufacture a decision JSON. No added runtime or roster delivery authority."
               : "Exact source/input revision approved. Recheck this receipt before use; preserve any separately confirmed policy contract. Use only a separately authorized, unused numerical allowance. Never reuse this receipt for altered bytes or a relaxation ledger."
-            : "Use the authenticated manager review card; do not ask for repeated chat consent or invent approval.",
+            : status === "stale"
+              ? "The exact source, inputs or runtime changed. Check the current revision; do not adopt stale evidence or restart a solve."
+              : "Use the authenticated manager review card; do not ask for repeated chat consent or invent approval.",
+      ...fileRejection?.agentResult(),
     };
   }
   /** Browser-only authenticated boundary. Never offered as a model tool. */
@@ -427,6 +443,7 @@ export class PolicyWorkflow {
           continue;
         const status = await this.status(actor, row.id);
         if (status.status === "approved") return { ...status, reusedApproval: true };
+        if (status.status === "verification_unavailable" || "code" in status) return status;
         return {
           ...status,
           action:
@@ -452,6 +469,15 @@ export class PolicyWorkflow {
     };
   }
   async agent(runId: string, effectKey: string, raw: unknown) {
+    try {
+      return await this.agentOperation(runId, effectKey, raw);
+    } catch (error) {
+      if (error instanceof PolicyFileRejection) return error.agentResult();
+      throw error;
+    }
+  }
+
+  private async agentOperation(runId: string, effectKey: string, raw: unknown) {
     const parsed = policyWorkflowInput.safeParse(raw);
     if (!parsed.success)
       return {
@@ -471,11 +497,26 @@ export class PolicyWorkflow {
       return this.current(actor, run.botId, input.policy, input.workingDirectory);
     if (!["user", "follow_up"].includes(run.trigger))
       throw new Error("Diagnosis/review requires a direct user request, not a timer");
+    if (
+      (input.operation === "review" || input.operation === "amendment_review") &&
+      input.baseline === input.policy
+    )
+      return {
+        status: "candidate_required",
+        error: "Baseline and candidate must be separate files.",
+        action:
+          "Keep the baseline unchanged. For an unchanged policy, use policy_workflow current. For a policy change, save the proposed changes in a separate .rost file and submit both paths for review. No solve was started.",
+        policyApprovalGranted: false,
+        computeAllowanceGranted: false,
+        solveStarted: false,
+      };
     if (input.operation === "apply") {
       const { row, payload } = await this.load(actor, input.id);
       if (row.botId !== run.botId) throw new Error("Exact owned policy required");
       if (payload.review.kind !== "relaxation") {
         const live = await this.status(actor, input.id);
+        if (live.status === "stale" || live.status === "verification_unavailable")
+          return { ...live, adopted: false, backgroundSupported: false };
         const checked =
           managerChatPolicy() && live.status === "checked" && payload.review.managerRequest;
         if (!checked && (live.status !== "approved" || payload.receipt?.decision !== "approve"))
@@ -901,6 +942,7 @@ export class PolicyWorkflow {
       const live = await this.status(actor, row.id);
       if ((chat ? ["checked"] : ["approved", "pending"]).includes(live.status))
         return { ...live, reusedApproval: live.status === "approved", reusedReview: true };
+      if (live.status === "stale" || live.status === "verification_unavailable") return live;
     }
     const review = {
       capture,

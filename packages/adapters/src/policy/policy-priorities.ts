@@ -21,6 +21,7 @@ import {
 } from "../managed-workspace.js";
 import { readManagedRuntimeAsset } from "../storage/managed-runtime-assets.js";
 import { teamDigest } from "../teams/team-policy.js";
+import { PolicyFileRejection, policyFileRejection } from "./policy-file-rejection.js";
 
 const relative = z
   .string()
@@ -554,6 +555,10 @@ export class PriorityService {
     if (status !== 0 || value.error) {
       const diagnostic = priorityDiagnostic.safeParse(value);
       if (status === 1 && diagnostic.success) throw new PriorityInspectionError(diagnostic.data);
+      if (input.operation === "inspect" || input.operation === "review") {
+        const rejected = policyFileRejection(status, value.error);
+        if (rejected) throw rejected;
+      }
       throw new Error(
         typeof value.error === "string" ? value.error.slice(0, 300) : "Rost rule review failed",
       );
@@ -790,7 +795,8 @@ export class PriorityService {
     try {
       return await this.agentOperation(runId, args);
     } catch (error) {
-      if (error instanceof PriorityInspectionError) return error.agentResult();
+      if (error instanceof PriorityInspectionError || error instanceof PolicyFileRejection)
+        return error.agentResult();
       throw error;
     }
   }

@@ -13,7 +13,11 @@ import { approvalPausedToolResult, terminatingToolResult } from "./approvals/app
 import { CodexProtocolRuntime } from "./codex-protocol.mjs";
 import { validateCodexQuestion } from "./codex-question-validation.js";
 import { managedModelPhase } from "./codex-transport.mjs";
-import { NativeAttemptLostError, NativeSessionBusyError } from "./native-control.js";
+import {
+  NativeAttemptLostError,
+  NativeFileObservationRejected,
+  NativeSessionBusyError,
+} from "./native-control.js";
 
 const valid = () => ({
   question: "Review these decisions",
@@ -504,6 +508,52 @@ describe("native session lifecycle", () => {
     expect(f.finished).toEqual([expect.objectContaining({ completed: true, turnId: "review" })]);
     expect(f.sent.filter((event) => event.method === "review/start")).toHaveLength(1);
     expect(f.sent.some((event) => event.method === "turn/start")).toBe(false);
+  });
+
+  it("continues a read-only review with remaining files and labels incomplete evidence", async () => {
+    const f = reviewScenario([reviewEntered, reviewAuxiliaryStart, reviewExited, reviewDone]);
+    vi.mocked(f.request.nativeControl.tool)
+      .mockResolvedValueOnce({
+        files: [{ path: "workspace/missing.cnl" }, { path: "workspace/policy.rost" }],
+      })
+      .mockRejectedValueOnce(new NativeFileObservationRejected())
+      .mockResolvedValueOnce({ path: "workspace/policy.rost", text: "fixture baseline" });
+    await f.run();
+    const review = JSON.stringify(f.sent.find((event) => event.method === "review/start"));
+    expect(review).toContain("fixture baseline");
+    expect(review).not.toContain("workspace/missing.cnl");
+    expect(f.events.at(-2)).toEqual({
+      type: "text",
+      text: expect.stringMatching(/partial review.*source files/is),
+    });
+    expect(f.events.at(-1)).toEqual({ type: "done" });
+  });
+
+  it("does not open a partial review if file capture loses its native lease", async () => {
+    const f = reviewScenario([]);
+    vi.mocked(f.request.nativeControl.tool)
+      .mockResolvedValueOnce({ files: [{ path: "workspace/policy.rost" }] })
+      .mockRejectedValueOnce(new NativeAttemptLostError());
+    await expect(f.run()).rejects.toBeInstanceOf(NativeAttemptLostError);
+    expect(f.sent.some((event) => event.method === "review/start")).toBe(false);
+  });
+
+  it("omits a capture over the review limit without dropping smaller files", async () => {
+    const f = reviewScenario([reviewEntered, reviewExited, reviewDone]);
+    vi.mocked(f.request.nativeControl.tool)
+      .mockResolvedValueOnce({
+        files: [{ path: "workspace/large.cnl" }, { path: "workspace/policy.rost" }],
+      })
+      .mockResolvedValueOnce({ path: "workspace/large.cnl", text: "x".repeat(64000) })
+      .mockResolvedValueOnce({ path: "workspace/policy.rost", text: "fixture baseline" });
+    await f.run();
+    const review = JSON.stringify(f.sent.find((event) => event.method === "review/start"));
+    expect(review).toContain("fixture baseline");
+    expect(review).not.toContain("workspace/large.cnl");
+    expect(f.events.at(-2)).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("Partial review:"),
+    });
   });
 
   it("does not tolerate an unrelated start before the inline review enters review mode", async () => {

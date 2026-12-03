@@ -47,6 +47,14 @@ export class NativeSessionBusyError extends Error {
     this.name = "NativeSessionBusyError";
   }
 }
+
+export class NativeFileObservationRejected extends Error {
+  constructor() {
+    super("Private workspace observation rejected");
+    this.name = "NativeFileObservationRejected";
+  }
+}
+
 export class NativeControl {
   constructor(
     private db: PrismaClient,
@@ -390,6 +398,11 @@ export class NativeControl {
       if (e.type === "exit") code = e.code;
     }
     const result = JSON.parse(stdout);
+    if (
+      code === 1 &&
+      result?.error === "Private file observation rejected; inspect exact path, source and limits"
+    )
+      throw new NativeFileObservationRejected();
     if (code !== 0 || result.error) throw new Error("Private workspace observation rejected");
     await this.owned(actor, botId);
     return result;
@@ -405,9 +418,14 @@ export class NativeControl {
           ? { operation: "read", path: args.path }
           : null;
     if (!input) throw new Error("Read-only native tool denied");
-    const result = await this.files(actor, run.botId, input);
-    await this.actor(attempt);
-    return result;
+    try {
+      const result = await this.files(actor, run.botId, input);
+      await this.actor(attempt);
+      return result;
+    } catch (error) {
+      if (error instanceof NativeFileObservationRejected) await this.actor(attempt);
+      throw error;
+    }
   }
   async receipt(attempt: NativeAttempt, raw: unknown) {
     const claim = CompletionReceipt.parse(raw);

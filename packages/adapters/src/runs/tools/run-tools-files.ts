@@ -1,6 +1,10 @@
-import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
+import {
+  isSandboxProviderOutage,
+  SandboxFileTooLargeError,
+  SecretStoreUnavailableError,
+} from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
-import { ATTACHMENT_MAX_BYTES } from "@rakazo/contracts";
+import { ATTACHMENT_MAX_BYTES, attachmentSizeLabel } from "@rakazo/contracts";
 import {
   inferAttachmentMimeType,
   isBackgroundRunTrigger,
@@ -215,6 +219,12 @@ export const fileTools: ToolHandlers = {
       await recordComputerAction(ctx, call, "attach_file", filePath, { error });
       return call.finish({ error, path: filePath });
     };
+    const expectedSha256 = call.args.expectedSha256;
+    if (
+      expectedSha256 !== undefined &&
+      (typeof expectedSha256 !== "string" || !/^[a-f0-9]{64}$/i.test(expectedSha256))
+    )
+      return fail("Use the 64-character SHA-256 from the saved-file readback receipt.");
     const read = await readWorkspaceFile(ctx, call, filePath);
     if ("error" in read) return fail(read.error);
     try {
@@ -230,6 +240,7 @@ export const fileTools: ToolHandlers = {
         { botId: bot.id, groupId: await artifactGroupId(ctx) },
         {
           name: typeof call.args.name === "string" ? call.args.name : undefined,
+          expectedSha256,
           description:
             typeof call.args.description === "string" ? call.args.description : undefined,
         },
@@ -270,18 +281,27 @@ export async function readWorkspaceFile(
 ): Promise<{ error: string } | { bytes: Uint8Array }> {
   const { deps, bot, context } = ctx;
   if (!deps.artifacts) return { error: "artifact storage unavailable" };
+  if (!inferAttachmentMimeType(filePath)) return { error: "unsupported attachment type" };
+  const maxBytes = deps.maxUploadSizeBytes ?? ATTACHMENT_MAX_BYTES;
+  const tooLarge = { error: `file exceeds the ${attachmentSizeLabel(maxBytes)} attachment limit` };
+  context.signal.throwIfAborted();
+  const computer = await ctx.computer.get("tool", call.name);
   let bytes: Uint8Array;
   try {
     bytes = await deps.sandbox.readFile(
-      await ctx.computer.get("tool", call.name),
+      computer,
       resolveBotWorkspacePath(ctx.computer.mode, bot.id, filePath),
       context,
-      { maxBytes: deps.maxUploadSizeBytes ?? ATTACHMENT_MAX_BYTES },
+      { maxBytes },
     );
-  } catch {
+  } catch (error) {
+    context.signal.throwIfAborted();
+    if (error instanceof SandboxFileTooLargeError) return tooLarge;
+    if (isSandboxProviderOutage(error)) throw error;
     return { error: "file not found or unreadable" };
   }
-  if (!inferAttachmentMimeType(filePath)) return { error: "unsupported attachment type" };
+  context.signal.throwIfAborted();
+  if (bytes.byteLength > maxBytes) return tooLarge;
   return { bytes };
 }
 
@@ -295,7 +315,7 @@ export async function saveWorkspaceFile(
   filePath: string,
   bytes: Uint8Array,
   owner: { botId: string; groupId?: string },
-  meta: { name?: string; description?: string } = {},
+  meta: { name?: string; description?: string; expectedSha256?: string } = {},
   onAttached?: (tx: Prisma.TransactionClient, artifact: Artifact) => Promise<void>,
 ): Promise<{ artifactId: string; block: AttachmentBlock }> {
   const { deps, run } = ctx;
@@ -318,6 +338,7 @@ export async function saveWorkspaceFile(
       operationId: call.executionId,
       name: meta.name,
       description: meta.description,
+      expectedSha256: meta.expectedSha256,
       onAttached,
     },
   );

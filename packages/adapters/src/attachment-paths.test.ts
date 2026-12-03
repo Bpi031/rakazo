@@ -24,7 +24,17 @@ function fixture(change: Record<string, unknown> = {}) {
     ...change,
   };
   const findMany = vi.fn(async () => [row]);
-  const writeFile = vi.fn(async (..._args: unknown[]) => {});
+  const files = new Map<string, Uint8Array>();
+  const readFile = vi.fn(async (_computer: ComputerRef, path: string) => {
+    const data = files.get(path);
+    if (!data) throw new Error("sandbox file read failed: 404");
+    return data;
+  });
+  const writeFile = vi.fn(
+    async (_computer: ComputerRef, file: { path: string; content: Uint8Array }) => {
+      files.set(file.path, file.content);
+    },
+  );
   const context = {
     spaceId: "space",
     userId: "owner",
@@ -37,15 +47,105 @@ function fixture(change: Record<string, unknown> = {}) {
     row,
     bytes,
     writeFile,
+    readFile,
+    files,
     findMany,
     context,
     deps: {
       prisma: { artifact: { findMany } },
       artifacts: { get: vi.fn(async () => bytes) },
-      sandbox: { writeFile },
+      sandbox: { writeFile, readFile },
     } as unknown as Parameters<typeof materializeCurrentTurnFiles>[0],
   };
 }
+
+function block(row: ReturnType<typeof fixture>["row"]) {
+  return {
+    kind: "file" as const,
+    artifactId: row.id,
+    name: row.name,
+    size: row.size,
+    mimeType: row.mimeType,
+  };
+}
+
+it("checks every current attachment exists before writing any file", async () => {
+  const f = fixture();
+  const start = vi.fn(computer);
+  await expect(
+    materializeCurrentTurnFiles(
+      f.deps,
+      [block(f.row), { ...block(f.row), artifactId: "unavailable" }],
+      { context: f.context, computer: start, computerMode: "dedicated" },
+    ),
+  ).rejects.toThrow("RAKAZO_INPUT_ATTACHMENT_UNAVAILABLE");
+  expect(start).not.toHaveBeenCalled();
+  expect(f.writeFile).not.toHaveBeenCalled();
+});
+
+it("rejects a managed copy when saved bytes do not match the upload", async () => {
+  const f = fixture();
+  f.writeFile.mockImplementationOnce(async (_computer, file) => {
+    f.files.set(file.path, new Uint8Array([0, 75, 3, 4]));
+  });
+  await expect(
+    materializeCurrentTurnFiles(f.deps, [block(f.row)], {
+      context: f.context,
+      computer,
+      computerMode: "dedicated",
+    }),
+  ).rejects.toThrow("RAKAZO_INPUT_ATTACHMENT_COPY_UNVERIFIED");
+  expect(f.writeFile).toHaveBeenCalledOnce();
+  expect(f.readFile).toHaveBeenCalledTimes(2);
+});
+
+it("checks all attachment sizes before fetching or copying any input", async () => {
+  const f = fixture();
+  const oversized = { ...f.row, id: "second", size: 1025 };
+  f.findMany.mockResolvedValue([f.row, oversized]);
+  const start = vi.fn(computer);
+  await expect(
+    materializeCurrentTurnFiles(
+      { ...f.deps, maxUploadSizeBytes: 1024 },
+      [block(f.row), block(oversized)],
+      { context: f.context, computer: start, computerMode: "dedicated" },
+    ),
+  ).rejects.toThrow("RAKAZO_INPUT_ATTACHMENT_TOO_LARGE");
+  expect(start).not.toHaveBeenCalled();
+  expect(f.deps.artifacts.get).not.toHaveBeenCalled();
+});
+
+it("reports missing stored bytes as an unavailable upload without exposing the storage path", async () => {
+  const f = fixture();
+  vi.mocked(f.deps.artifacts.get).mockRejectedValueOnce(
+    Object.assign(new Error("/private/fixture.xlsx"), { code: "ENOENT" }),
+  );
+  const result = materializeCurrentTurnFiles(f.deps, [block(f.row)], {
+    context: f.context,
+    computer,
+    computerMode: "dedicated",
+  });
+  await expect(result).rejects.toThrow("RAKAZO_INPUT_ATTACHMENT_UNAVAILABLE");
+  await expect(result).rejects.not.toThrow("/private/");
+  expect(f.writeFile).not.toHaveBeenCalled();
+});
+
+it("reuses only an existing managed copy that matches the stored upload", async () => {
+  const f = fixture();
+  const path = "workspace/inputs/uploads/upload-1.xlsx";
+  const inputs = { context: f.context, computer, computerMode: "dedicated" as const };
+  f.files.set(path, new Uint8Array([0, 75, 3, 4]));
+  await expect(materializeCurrentTurnFiles(f.deps, [block(f.row)], inputs)).resolves.toHaveLength(
+    1,
+  );
+  expect(f.writeFile).toHaveBeenCalledOnce();
+  await expect(materializeCurrentTurnFiles(f.deps, [block(f.row)], inputs)).resolves.toHaveLength(
+    1,
+  );
+  expect(f.writeFile).toHaveBeenCalledOnce();
+  expect(f.files.get(path)).toEqual(f.bytes);
+  expect(f.deps.artifacts.get).toHaveBeenCalledOnce();
+});
 
 it("stages owned dedicated uploads directly into the report-compatible workspace using artifact IDs", async () => {
   const f = fixture();

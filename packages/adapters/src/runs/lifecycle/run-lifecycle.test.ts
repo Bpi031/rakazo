@@ -10,7 +10,7 @@ import {
   COMPUTER_RECOVERY_REQUIRED_ERROR,
   COMPUTER_START_FAILED_ERROR,
 } from "@rakazo/contracts";
-import { normalizeRunError } from "@rakazo/core";
+import { normalizeRunError, RunInputAttachmentError } from "@rakazo/core";
 import { databaseOutage } from "@rakazo/db";
 import type { TestSink } from "@rakazo/logging";
 import { createLogger, createTestSink, installLogger } from "@rakazo/logging";
@@ -245,6 +245,16 @@ describe("retrying a run whose setup failed", () => {
     });
     expect(failed.runError).toBe(RETRYING);
     expect(failed.priorAttempts).toHaveBeenCalledOnce();
+  });
+
+  it("ends setup for an unavailable input attachment without retrying or switching models", async () => {
+    const failed = await retry(new RunInputAttachmentError("RAKAZO_INPUT_ATTACHMENT_UNAVAILABLE"));
+    expect(failed.ended?.outcome).toBe("failed");
+    expect(normalizeRunError(failed.failedWith!)).toMatchObject({
+      summary: "Rakazo could not find one of the submitted files.",
+    });
+    expect(failed.requeueRun).not.toHaveBeenCalled();
+    expect(failed.priorAttempts).not.toHaveBeenCalled();
   });
 
   it.each([
