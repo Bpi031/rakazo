@@ -1,10 +1,10 @@
-import { ChatMarkdown } from "@rakazo/chat-ui/web";
 import type { QuestionForm } from "@rakazo/contracts";
 import { validateQuestionAnswer } from "@rakazo/contracts";
 import { OptionSelect } from "@rakazo/ui-web";
 import { ArrowRight, CircleHelp, X } from "lucide-react";
 import { useId, useState } from "react";
 import { useSave } from "../lib/query/query";
+import { QuestionFormPrompt } from "./QuestionFormPrompt";
 
 export function QuestionFormCard({
   question,
@@ -57,7 +57,7 @@ export function QuestionFormCard({
     >
       <header className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1 text-body leading-relaxed">
-          <ChatMarkdown>{question}</ChatMarkdown>
+          <QuestionFormPrompt question={question} />
         </div>
         <button
           type="button"

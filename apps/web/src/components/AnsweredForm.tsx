@@ -1,6 +1,6 @@
-import { ChatMarkdown } from "@rakazo/chat-ui/web";
 import type { QuestionForm } from "@rakazo/contracts";
 import { validateQuestionAnswer } from "@rakazo/contracts";
+import { QuestionFormPrompt } from "./QuestionFormPrompt";
 
 export function answeredFields(form: QuestionForm, answer: string) {
   try {
@@ -28,7 +28,7 @@ export function AnsweredForm({
       className="w-full min-w-0 max-w-3xl space-y-3 rounded-lg border border-border p-4"
     >
       <div className="min-w-0 text-body leading-relaxed">
-        <ChatMarkdown>{question}</ChatMarkdown>
+        <QuestionFormPrompt question={question} />
       </div>
       {fields ? (
         <dl className="divide-y divide-border/60 border-t border-border/60 text-body">

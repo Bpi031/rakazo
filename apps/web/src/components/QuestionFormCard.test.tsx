@@ -34,9 +34,7 @@ async function render(
   document.body.append(host);
   root = createQueryRoot(host);
   await act(async () =>
-    root.render(
-      <QuestionFormCard question={question} form={value} onAnswer={onAnswer} />,
-    ),
+    root.render(<QuestionFormCard question={question} form={value} onAnswer={onAnswer} />),
   );
 }
 const button = (text: string) =>
@@ -96,6 +94,18 @@ it("waits quietly with no defaults and accepts a deliberate zero", async () => {
     schema: "rakazo/question-answer/v1",
     values: { kind: "Keep", cost: 0, date: "2026-11-01" },
   });
+});
+
+it("shows compact decision headings as a list before the form is answered", async () => {
+  const onAnswer = vi.fn(async (_answer: string) => {});
+  await render(
+    onAnswer,
+    form,
+    "Review: 1. **Coverage**: confirm quota. 2. **Dates**: check `May`.",
+  );
+  expect(host.querySelectorAll("header ol > li")).toHaveLength(2);
+  expect(host.querySelector("header code")?.textContent).toBe("May");
+  expect(onAnswer).not.toHaveBeenCalled();
 });
 it("never treats a failed submission as answered", async () => {
   const answer = vi.fn(async () => {

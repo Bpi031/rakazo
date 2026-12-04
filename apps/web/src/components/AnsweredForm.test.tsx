@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { act } from "react";
+
 import type { QuestionForm } from "@rakazo/contracts";
+import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it } from "vitest";
 import { AnsweredForm, answeredFields } from "./AnsweredForm";
+import { questionFormMarkdown } from "./QuestionFormPrompt";
 
 const form = {
   schema: "rakazo/question-form/v1" as const,
@@ -74,4 +76,38 @@ it("renders Markdown comparison details but leaves recorded labels and free-text
   expect(host.querySelector("dd")?.textContent).toBe(note);
   expect(host.querySelector("dd em, dd strong")).toBeNull();
   await act(async () => root.unmount());
+});
+
+it("renders archived compact questions as a list with code and nested facts", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const question =
+    "Confirm three decisions: 1. **Coverage**: Keep the current target. " +
+    "2. **Boundary**: Compare `earlier` and `later`. " +
+    "3. **Leave sources**: - Spreadsheet: `day 4` - Form: `day 6`";
+  await act(async () =>
+    root.render(<AnsweredForm question={question} form={form} answer={answer} />),
+  );
+  expect(Array.from(host.querySelectorAll("ol > li strong"), (el) => el.textContent)).toEqual([
+    "Coverage",
+    "Boundary",
+    "Leave sources",
+  ]);
+  expect(Array.from(host.querySelectorAll("ol > li > ul > li"), (el) => el.textContent)).toEqual([
+    "Spreadsheet: day 4",
+    "Form: day 6",
+  ]);
+  expect(host.querySelector("code")?.textContent).toBe("earlier");
+  expect(host.querySelector("dd")?.textContent).toBe("Respect mandatory restrictions");
+  await act(async () => root.unmount());
+});
+
+it.each([
+  "Review 1. **this example** and 2. **the next one** in the same sentence.",
+  "Check the literal `example: 1. **A** 2. **B**` before answering.",
+  "Items: 1. **Coverage** and 3. **Leave**",
+  "Details:\n\n1. **Coverage**\n2. **Leave**",
+])("keeps ordinary Markdown unchanged: %s", (question) => {
+  expect(questionFormMarkdown(question)).toBe(question);
 });
