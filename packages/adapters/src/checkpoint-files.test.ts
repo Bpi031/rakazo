@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmod,
@@ -536,24 +536,39 @@ it.skipIf(process.platform === "win32")(
     await mkdir(workspace);
     const bytes = Buffer.alloc(120_000, 203);
     await writeFile(workbook, bytes);
+    await mkdir(path.join(workspace, ".git"));
+    await writeFile(path.join(workspace, ".git", "index"), "saved staging metadata");
+    const lock = path.join(workspace, ".git", "index.lock");
+    await writeFile(lock, "transient Git lock");
     const execute = vi.fn<SandboxProvider["execute"]>(async function* (_computer, request) {
       const helper = request.argv[3]!.replace(
         "ROOT = '/home/rakazo/workspace'",
         `ROOT = ${JSON.stringify(workspace)}`,
       );
-      yield {
-        type: "stdout",
-        data: execFileSync("python3", ["-I", "-c", helper, request.argv[4]!], {
-          encoding: "utf8",
-        }),
-      };
-      yield { type: "exit", code: 0 };
+      const process = spawnSync("python3", ["-I", "-c", helper, request.argv[4]!], {
+        encoding: "utf8",
+      });
+      if (process.error) throw process.error;
+      yield { type: "stdout", data: process.stdout };
+      yield { type: "exit", code: process.status ?? 1 };
     });
     const service = new CheckpointFiles({ sandbox: { execute }, dataDir });
     const snapshot = await service.capture(actor, "bot", computer);
+    expect(snapshot.entries.map((entry) => entry.path)).not.toContain(".git/index.lock");
+    expect(await readFile(lock, "utf8")).toBe("transient Git lock");
     await writeFile(workbook, "changed");
     await service.restore(actor, "bot", computer, snapshot, "dedicated", 5);
     expect(await readFile(workbook)).toEqual(bytes);
+    expect(await readFile(path.join(workspace, ".git", "index"), "utf8")).toBe(
+      "saved staging metadata",
+    );
+    await expect(lstat(lock)).rejects.toMatchObject({ code: "ENOENT" });
+    await mkdir(path.join(workspace, "linked"));
+    await writeFile(path.join(workspace, "linked", ".git"), "gitdir: ../separate-metadata\n");
+    await expect(service.assertStandaloneGit(actor, "bot", computer, "dedicated")).rejects.toThrow(
+      /standalone Git/i,
+    );
+    await expect(service.capture(actor, "bot", computer)).rejects.toThrow(/standalone Git/i);
   },
 );
 

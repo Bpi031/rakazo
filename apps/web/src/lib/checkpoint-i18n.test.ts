@@ -70,6 +70,9 @@ it("uses plain fallback text without looking up missing messages in Lingui", () 
 it("distinguishes a stale copy, blocked recovery and internal failure", () => {
   i18n.activate("en");
   expect(checkpointHttpError("CHECKPOINT_STALE", "private")).toBe(checkpointCopy().stale);
+  expect(checkpointHttpError("CHECKPOINT_GIT_LAYOUT", "private Git path")).toBe(
+    checkpointCopy().gitLayout,
+  );
   expect(checkpointHttpError("CHECKPOINT_RECOVERY_BLOCKED", "private")).toBe(
     checkpointCopy().blocked,
   );

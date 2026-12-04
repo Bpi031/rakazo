@@ -28,6 +28,10 @@ describe.skipIf(!url)("Native session contention with isolated PostgreSQL", () =
           fn({
             $executeRaw: tx.$executeRaw.bind(tx),
             agentWorkbenchRecord: tx.agentWorkbenchRecord,
+            message: {
+              findFirst: async ({ select }: { select: { seq?: boolean } }) =>
+                select.seq ? { seq: 1 } : null,
+            },
             thread: {
               findFirstOrThrow: async () => ({
                 historyCompactionGeneration: generation,
@@ -39,6 +43,7 @@ describe.skipIf(!url)("Native session contention with isolated PostgreSQL", () =
             run: {
               updateMany: async () => ({ count: 1 }),
               findUniqueOrThrow: async ({ where }: { where: { id: string } }) => ({
+                id: where.id,
                 status: states.get(where.id),
               }),
             },

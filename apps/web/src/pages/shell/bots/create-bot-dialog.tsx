@@ -1,5 +1,5 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { BotAvatarSet } from "@rakazo/contracts";
+import type { BotAvatarSet, ComputerMode } from "@rakazo/contracts";
 import { BOT_NAME_MAX_LENGTH } from "@rakazo/contracts";
 import {
   newBotLook,
@@ -22,10 +22,12 @@ import { useSave } from "../../../lib/query/query";
 import type { RpcClient } from "../../../lib/query/rpc";
 import { errorText } from "../../../lib/query/user-error";
 import { BotLookPicker } from "./avatar-studio-popover";
+import { ComputerModePicker } from "./computer-mode-picker";
 
 export interface CreateBotDialogInput {
   name: string;
   color: string;
+  computerMode?: ComputerMode;
   /** Reserve the logo preview's persistent seed through creation and retries. */
   id?: string;
   /** The organic family the preview drew; omitted when a studio shape is picked. */
@@ -35,17 +37,20 @@ export interface CreateBotDialogInput {
 /** Mounted only while open; the parent unmounts it from `onCancel` or after `onCreate`. */
 export function CreateBotDialog({
   avatarSet,
+  defaultComputerMode = "team",
   onCancel,
   onCreate,
 }: {
   /** The account's set: the server gives it to the new bot, so the preview draws it too. */
   avatarSet: BotAvatarSet;
+  defaultComputerMode?: ComputerMode;
   onCancel: () => void;
   onCreate: (input: CreateBotDialogInput, client: RpcClient) => Promise<void>;
 }) {
   const { t } = useLingui();
   const nameRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState("");
+  const [computerMode, setComputerMode] = useState<ComputerMode>();
   const [look, setLook] = useState(newBotLook);
   const identity = newBotPreviewIdentity(avatarSet, look);
   // Creating the bot closes this dialog, so a success keeps it held.
@@ -56,7 +61,11 @@ export function CreateBotDialog({
 
   function create() {
     if (!trimmed || submitting) return;
-    save.run({ name: trimmed, ...newBotLookInput(avatarSet, look) });
+    save.run({
+      name: trimmed,
+      ...newBotLookInput(avatarSet, look),
+      ...(computerMode ? { computerMode } : {}),
+    });
   }
 
   return (
@@ -114,6 +123,11 @@ export function CreateBotDialog({
             onChange={(color, picked) => {
               setLook((current) => ({ ...current, color, identity: picked ?? current.identity }));
             }}
+          />
+          <ComputerModePicker
+            value={computerMode ?? defaultComputerMode}
+            onChange={setComputerMode}
+            disabled={submitting}
           />
           <DialogFooter>
             <Button type="button" variant="outline" disabled={submitting} onClick={onCancel}>

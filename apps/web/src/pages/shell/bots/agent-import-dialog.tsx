@@ -1,5 +1,5 @@
 import { Trans } from "@lingui/react/macro";
-import type { Bot } from "@rakazo/contracts";
+import type { Bot, ComputerMode } from "@rakazo/contracts";
 import { Dialog, DialogContent, DialogTitle } from "@rakazo/ui-web";
 import { useRef } from "react";
 import { AgentImportForm } from "./agent-import";
@@ -7,9 +7,11 @@ import { AgentImportForm } from "./agent-import";
 /** The import in its own dialog: it makes a new bot, so it belongs to no open bot's panel. */
 export function AgentImportDialog({
   onClose,
+  defaultComputerMode,
   onCreated,
 }: {
   onClose: () => void;
+  defaultComputerMode?: ComputerMode;
   onCreated: (bot: Bot) => void;
 }) {
   const creating = useRef(false);
@@ -33,6 +35,7 @@ export function AgentImportDialog({
           <Trans>Import an agent</Trans>
         </DialogTitle>
         <AgentImportForm
+          defaultComputerMode={defaultComputerMode}
           onClose={onClose}
           onCreated={onCreated}
           onCreatingChange={(next) => {

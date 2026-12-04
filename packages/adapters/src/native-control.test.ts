@@ -43,10 +43,18 @@ function fixture() {
         checkpointBlocked: false,
       })),
     },
+    message: {
+      findFirst: vi.fn(async ({ select }: { select: { seq?: boolean } }) =>
+        select.seq ? { seq: 1 } : null,
+      ),
+    },
     run: {
-      findUniqueOrThrow: vi.fn(async ({ select }: { select?: unknown }) => ({
-        status: select ? liveStatus : priorStatus,
-      })),
+      findUniqueOrThrow: vi.fn(
+        async ({ where, select }: { where: { id: string }; select?: unknown }) => ({
+          id: where.id,
+          status: select ? liveStatus : priorStatus,
+        }),
+      ),
       updateMany: vi.fn(
         async ({
           where,
@@ -435,8 +443,16 @@ it("keeps native session identities separate for two bots on the same Computer",
         checkpointBlocked: false,
       })),
     },
+    message: {
+      findFirst: vi.fn(async ({ select }: { select: { seq?: boolean } }) =>
+        select.seq ? { seq: 1 } : null,
+      ),
+    },
     run: {
-      findUniqueOrThrow: vi.fn(async () => ({ status: "completed" })),
+      findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => ({
+        id: where.id,
+        status: "completed",
+      })),
       updateMany: vi.fn(async () => ({ count: 1 })),
     },
     agentWorkbenchRecord: {

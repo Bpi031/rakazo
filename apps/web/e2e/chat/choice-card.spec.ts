@@ -31,17 +31,15 @@ test("onboarding choices show borderless rows in both themes", async ({ page }, 
   await captureScreenshot(page, testInfo, "onboarding-choice-rows-answered");
 });
 
-test("renders tappable choice buttons and submits the offered action id", async ({
-  page,
-}, testInfo) => {
+test("renders selectable choices and submits the offered action id", async ({ page }, testInfo) => {
   const stamp = Date.now();
   await signup(page, `choice-card-${stamp}@rakazo.test`, "password12", "Choice Card");
   await completeOnboarding(page);
 
   const botId = activeBotId(page);
-  const composer = page.getByPlaceholder(/Message/);
+  const composer = page.getByRole("combobox", { name: /Message/ });
   await composer.fill("pick from these cities with tappable choices");
-  await page.keyboard.press("Enter");
+  await composer.press("Enter");
 
   await expect
     .poll(
@@ -63,18 +61,19 @@ test("renders tappable choice buttons and submits the offered action id", async 
   }
   await expect(prompt).toBeVisible({ timeout: 15_000 });
 
-  const berlin = page.getByRole("button", { name: "Berlin", exact: true });
-  const seoul = page.getByRole("button", { name: "Seoul", exact: true });
-  const toronto = page.getByRole("button", { name: "Toronto", exact: true });
-  const lisbon = page.getByRole("button", { name: "Lisbon", exact: true });
+  const choiceCard = page.getByTestId("choice-question-card");
+  const berlin = choiceCard.getByRole("radio", { name: "Berlin", exact: true });
+  const seoul = choiceCard.getByRole("radio", { name: "Seoul", exact: true });
+  const toronto = choiceCard.getByRole("radio", { name: "Toronto", exact: true });
+  const lisbon = choiceCard.getByRole("radio", { name: "Lisbon", exact: true });
   await expect(berlin).toBeVisible();
   await expect(seoul).toBeVisible();
   await expect(toronto).toBeVisible();
   await expect(lisbon).toBeVisible();
 
-  const berlinBox = await berlin.boundingBox();
-  const seoulBox = await seoul.boundingBox();
-  const torontoBox = await toronto.boundingBox();
+  const berlinBox = await berlin.locator("xpath=..").boundingBox();
+  const seoulBox = await seoul.locator("xpath=..").boundingBox();
+  const torontoBox = await toronto.locator("xpath=..").boundingBox();
   expect(berlinBox).toBeTruthy();
   expect(seoulBox).toBeTruthy();
   expect(torontoBox).toBeTruthy();
@@ -82,10 +81,6 @@ test("renders tappable choice buttons and submits the offered action id", async 
   expect(torontoBox!.y).toBeGreaterThan(seoulBox!.y + seoulBox!.height - 2);
   expect(Math.abs(berlinBox!.x - seoulBox!.x)).toBeLessThan(2);
   expect(Math.abs(berlinBox!.width - seoulBox!.width)).toBeLessThan(2);
-  // Rows bleed past the list so the hover fill frames the letter and label.
-  const listBox = await berlin.locator("xpath=..").boundingBox();
-  expect(listBox).toBeTruthy();
-  expect(berlinBox!.width).toBeGreaterThanOrEqual(listBox!.width);
   await captureScreenshot(page, testInfo, "choice-card");
 
   await page.setViewportSize({ width: 390, height: 844 });
@@ -100,10 +95,13 @@ test("renders tappable choice buttons and submits the offered action id", async 
   await captureScreenshot(page, testInfo, "choice-card-narrow");
 
   await page.setViewportSize({ width: 1280, height: 720 });
-  await seoul.click();
+  await seoul.check();
+  await expect(seoul).toBeChecked();
+  await choiceCard.getByRole("button", { name: "Continue", exact: true }).click();
 
-  await expect(seoul).toHaveAttribute("aria-pressed", "true", { timeout: 30_000 });
-  await expect(seoul).toBeDisabled();
+  const answeredSeoul = page.getByTestId("question-card").getByRole("button", { name: "Seoul" });
+  await expect(answeredSeoul).toHaveAttribute("aria-pressed", "true", { timeout: 30_000 });
+  await expect(answeredSeoul).toBeDisabled();
 
   await expect
     .poll(
@@ -136,17 +134,29 @@ test("renders tappable choice buttons and submits the offered action id", async 
   await captureScreenshot(page, testInfo, "choice-card-answered");
 
   // A custom composer reply closes the options without repeating its answer in the card.
-  await composer.fill("pick from these cities with tappable choices");
-  await page.keyboard.press("Enter");
-  const customQuestion = page.getByTestId("question-card").last();
-  await expect(customQuestion.getByRole("button", { name: "Seoul", exact: true })).toBeEnabled({
+  await expect(
+    page.getByTestId("transcript").getByText("done. i handled: Selected choice choice-2: Seoul"),
+  ).toBeVisible();
+  await expect
+    .poll(async () => {
+      const snapshot = await rpc<{ activeRuns: unknown[] }>(page, "threads/get", { botId });
+      return snapshot.activeRuns.length;
+    })
+    .toBe(0);
+  const followUp = "pick from these cities with tappable choices again";
+  await composer.fill(followUp);
+  await composer.press("Enter");
+  await expect(page.getByTestId("message-user-bubble").filter({ hasText: followUp })).toBeVisible();
+  await expect(choiceCard.getByRole("radio", { name: "Seoul", exact: true })).toBeEnabled({
     timeout: 30_000,
   });
   await composer.fill("Somewhere else");
-  await page.keyboard.press("Enter");
+  await composer.press("Enter");
   await expect(
     page.getByTestId("message-user-bubble").filter({ hasText: /^Somewhere else$/ }),
   ).toBeVisible();
+  await expect(choiceCard).toHaveCount(0);
+  const customQuestion = page.getByTestId("question-card").last();
   await expect(customQuestion).toHaveClass(/opacity-50/);
   await expect(customQuestion).not.toContainText("Somewhere else");
   for (const name of ["Berlin", "Seoul", "Toronto", "Lisbon"]) {
@@ -189,6 +199,6 @@ test("shows the content being decided on above the choices", async ({ page }, te
   await expect(detail).toBeVisible();
   await expect(detail).toContainText("To: ana@example.test");
   await expect(detail).toContainText("The draft body.");
-  await expect(page.getByRole("button", { name: "Send it", exact: true })).toBeVisible();
+  await expect(page.getByRole("radio", { name: "Send it", exact: true })).toBeVisible();
   await captureScreenshot(page, testInfo, "ask-detail");
 });

@@ -629,8 +629,14 @@ export function streamClaudeCode(
             if (!event || isNestedAssistant(event)) return event;
             const boundary = sessionBoundary(event);
             const isInit = event.type === "system" && event.subtype === "init";
-            // Resumed histories also replay old shutdown notices, with no live marker.
-            if (boundary === "shutdown" && resume) return event;
+            // Only the saved session's shutdown is historical. The fork has its own ID.
+            if (
+              boundary === "shutdown" &&
+              resume &&
+              !providerAttempted &&
+              event.session_id === resume.session.id
+            )
+              return event;
             const isTurnEnvelope =
               event.type === "assistant" ||
               event.type === "stream_event" ||

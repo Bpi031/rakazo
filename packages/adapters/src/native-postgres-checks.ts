@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { runContinueJob } from "@rakazo/adapter-kit";
 import type { Actor } from "@rakazo/contracts";
 import { deferred } from "@rakazo/core/test-async";
-import { answerRunInput, pauseRunForInput, type PrismaClient } from "@rakazo/db";
+import type { PrismaClient } from "@rakazo/db";
+import { answerRunInput, createThreadMessage, pauseRunForInput } from "@rakazo/db";
 import { NativeAttemptLostError, NativeControl } from "./native-control.js";
 import { InMemoryRealtimeFanout } from "./notifications/realtime.js";
 import { claimRunAttempt } from "./runs/lifecycle/run-attempt.js";
@@ -198,6 +199,13 @@ export async function nativeChecks(db: PrismaClient, actor: Actor, other: Actor,
     ).status === "needs_review",
   );
   await reject(service.receipt(resumed, { ...claim, deliverables: [] }));
+  await createThreadMessage(db, {
+    threadId: bot.thread!.id,
+    botId,
+    runId: first.id,
+    role: "bot",
+    blocks: [{ kind: "text", text: "The offline fixture turn is complete." }],
+  });
   await service.finish(resumed, {
     completed: true,
     threadId: "native-thread",

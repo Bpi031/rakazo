@@ -51,6 +51,37 @@ const view = {
   ],
 };
 
+test("shows offline Team history and enables saving once its computer is ready", async ({ page }) => {
+  let offline = true;
+  let writes = 0;
+  await page.route("**/api/checkpoints**", async (route) => {
+    if (route.request().method() === "POST") {
+      writes++;
+      return route.fulfill({ status: 201, json: { id: "saved" } });
+    }
+    return route.fulfill({
+      json: offline ? { ...view, revision: "offline-2", workspaceOffline: true } : view,
+    });
+  });
+  await page.goto("/e2e/fixtures/checkpoints.html");
+  const row = page.getByRole("button", { name: "Inspect checkpoint 人员与基础规则已确认" });
+  const save = page.getByRole("button", { name: "Set a checkpoint" });
+  await expect(row).toBeVisible();
+  await expect(page.getByText("The bot's computer is offline.", { exact: false })).toBeVisible();
+  await expect(save).toBeDisabled();
+  await row.click();
+  await expect(page.getByRole("region", { name: "Checkpoint details" })).toBeVisible();
+  await row.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Restore checkpoint" })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  expect(writes).toBe(0);
+  offline = false;
+  await expect(save).toBeEnabled();
+  await expect(page.getByText("The bot's computer is offline.", { exact: false })).toHaveCount(0);
+  await save.click();
+  await expect.poll(() => writes).toBe(1);
+});
+
 test("checkpoint tree previews prompts and confirms recovery with retry", async ({
   page,
 }, testInfo) => {

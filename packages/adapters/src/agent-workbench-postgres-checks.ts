@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { Actor } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
-import { answerRunInput, deferSteering } from "@rakazo/db";
+import { answerRunInput, createThreadMessage, deferSteering } from "@rakazo/db";
 import { AgentWorkbench } from "./agent-workbench.js";
 import { NativeAttemptLostError } from "./native-attempt.js";
 
@@ -330,13 +330,10 @@ export async function workbenchChecks(db: PrismaClient, actor: Actor, other: Act
     ).status === "needs_review",
   );
   // A late native steering claim is returned before parent finalization, never silently discarded.
-  const message = await db.message.create({
-    data: {
-      threadId: bot.thread!.id,
-      role: "user",
-      seq: 9000,
-      blocks: [{ kind: "text", text: "Next response" }],
-    },
+  const message = await createThreadMessage(db, {
+    threadId: bot.thread!.id,
+    role: "user",
+    blocks: [{ kind: "text", text: "Next response" }],
   });
   const steering = await db.steeringMessage.create({
     data: {
@@ -377,24 +374,21 @@ export async function workbenchChecks(db: PrismaClient, actor: Actor, other: Act
   ok((await db.steeringMessage.findUniqueOrThrow({ where: { id: steering.id } })).runId === null);
   const waiting = await run();
   await db.run.update({ where: { id: waiting.id }, data: { status: "waiting_input" } });
-  const ask = await db.message.create({
-    data: {
-      threadId: bot.thread!.id,
-      role: "bot",
-      runId: waiting.id,
-      seq: 9001,
-      blocks: [
-        {
-          kind: "ask",
-          text: "Select amount",
-          status: "pending",
-          form: {
-            schema: "rakazo/question-form/v1",
-            fields: [{ id: "cost", label: "Cost", type: "number", min: 0, max: 5, required: true }],
-          },
+  const ask = await createThreadMessage(db, {
+    threadId: bot.thread!.id,
+    role: "bot",
+    runId: waiting.id,
+    blocks: [
+      {
+        kind: "ask",
+        text: "Select amount",
+        status: "pending",
+        form: {
+          schema: "rakazo/question-form/v1",
+          fields: [{ id: "cost", label: "Cost", type: "number", min: 0, max: 5, required: true }],
         },
-      ],
-    },
+      },
+    ],
   });
   const answerInput = {
     spaceId: actor.spaceId,

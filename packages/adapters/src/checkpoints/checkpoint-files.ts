@@ -10,6 +10,7 @@ import { createDeflate, createInflate } from "node:zlib";
 import type { ComputerRef, SandboxProvider } from "@rakazo/adapter-kit";
 import type { Actor } from "@rakazo/contracts";
 import { retry } from "@rakazo/core";
+import { CheckpointConflictError } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
 import { z } from "zod";
 import { readManagedRuntimeAsset } from "../storage/managed-runtime-assets.js";
@@ -86,6 +87,30 @@ export const checkpointFileManifestSchema = z.discriminatedUnion("version", [
 export type CheckpointFileManifest = z.infer<typeof checkpointFileManifestSchema>;
 export type CheckpointFileScope = "dedicated" | "team";
 
+function linkedGitMetadata() {
+  return new CheckpointConflictError(
+    "Checkpoints require a standalone Git repository. Linked Git metadata is not captured.",
+    "git_layout",
+  );
+}
+
+function transferError(value: Record<string, unknown>, fallback: string) {
+  return value.code === "git_layout"
+    ? linkedGitMetadata()
+    : new Error(typeof value.error === "string" && value.error ? value.error : fallback);
+}
+
+// Leave old snapshots readable for audit, but never restore an external Git metadata pointer.
+export function assertStandaloneCheckpointGit(raw: unknown) {
+  const manifest = checkpointFileManifestSchema.safeParse(raw);
+  if (manifest.success) assertStandaloneGitEntries(manifest.data.entries);
+}
+
+function assertStandaloneGitEntries(entries: CheckpointFileManifest["entries"]) {
+  if (entries.some((item) => item.type === "file" && path.posix.basename(item.path) === ".git"))
+    throw linkedGitMetadata();
+}
+
 export function parseCheckpointFileManifest(raw: unknown): CheckpointFileManifest {
   const manifest = checkpointFileManifestSchema.parse(raw);
   const names = new Map(manifest.entries.map((item) => [item.path, item.type]));
@@ -143,12 +168,17 @@ export class CheckpointFiles {
     if (!/^[A-Za-z0-9_-]{1,160}$/.test(computer.botId)) throw new Error("Invalid home identity");
     const home = mappedHome(path.resolve(this.deps.dataDir), computer.botId);
     const workspace = scope === "team" ? home : path.join(home, "workspace");
+    const gitLayout = input.operation === "git_layout";
     for (const component of [home, workspace]) {
-      const info = await lstat(component);
+      const info = await lstat(component).catch((error: NodeJS.ErrnoException) => {
+        if (gitLayout && error.code === "ENOENT") return null;
+        throw error;
+      });
+      if (!info) return {};
       if (!info.isDirectory() || info.isSymbolicLink())
         throw new Error("Invalid checkpoint workspace");
     }
-    const pool = await this.directory(actor, botId);
+    const pool = gitLayout ? workspace : await this.directory(actor, botId);
     return new Promise<Record<string, unknown>>((resolve, reject) => {
       const child = spawn(
         "python3",
@@ -178,7 +208,7 @@ export class CheckpointFiles {
         try {
           const value = JSON.parse(stdout);
           if (code !== 0 || value.error)
-            throw new Error(value.error || stderr || "Checkpoint transfer failed");
+            throw transferError(value, stderr || "Checkpoint transfer failed");
           resolve(value);
         } catch (error) {
           reject(error);
@@ -327,8 +357,7 @@ export class CheckpointFiles {
     } catch {
       throw new Error("Incomplete checkpoint helper response");
     }
-    if (code !== 0 || value.error)
-      throw new Error(typeof value.error === "string" ? value.error : "Checkpoint transfer failed");
+    if (code !== 0 || value.error) throw transferError(value, "Checkpoint transfer failed");
     return value;
   }
 
@@ -439,6 +468,18 @@ export class CheckpointFiles {
     return manifest;
   }
 
+  async assertStandaloneGit(
+    actor: Actor,
+    botId: string,
+    computer: ComputerRef,
+    scope: CheckpointFileScope,
+  ): Promise<void> {
+    const input = { operation: "git_layout", roots: this.roots(botId, scope) };
+    if (!(await this.direct(actor, botId, computer, input, scope))) {
+      await this.execute(actor, botId, computer, input, scope);
+    }
+  }
+
   private decode(value: unknown) {
     if (
       typeof value !== "string" ||
@@ -518,6 +559,7 @@ export class CheckpointFiles {
     generation?: number,
   ): Promise<void> {
     const manifest = parseCheckpointFileManifest(raw);
+    assertStandaloneGitEntries(manifest.entries);
     const roots = this.roots(botId, scope);
     if (
       scope === "team"
@@ -525,13 +567,21 @@ export class CheckpointFiles {
         : manifest.version !== 1
     )
       throw new Error("Checkpoint belongs to a different workspace scope");
+    // Older snapshots can contain Git's transient locks. Restore the committed
+    // metadata and staged index without reintroducing an abandoned Git operation.
+    const entries = manifest.entries.filter(
+      (item) =>
+        item.type !== "file" ||
+        !item.path.endsWith(".lock") ||
+        !path.posix.dirname(item.path).split("/").includes(".git"),
+    );
     const direct = await this.direct(
       actor,
       botId,
       computer,
       {
         operation: "restore",
-        entries: manifest.entries,
+        entries,
         roots,
         generation,
       },
@@ -541,7 +591,7 @@ export class CheckpointFiles {
     const directory = await this.directory(actor, botId);
     // Verify all blobs before clearing; verify again while restoring without buffering files.
     const blobs = new Set<string>();
-    for (const item of manifest.entries) {
+    for (const item of entries) {
       if (item.type === "file" && !blobs.has(item.sha256)) {
         await this.verifyBlob(path.join(directory, item.sha256), item.sha256, item.size);
         blobs.add(item.sha256);
@@ -552,11 +602,11 @@ export class CheckpointFiles {
       this.execute(actor, botId, computer, { ...input, stage }, scope);
     await transfer({ operation: "stage_prepare" });
     try {
-      const directories = manifest.entries
+      const directories = entries
         .filter((item) => item.type === "directory")
         .sort((a, b) => a.path.split("/").length - b.path.split("/").length);
       for (const item of directories) await transfer({ operation: "directory", path: item.path });
-      const restoreFiles = manifest.entries.filter((item) => item.type === "file");
+      const restoreFiles = entries.filter((item) => item.type === "file");
       const restoreFile = async (item: (typeof restoreFiles)[number]) => {
         await transfer({ operation: "begin", path: item.path });
         let offset = 0;
@@ -597,7 +647,7 @@ export class CheckpointFiles {
         }),
       );
       if (restoreFailure) throw restoreFailure;
-      const serialized = Buffer.from(JSON.stringify(manifest.entries));
+      const serialized = Buffer.from(JSON.stringify(entries));
       for (let offset = 0; offset < serialized.length; offset += CHUNK) {
         await transfer({
           operation: "stage_manifest",

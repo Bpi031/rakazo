@@ -1,5 +1,5 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { Bot } from "@rakazo/contracts";
+import type { Bot, ComputerMode } from "@rakazo/contracts";
 import { BOT_COLOR_LIST, BOT_DESCRIPTION_MAX_LENGTH } from "@rakazo/contracts";
 import type { AgentImportAssistant } from "@rakazo/core";
 import {
@@ -15,6 +15,7 @@ import { useCallback, useId, useState } from "react";
 import { rpc } from "../../../lib/query/rpc";
 import { useEventListener } from "../../../lib/use-event-listener";
 import { AgentImportPlanReview } from "./agent-import-plan";
+import { ComputerModePicker } from "./computer-mode-picker";
 import { GrokBotPicker } from "./grok-bot-picker";
 import { useAgentImportSource } from "./use-agent-import-source";
 
@@ -193,10 +194,12 @@ function Reading() {
  */
 export function AgentImportForm({
   onClose,
+  defaultComputerMode = "team",
   onCreated,
   onCreatingChange,
 }: {
   onClose: () => void;
+  defaultComputerMode?: ComputerMode;
   onCreated: (bot: Bot) => void;
   /** Told while the bot is being created, when leaving would lose track of it. */
   onCreatingChange?: (creating: boolean) => void;
@@ -248,6 +251,7 @@ export function AgentImportForm({
   const [reply, setReply] = useState("");
   const [grokReply, setGrokReply] = useState("");
   const [creating, setCreatingState] = useState(false);
+  const [computerMode, setComputerMode] = useState<ComputerMode>();
   function setCreating(next: boolean) {
     setCreatingState(next);
     onCreatingChange?.(next);
@@ -269,7 +273,7 @@ export function AgentImportForm({
         name: name.trim(),
         // The review has no field for it, so an over-long suggestion is cut, never refused.
         description: description.trim().slice(0, BOT_DESCRIPTION_MAX_LENGTH),
-        computerMode: "team",
+        computerMode,
         selection: agentImportSelection(plan, { unchecked, destinations, modelUsable }),
       });
       onCreated(bot);
@@ -397,6 +401,9 @@ export function AgentImportForm({
             batch={grokBatch}
             setBatch={setGrokBatch}
             keys={grokKeys}
+            computerMode={computerMode}
+            defaultComputerMode={defaultComputerMode}
+            onComputerModeChange={setComputerMode}
             busy={busy}
             onReview={(bot) => void previewGrokBot(bot)}
             onCreatingChange={setCreating}
@@ -454,6 +461,15 @@ export function AgentImportForm({
           </p>
         ) : null}
         {step()}
+        {plan ? (
+          <div className="mt-4">
+            <ComputerModePicker
+              value={computerMode ?? defaultComputerMode}
+              onChange={setComputerMode}
+              disabled={creating || busy}
+            />
+          </div>
+        ) : null}
       </div>
       {plan ? (
         <div className="flex justify-end border-t border-border/60 px-6 py-4">

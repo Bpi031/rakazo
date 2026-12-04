@@ -364,6 +364,7 @@ function fixture() {
   }));
   const fileStore = {
     capture: vi.fn(async () => copy(files)),
+    assertStandaloneGit: vi.fn(async () => undefined),
     restore: vi.fn(
       async (_actor: typeof actor, _bot: string, _computer: unknown, manifest: FixtureFiles) => {
         files = copy(manifest);
@@ -376,7 +377,7 @@ function fixture() {
       binding = copy(value);
     }),
   };
-  Object.assign(service, { owned, files: fileStore, priorities });
+  Object.assign(service, { owned, ownedMetadata: owned, files: fileStore, priorities });
   return {
     service,
     owned,

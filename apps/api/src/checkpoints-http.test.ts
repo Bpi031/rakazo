@@ -209,7 +209,9 @@ describe("checkpoint HTTP", () => {
   it.each([
     [new CheckpointConflictError("private stale", "stale"), 409, "CHECKPOINT_STALE"],
     [new CheckpointConflictError("private attachment", "incomplete"), 409, "CHECKPOINT_INCOMPLETE"],
+    [new CheckpointConflictError("private Git path", "git_layout"), 409, "CHECKPOINT_GIT_LAYOUT"],
     [new CheckpointConflictError("private busy"), 409, "CHECKPOINT_CONFLICT"],
+    [new CheckpointConflictError("private offline host", "offline"), 409, "CHECKPOINT_OFFLINE"],
     [new IsolationError("private scope"), 404, "CHECKPOINT_NOT_FOUND"],
     [new SyntaxError("private storage metadata"), 500, "CHECKPOINT_INTERNAL"],
     [new Error("private database path"), 500, "CHECKPOINT_INTERNAL"],

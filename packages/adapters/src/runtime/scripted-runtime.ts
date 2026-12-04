@@ -758,6 +758,27 @@ code-b
       },
     ];
   }
+  const checkedWorkbook =
+    /^attach checked workbook (attachments\/[a-z0-9_-]+\.xlsx) with sha256 ([a-f0-9]{64})$/im.exec(
+      prompt.trim(),
+    );
+  if (checkedWorkbook) {
+    return [
+      {
+        toolCalls: [
+          {
+            name: "attach_file",
+            args: {
+              path: checkedWorkbook[1],
+              expectedSha256: checkedWorkbook[2],
+              name: "Verified draft roster.xlsx",
+            },
+          },
+        ],
+        complete: true,
+      },
+    ];
+  }
   if (lower.includes("attach") && (lower.includes("thread") || lower.includes("into the thread"))) {
     const said = /says?\s+(.+)$/i.exec(prompt)?.[1]?.replace(/[.]+$/, "") ?? prompt;
     const content = `${said.trim()}\n`;

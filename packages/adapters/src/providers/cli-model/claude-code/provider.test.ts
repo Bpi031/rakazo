@@ -636,6 +636,27 @@ describe.skipIf(process.platform === "win32")("Claude Code CLI provider", () => 
     }
   });
 
+  it("rejects a live worker shutdown before handing off tools from a resumed reply", async () => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", mkdtempSync(join(tmpdir(), "rakazo-claude-config-")));
+    try {
+      fakeClaude("reply");
+      const { message: reply } = await run(hello);
+      const cli = fakeClaude("tool-worker-shutdown");
+      const { message, events } = await run({
+        ...hello,
+        messages: [...hello.messages, reply, { role: "user", content: "Continue", timestamp: 3 }],
+      });
+      expect(cli.read().args).toContain("--resume");
+      expect(message.stopReason).toBe("error");
+      expect(message.errorMessage).toContain("ROST_RUNTIME_RESTARTING");
+      expect(events.some((event) => event.type === "done" || event.type === "toolcall_end")).toBe(
+        false,
+      );
+    } finally {
+      vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+    }
+  });
+
   it("accepts an ordinary API retry with a versioned model name", async () => {
     fakeClaude("api-retry-reply");
     const { message } = await run(hello);

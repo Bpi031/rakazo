@@ -29,6 +29,10 @@ function messages(i18n: { _: Translation }) {
       id: "checkpoint.conflict",
       message: "The workspace is busy or unavailable. Check its status before trying again.",
     }),
+    offline: i18n._({
+      id: "checkpoint.offline",
+      message: "The bot's computer is offline. Start it to use checkpoint actions.",
+    }),
     internal: i18n._({
       id: "checkpoint.internal",
       message: "The checkpoint operation failed. Check workspace status before trying again.",
@@ -36,6 +40,10 @@ function messages(i18n: { _: Translation }) {
     incomplete: i18n._({
       id: "checkpoint.incomplete",
       message: "This checkpoint is missing saved data. Choose another checkpoint.",
+    }),
+    gitLayout: i18n._({
+      id: "checkpoint.gitLayout",
+      message: "Linked Git metadata cannot be saved or restored. Use a standalone checkout.",
     }),
     notFound: i18n._({
       id: "checkpoint.notFound",
@@ -158,12 +166,16 @@ export function checkpointHttpError(code: unknown, message: unknown) {
       return copy.stale;
     case "CHECKPOINT_CONFLICT":
       return copy.conflict;
+    case "CHECKPOINT_OFFLINE":
+      return copy.offline;
     case "CHECKPOINT_RECOVERY_BLOCKED":
       return copy.blocked;
     case "CHECKPOINT_NOT_FOUND":
       return copy.notFound;
     case "CHECKPOINT_INCOMPLETE":
       return copy.incomplete;
+    case "CHECKPOINT_GIT_LAYOUT":
+      return copy.gitLayout;
     case "CHECKPOINT_INTERNAL":
       return copy.internal;
     default:

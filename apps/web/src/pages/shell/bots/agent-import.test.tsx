@@ -415,11 +415,15 @@ describe("creating a bot", () => {
     return { onClose, onCreated };
   }
 
-  it("keeps the preview when Back is pressed while creation is running", async () => {
+  it("imports into the chosen Dedicated computer and keeps the preview while creating", async () => {
     const finish = deferred<Bot>();
     importCreate.mockReturnValue(finish.promise);
     const { onClose, onCreated } = await openPreview();
+    const modes = container!.querySelectorAll<HTMLElement>('[role="radio"]');
+    expect(modes[1]?.getAttribute("aria-checked")).toBe("true");
+    await act(async () => modes[0]?.click());
     await act(async () => button("Create").click());
+    expect(importCreate).toHaveBeenCalledWith(expect.objectContaining({ computerMode: "dedicated" }));
     expect(button("Back").disabled).toBe(true);
 
     await act(async () => button("Back").click());
@@ -549,9 +553,12 @@ describe("a Grok Bot reply with several Bots", () => {
     await paste();
     expect(boxes()).toHaveLength(3);
     expect(importPreview).not.toHaveBeenCalled();
+    const modes = container!.querySelectorAll<HTMLElement>('[role="radio"]');
+    await act(async () => modes[0]?.click());
     await act(async () => (boxes()[1] as HTMLElement).click());
     importMany.mockResolvedValue([bot("Bramble"), bot("Finch")]);
     await press("Import 2 Bots");
+    expect(importMany).toHaveBeenCalledWith(expect.objectContaining({ computerMode: "dedicated" }));
     expect(sent()).toEqual(["Bramble", "Finch"]);
     expect(created).toEqual(["Bramble"]);
   });

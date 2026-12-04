@@ -10,6 +10,7 @@ const boatSandbox = process.env.SANDBOX_PROVIDER === "boat";
 const skipNightly = Boolean(process.env.E2E_SKIP_NIGHTLY);
 // CI pulls these into their own jobs so they do not share a shard with each other and set the floor.
 const skipHeavy = process.env.E2E_SKIP_HEAVY === "1";
+const webkit = process.env.E2E_BROWSER === "webkit";
 const heavySpecs = ["page-browser", "pages"];
 const nightlySpecs = [
   "activity-list",
@@ -105,7 +106,9 @@ export default defineConfig({
     // Video encodes every test on CI; screenshots and the failure trace are enough to debug.
     video: process.env.CI ? "off" : "retain-on-failure",
   },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  projects: webkit
+    ? [{ name: "webkit", use: { ...devices["Desktop Safari"] } }]
+    : [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: {
     command: "pnpm dev",
     url: baseURL,

@@ -255,8 +255,9 @@ export async function withCheckpointWorkspaceWriteInTransaction<T>(
   computerId: string,
   operation: () => Promise<T>,
 ): Promise<T> {
+  // A restore holds this row during file recovery. Reject writers without waiting for it.
   const computers = await tx.$queryRaw<Array<{ maintenanceId: string | null }>>`
-    SELECT "maintenanceId" FROM computers WHERE id = ${computerId} FOR SHARE
+    SELECT "maintenanceId" FROM computers WHERE id = ${computerId} FOR SHARE SKIP LOCKED
   `;
   if (computers.length !== 1 || computers[0]!.maintenanceId)
     throw new CheckpointConflictError("Workspace is undergoing checkpoint maintenance");

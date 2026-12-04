@@ -22,6 +22,10 @@ READ_CHUNK = 512 * 1024
 EXCLUDED_DIRS = {'__pycache__', '.pytest_cache', 'node_modules', '.venv'}
 
 
+class GitLayoutError(ValueError):
+    pass
+
+
 def excluded(name, info):
     return (stat.S_ISDIR(info.st_mode) and name in EXCLUDED_DIRS) or (stat.S_ISREG(info.st_mode) and name.endswith('.tmp'))
 
@@ -92,7 +96,7 @@ def regular(fd):
     return info
 
 
-def inventory():
+def inventory(git_layout_only=False):
     entries = []
     def walk(fd, prefix, depth):
         if depth > 32:
@@ -103,14 +107,23 @@ def inventory():
             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if excluded(name, info):
                 continue
+            if name == '.git' and not stat.S_ISDIR(info.st_mode):
+                # Do not read or follow a gitfile that names metadata elsewhere.
+                raise GitLayoutError('Checkpoint requires standalone Git metadata')
+            # Git uses these temporary files to publish index/ref updates atomically.
+            if stat.S_ISREG(info.st_mode) and name.endswith('.lock') and '.git' in prefix.split('/'):
+                continue
             if stat.S_ISDIR(info.st_mode):
+                if git_layout_only and name == '.git':
+                    continue
                 child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
                 try:
-                    entries.append({'path': relative, 'type': 'directory', 'mode': stat.S_IMODE(info.st_mode) & 0o777})
+                    if not git_layout_only:
+                        entries.append({'path': relative, 'type': 'directory', 'mode': stat.S_IMODE(info.st_mode) & 0o777})
                     walk(child, relative + '/', depth + 1)
                 finally:
                     os.close(child)
-            else:
+            elif not git_layout_only:
                 child = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
                 try:
                     before = regular(child)
@@ -129,7 +142,10 @@ def inventory():
                 finally:
                     os.close(child)
     if SELECTED_ROOTS is None:
-        fd = root()
+        try: fd = root()
+        except FileNotFoundError:
+            if git_layout_only: return {}
+            raise
         try: walk(fd, '', 0)
         finally: os.close(fd)
     else:
@@ -141,11 +157,12 @@ def inventory():
                 except FileNotFoundError: continue
                 child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
                 try:
-                    entries.append({'path': selected, 'type': 'directory', 'mode': stat.S_IMODE(info.st_mode) & 0o777})
+                    if not git_layout_only:
+                        entries.append({'path': selected, 'type': 'directory', 'mode': stat.S_IMODE(info.st_mode) & 0o777})
                     walk(child, selected + '/', 0)
                 finally: os.close(child)
             finally: os.close(parent)
-    return {'entries': entries}
+    return {} if git_layout_only else {'entries': entries}
 
 
 def verify_restored(entries, preserved):
@@ -395,6 +412,8 @@ def execute(value):
     operation = value['operation']
     if operation == 'inventory':
         return inventory()
+    if operation == 'git_layout':
+        return inventory(git_layout_only=True)
     parent, name = parent_for(value['path'], create_parents=operation == 'directory')
     try:
         if operation == 'directory':
@@ -563,7 +582,14 @@ if __name__ == '__main__':
             ROOT = sys.argv[2]
             request = json.load(sys.stdin)
             configure(request, direct=True)
-            result = direct_capture(sys.argv[3]) if request['operation'] == 'capture' else direct_restore(sys.argv[3], request['entries'], request.get('generation'))
+            if request['operation'] == 'git_layout':
+                result = inventory(git_layout_only=True)
+            elif request['operation'] == 'capture':
+                result = direct_capture(sys.argv[3])
+            elif request['operation'] == 'restore':
+                result = direct_restore(sys.argv[3], request['entries'], request.get('generation'))
+            else:
+                raise ValueError('Invalid direct checkpoint operation')
             print(json.dumps(result, ensure_ascii=True))
             sys.exit(0)
         raw = base64.b64decode(sys.argv[1], validate=True)
@@ -572,6 +598,9 @@ if __name__ == '__main__':
         request = json.loads(raw)
         configure(request)
         print(json.dumps(dispatch(request), ensure_ascii=True))
+    except GitLayoutError as error:
+        print(json.dumps({'code': 'git_layout', 'error': str(error)}))
+        sys.exit(1)
     except Exception as error:
         print(json.dumps({'error': str(error)[:200]}))
         sys.exit(1)

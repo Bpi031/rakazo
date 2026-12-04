@@ -133,6 +133,22 @@ export function mountCheckpointHttp(
           404,
         );
       if (error instanceof CheckpointConflictError) {
+        if (error.reason === "offline")
+          return c.json(
+            {
+              code: "CHECKPOINT_OFFLINE",
+              error: "The bot's computer is offline. Start it to use checkpoint actions.",
+            },
+            409,
+          );
+        if (error.reason === "git_layout")
+          return c.json(
+            {
+              code: "CHECKPOINT_GIT_LAYOUT",
+              error: "Linked Git metadata cannot be saved or restored. Use a standalone checkout.",
+            },
+            409,
+          );
         if (error.reason === "incomplete")
           return c.json(
             { code: "CHECKPOINT_INCOMPLETE", error: "This checkpoint is missing saved data." },

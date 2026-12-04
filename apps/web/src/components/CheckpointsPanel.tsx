@@ -131,7 +131,8 @@ export function CheckpointsPanel({
         if (scope.isCurrent()) {
           const message =
             value instanceof Error ? checkpointError(value.message) : copy.operationError;
-          if (message === copy.stale || message === copy.incomplete) setTarget(null);
+          if (message === copy.stale || message === copy.incomplete || message === copy.gitLayout)
+            setTarget(null);
           if (message === copy.stale) setRenameTarget(undefined);
           setOperationError(message);
           await bestEffort("refresh checkpoints after restore attempt", load());
@@ -145,6 +146,7 @@ export function CheckpointsPanel({
   });
   const busy = write.pending;
   const operationBusy = busy || workspaceBusy || refreshing;
+  const actionsDisabled = operationBusy || view?.workspaceOffline === true;
   const error = operationError || loadError;
   const selected = target ? view?.checkpoints.find((item) => item.id === target.id) : undefined;
   const confirmationStale =
@@ -247,6 +249,7 @@ export function CheckpointsPanel({
     if (
       busyRef.current ||
       workspaceBusy ||
+      view?.workspaceOffline ||
       pendingRevision.current !== undefined ||
       awaitingSavedList.current
     )
@@ -255,7 +258,7 @@ export function CheckpointsPanel({
   }
 
   function openRename(item: Omit<RenameTarget, "revision">, label: string) {
-    if (!view || view.blocked || operationBusy || target) return;
+    if (!view || view.blocked || actionsDisabled || target) return;
     setNewName(label);
     setOperationError("");
     setRenameTarget({ ...item, revision: view.revision });
@@ -271,6 +274,11 @@ export function CheckpointsPanel({
       {view?.blocked && (
         <p role="alert" className="text-body text-destructive">
           {copy.blocked}
+        </p>
+      )}
+      {view?.workspaceOffline && (
+        <p role="status" className="text-body text-muted-foreground">
+          {copy.offline}
         </p>
       )}
       {!view && !error && (
@@ -292,7 +300,7 @@ export function CheckpointsPanel({
           placeholder={copy.namePlaceholder}
           value={name}
           maxLength={120}
-          disabled={operationBusy || !view || view.blocked}
+          disabled={actionsDisabled || !view || view.blocked}
           onChange={(event) => setName(event.target.value)}
           className="min-w-24 flex-1"
         />
@@ -302,7 +310,7 @@ export function CheckpointsPanel({
           variant="secondary"
           aria-label={copy.set}
           title={copy.set}
-          disabled={operationBusy || !view || view.blocked}
+          disabled={actionsDisabled || !view || view.blocked}
         >
           <Plus className="size-4" aria-hidden="true" />
           <span className="hidden @min-[290px]:inline">{copy.set}</span>
@@ -342,7 +350,7 @@ export function CheckpointsPanel({
           </p>
           <div className="flex gap-2">
             <Button
-              disabled={operationBusy || confirmationStale}
+              disabled={actionsDisabled || confirmationStale}
               onClick={() => {
                 if (target && !confirmationStale) submit({ kind: "restore", ...target });
               }}
@@ -390,7 +398,7 @@ export function CheckpointsPanel({
               maxLength={120}
             />
             <div className="flex gap-2">
-              <Button type="submit" disabled={operationBusy || renameStale || !newName.trim()}>
+              <Button type="submit" disabled={actionsDisabled || renameStale || !newName.trim()}>
                 {copy.saveName}
               </Button>
               <Button
@@ -421,7 +429,12 @@ export function CheckpointsPanel({
           onRename={(item) => openRename({ id: item.id, target: "checkpoint" }, item.label ?? "")}
           onRenameBranch={(id, label) => openRename({ id, target: "branch" }, label)}
           onRestore={(item, trigger) => {
-            if (target || pendingRevision.current !== undefined || awaitingSavedList.current)
+            if (
+              actionsDisabled ||
+              target ||
+              pendingRevision.current !== undefined ||
+              awaitingSavedList.current
+            )
               return;
             returnFocus.current = trigger ?? null;
             setOperationError("");

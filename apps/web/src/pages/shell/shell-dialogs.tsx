@@ -1,5 +1,5 @@
 import { Trans } from "@lingui/react/macro";
-import type { Bot, BotAvatarSet, BotSection, Group } from "@rakazo/contracts";
+import type { Bot, BotAvatarSet, BotSection, ComputerMode, Group } from "@rakazo/contracts";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import type { ComponentProps, RefObject } from "react";
 import { useDeferredValue, useState } from "react";
@@ -73,6 +73,7 @@ export function ShellDialogs({
   closeMobileSidebar,
   createBot,
   botAvatarSet,
+  defaultComputerMode,
   clearOpenThread,
   discardChatAttachments,
   deleteRoutineDialogProps,
@@ -91,6 +92,7 @@ export function ShellDialogs({
   createBot: (input: CreateBotDialogInput, client: RpcClient) => Promise<void>;
   /** The account's set, which a new bot takes. */
   botAvatarSet: BotAvatarSet;
+  defaultComputerMode?: ComputerMode;
   clearOpenThread: () => void;
   /** Drops a deleted chat's pending attachments with their previews. */
   discardChatAttachments: (threadKey: string) => void;
@@ -234,6 +236,7 @@ export function ShellDialogs({
       {createBotOpen ? (
         <CreateBotDialog
           avatarSet={botAvatarSet}
+          defaultComputerMode={defaultComputerMode}
           onCancel={() => setCreateBotOpen(false)}
           onCreate={createBot}
         />

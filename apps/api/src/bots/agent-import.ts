@@ -432,10 +432,13 @@ export async function createImportedBots<PreparedKey>(
         {
           importKey,
           // The suggested name changes once this bot takes it, so a retry is known by its files.
-          digest: requestDigest({ files }),
+          digest: requestDigest({
+            files,
+            ...(input.computerMode ? { computerMode: input.computerMode } : {}),
+          }),
           name: plan.suggestedName,
           description: plan.suggestedDescription.trim().slice(0, BOT_DESCRIPTION_MAX_LENGTH),
-          computerMode: "team",
+          computerMode: input.computerMode,
           selection: agentImportSelection(plan, {
             unchecked: new Set(agentImportUncheckedByDefault(plan)),
             destinations: {},

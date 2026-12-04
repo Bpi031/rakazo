@@ -8,6 +8,7 @@ import type { Actor } from "@rakazo/contracts";
 import { deferred } from "@rakazo/core/test-async";
 import type { PrismaClient } from "@rakazo/db";
 import {
+  answerRunInput,
   assertRunCanWriteHistory,
   checkpointMessageWhere,
   checkpointRunFields,
@@ -25,6 +26,7 @@ import type { CheckpointFileManifest } from "./checkpoints/checkpoint-files.js";
 import { CheckpointService } from "./checkpoints/checkpoint-service.js";
 import { LocalArtifactStore } from "./storage/artifacts.js";
 import { LocalAgentHomeStore } from "./storage/home.js";
+import { attachWorkspaceFileToThread } from "./storage/thread-artifacts.js";
 
 // Opt in with a dedicated, fully migrated disposable database. Never use DATABASE_URL.
 const connection = process.env.CHECKPOINT_TEST_DATABASE_URL;
@@ -124,6 +126,7 @@ postgres("checkpoint recovery with migrated PostgreSQL", () => {
     Object.assign(service, {
       files: {
         capture: async () => manifest(),
+        assertStandaloneGit: async () => undefined,
         restore: async (
           _actor: unknown,
           _bot: unknown,
@@ -699,6 +702,105 @@ postgres("checkpoint recovery with migrated PostgreSQL", () => {
       await other.prisma.$disconnect();
       await other.pool.end();
     }
+  });
+
+  it("rejects a late answer and a late workbook from the restored-away run", async () => {
+    const before = await service.status(actor, botId);
+    const target = await service.create(actor, { botId, expectedGeneration: before.generation });
+    const waiting = await prisma.$transaction(async (tx) => {
+      const fields = await checkpointRunFields(tx, threadId);
+      const task = await tx.task.create({
+        data: {
+          spaceId: actor.spaceId,
+          userId: actor.userId,
+          botId,
+          threadId,
+          prompt: "Review the synthetic roster conflict",
+          status: "running",
+        },
+      });
+      return tx.run.create({
+        data: {
+          ...fields,
+          spaceId: actor.spaceId,
+          userId: actor.userId,
+          botId,
+          threadId,
+          taskId: task.id,
+          trigger: "user",
+          status: "waiting_input",
+        },
+      });
+    });
+    const question = await createThreadMessage(prisma, {
+      threadId,
+      botId,
+      runId: waiting.id,
+      role: "bot",
+      blocks: [
+        {
+          kind: "ask",
+          text: "Which request should be kept?",
+          status: "pending",
+          actions: [{ id: "keep", label: "Keep the hard no-call" }],
+        },
+      ],
+    });
+    await expect(
+      service.rollback(actor, {
+        botId,
+        checkpointId: target.id,
+        expectedGeneration: before.generation,
+        expectedRevision: (await service.status(actor, botId)).revision,
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      answerRunInput(prisma, {
+        spaceId: actor.spaceId,
+        threadId,
+        runId: waiting.id,
+        messageId: question.id,
+        answeredByUserId: actor.userId,
+        answer: "keep",
+      }),
+    ).resolves.toBe(false);
+    expect(
+      await prisma.run.findUniqueOrThrow({
+        where: { id: waiting.id },
+        select: { status: true },
+      }),
+    ).toEqual({ status: "cancelled" });
+    expect(await visible()).not.toContain("Which request should be kept?");
+
+    const put = vi.fn().mockResolvedValue({ id: "late-roster-bytes" });
+    const remove = vi.fn().mockResolvedValue(undefined);
+    await expect(
+      attachWorkspaceFileToThread(
+        {
+          prisma,
+          artifacts: { put, remove } as unknown as Parameters<
+            typeof attachWorkspaceFileToThread
+          >[0]["artifacts"],
+        },
+        {
+          spaceId: actor.spaceId,
+          userId: actor.userId,
+          botId,
+          runId: waiting.id,
+          filePath: "workspace/Late roster.xlsx",
+          operationId: "late-roster",
+          bytes: Buffer.from("synthetic roster"),
+          expectedSha256: hash("synthetic roster"),
+        },
+      ),
+    ).rejects.toThrow("Run cannot write");
+    expect(put).toHaveBeenCalledOnce();
+    expect(remove).toHaveBeenCalledWith("late-roster-bytes", expect.anything());
+    expect(
+      await prisma.artifact.count({
+        where: { botId, name: "Late roster.xlsx", checkpointHidden: false },
+      }),
+    ).toBe(0);
   });
 
   it("permanently deletes the bot while retaining research snapshots and referenced artifact bytes", async () => {

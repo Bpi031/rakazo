@@ -292,23 +292,26 @@ export function useComposerActions({
       const groupId = activeGroupId.current;
       if (!botId && !groupId) return;
       clearReadBoundary();
-      await rpc.threads.answer({
-        ...(groupId ? { groupId } : { botId: botId! }),
-        runId: message.runId ?? "",
-        messageId: message.id,
-        answer: text,
-        ...(fields ? { fields } : {}),
-        ...(remember === false ? { remember } : {}),
-        ...(dismiss ? { dismiss: true as const } : {}),
-      });
-      // The answer is saved; live events can reconcile a failed refresh.
       try {
-        if (groupId && activeGroupId.current === groupId) {
-          await refreshGroupThreadRef.current(groupId);
-        } else if (botId && activeBotId.current === botId) {
-          await refreshThreadRef.current(botId);
-        }
-      } catch {}
+        await rpc.threads.answer({
+          ...(groupId ? { groupId } : { botId: botId! }),
+          runId: message.runId ?? "",
+          messageId: message.id,
+          answer: text,
+          ...(fields ? { fields } : {}),
+          ...(remember === false ? { remember } : {}),
+          ...(dismiss ? { dismiss: true as const } : {}),
+        });
+      } finally {
+        // A lost response or another tab's answer can leave the card stale. Read, never replay.
+        try {
+          if (groupId && activeGroupId.current === groupId) {
+            await refreshGroupThreadRef.current(groupId);
+          } else if (!groupId && botId && activeBotId.current === botId) {
+            await refreshThreadRef.current(botId);
+          }
+        } catch {}
+      }
     },
     [],
   );

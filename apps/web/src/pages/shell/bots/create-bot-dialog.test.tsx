@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { BotAvatarSet } from "@rakazo/contracts";
+import type { BotAvatarSet, ComputerMode } from "@rakazo/contracts";
 import { ORGANIC_AVATAR_LOOKS } from "@rakazo/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -41,10 +41,16 @@ afterEach(() => {
 async function render(
   onCreate: (input: CreateBotDialogInput) => Promise<void>,
   avatarSet: BotAvatarSet = "organic",
+  defaultComputerMode?: ComputerMode,
 ) {
   await act(async () => {
     root.render(
-      <CreateBotDialog avatarSet={avatarSet} onCancel={() => undefined} onCreate={onCreate} />,
+      <CreateBotDialog
+        avatarSet={avatarSet}
+        defaultComputerMode={defaultComputerMode}
+        onCancel={() => undefined}
+        onCreate={onCreate}
+      />,
     );
   });
 }
@@ -105,8 +111,23 @@ describe("CreateBotDialog", () => {
     const preview = document.querySelector(".rakazo-logo-avatar")!;
     expect(input).toMatchObject({ name: "Scout" });
     expect(input).not.toHaveProperty("avatarFamily");
+    expect(input).not.toHaveProperty("computerMode");
     expect(input.id).toMatch(/^c[a-z0-9]{24}$/);
     expect(input.color?.toUpperCase()).toBe(preview.getAttribute("data-color")?.toUpperCase());
+  });
+
+  it("sends an explicit Team computer choice", async () => {
+    const onCreate = vi.fn(async (_input: CreateBotDialogInput) => undefined);
+    await render(onCreate, "organic", "dedicated");
+    const modes = document.querySelectorAll<HTMLElement>('[role="radio"]');
+    expect(modes[0]?.getAttribute("aria-checked")).toBe("true");
+    await act(async () => modes[1]?.click());
+    await typeName("Team scout");
+    await click(button("Create"));
+    expect(onCreate.mock.lastCall?.[0]).toMatchObject({
+      name: "Team scout",
+      computerMode: "team",
+    });
   });
 
   it("preserves an explicitly chosen Rakazo colour through a failed create and retry", async () => {

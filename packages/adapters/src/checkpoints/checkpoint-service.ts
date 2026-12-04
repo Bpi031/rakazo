@@ -40,7 +40,11 @@ import {
 } from "../storage/checkpoint-state.js";
 import { checkpointFileDiff, stateDigest } from "./checkpoint-digest.js";
 import type { CheckpointFileScope } from "./checkpoint-files.js";
-import { CheckpointFiles, checkpointFileManifestSchema } from "./checkpoint-files.js";
+import {
+  assertStandaloneCheckpointGit,
+  CheckpointFiles,
+  checkpointFileManifestSchema,
+} from "./checkpoint-files.js";
 import {
   advanceLabelRevision,
   checkpointRevision,
@@ -135,7 +139,7 @@ export class CheckpointService {
     this.priorities = new PriorityService(deps);
   }
 
-  private async owned(
+  private async ownedMetadata(
     actor: Actor,
     botId: string,
     db: Pick<PrismaClient, "bot" | "thread"> = this.deps.prisma,
@@ -149,11 +153,9 @@ export class CheckpointService {
       !bot.computer ||
       (bot.computer.scope !== "dedicated" && bot.computer.scope !== "team") ||
       bot.computer.userId !== actor.userId ||
-      bot.computer.spaceId !== actor.spaceId ||
-      bot.computer.state !== "running" ||
-      !bot.computer.providerRef
+      bot.computer.spaceId !== actor.spaceId
     ) {
-      throw new CheckpointConflictError("Checkpoints require a running owned workspace");
+      throw new IsolationError();
     }
     const thread = await db.thread.findFirstOrThrow({
       where: { botId, spaceId: actor.spaceId, userId: actor.userId },
@@ -173,12 +175,24 @@ export class CheckpointService {
     return {
       bot,
       thread,
-      computer: toComputerRef(bot.computer),
+      computerRecord: bot.computer,
       computerId: bot.computer.id,
       workspaceKey,
       scope,
       workspaceBlocked: bot.computer.maintenanceId?.startsWith("checkpoint-restore:") === true,
+      workspaceOffline: bot.computer.state !== "running" || !bot.computer.providerRef,
     };
+  }
+
+  private async owned(
+    actor: Actor,
+    botId: string,
+    db: Pick<PrismaClient, "bot" | "thread"> = this.deps.prisma,
+  ) {
+    const { computerRecord, workspaceOffline, ...owned } = await this.ownedMetadata(actor, botId, db);
+    if (workspaceOffline)
+      throw new CheckpointConflictError("The checkpoint workspace is offline", "offline");
+    return { ...owned, computer: toComputerRef(computerRecord) };
   }
 
   async status(actor: Actor, botId: string): Promise<CheckpointStatus> {
@@ -195,7 +209,8 @@ export class CheckpointService {
       workspaceKey,
       scope = "dedicated",
       workspaceBlocked = false,
-    } = await this.owned(actor, botId, db);
+      workspaceOffline,
+    } = await this.ownedMetadata(actor, botId, db);
     const blocked = thread.checkpointBlocked || workspaceBlocked;
     const latest = await db.checkpoint.findFirst({
       where: workspaceCheckpoints(thread.id, workspaceKey, scope),
@@ -205,12 +220,14 @@ export class CheckpointService {
     return {
       generation: thread.checkpointGeneration,
       blocked,
+      ...(workspaceOffline ? { workspaceOffline: true } : {}),
       revision: checkpointRevision(
         thread.checkpointGeneration,
         blocked,
         workspaceKey,
         latest?.id,
         thread.checkpointLabelRevision,
+        workspaceOffline,
       ),
     };
   }
@@ -245,7 +262,8 @@ export class CheckpointService {
       workspaceKey,
       scope = "dedicated",
       workspaceBlocked = false,
-    } = await this.owned(actor, botId);
+      workspaceOffline,
+    } = await this.ownedMetadata(actor, botId);
     const blocked = thread.checkpointBlocked || workspaceBlocked;
     const [rows, audits, branches] = await Promise.all([
       this.deps.prisma.checkpoint.findMany({
@@ -325,12 +343,14 @@ export class CheckpointService {
     return {
       generation: thread.checkpointGeneration,
       blocked,
+      ...(workspaceOffline ? { workspaceOffline: true } : {}),
       revision: checkpointRevision(
         thread.checkpointGeneration,
         blocked,
         workspaceKey,
         rows[0]?.id,
         thread.checkpointLabelRevision,
+        workspaceOffline,
       ),
       activeBranchId: thread.activeBranchId,
       currentCheckpointId: resolve(
@@ -605,6 +625,7 @@ export class CheckpointService {
   async rollback(actor: Actor, input: CheckpointRollbackInput) {
     const {
       thread,
+      computer,
       computerId,
       workspaceKey,
       scope = "dedicated",
@@ -624,8 +645,11 @@ export class CheckpointService {
       (target.workspaceKey !== null || scope !== "dedicated")
     )
       throw new CheckpointConflictError("Checkpoint belongs to a different workspace", "stale");
+    assertStandaloneCheckpointGit(target.fileManifest);
     const owner = `checkpoint-restore:${randomUUID()}`;
     const restore = async () => {
+      // Reject a live worktree that cannot be rescued before cancelling anything.
+      await this.files.assertStandaloneGit(actor, input.botId, computer, scope);
       await claimCheckpointWorkspace(this.deps.prisma, {
         computerId,
         ...actor,

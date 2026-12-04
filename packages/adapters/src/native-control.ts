@@ -12,7 +12,8 @@ import {
   managedWorkspace,
   workspaceRelativeRoots,
 } from "./managed-workspace.js";
-import { lockNativeAttempt, type NativeAttempt, NativeAttemptLostError } from "./native-attempt.js";
+import type { NativeAttempt } from "./native-attempt.js";
+import { lockNativeAttempt, NativeAttemptLostError } from "./native-attempt.js";
 import { readManagedRuntimeAsset } from "./storage/managed-runtime-assets.js";
 import { teamDigest } from "./teams/team-policy.js";
 import { memberScope } from "./teams/team-storage.js";
@@ -37,6 +38,38 @@ function readNative<T extends z.ZodType>(schema: T, row: { id: string; payload: 
     { table: "agent_workbench_records", column: "payload", id: row.id },
     "reject",
   );
+}
+async function previousTurnIsAdjacent(
+  tx: Prisma.TransactionClient,
+  scope: { threadId: string; branchId: string | null },
+  previous: { id: string; sourceMessageId: string | null },
+  current: { id: string; sourceMessageId: string | null },
+) {
+  const anchor = await tx.message.findFirst({
+    where: {
+      ...scope,
+      OR: [
+        { runId: previous.id },
+        ...(previous.sourceMessageId ? [{ id: previous.sourceMessageId }] : []),
+      ],
+    },
+    orderBy: { seq: "asc" },
+    select: { seq: true },
+  });
+  if (!anchor) return false;
+  // Native resume sends only the newest request. It cannot reconstruct other chat
+  // messages, including replies from a different model or an interleaved routine.
+  const gap = await tx.message.findFirst({
+    where: {
+      ...scope,
+      seq: { gt: anchor.seq },
+      role: { in: ["user", "bot"] },
+      ...(current.sourceMessageId ? { id: { not: current.sourceMessageId } } : {}),
+      OR: [{ runId: null }, { runId: { notIn: [previous.id, current.id] } }],
+    },
+    select: { id: true },
+  });
+  return !gap;
 }
 export const nativeEnabled = () => process.env.ROST_AGENT_NATIVE === "1";
 export { type NativeAttempt, NativeAttemptLostError } from "./native-attempt.js";
@@ -261,7 +294,15 @@ export class NativeControl {
         (p.action === "fork" &&
           saved?.fingerprint === fingerprintForMode(p.mode === "plan" ? "execute" : "plan"));
       const previous =
-        row?.status === "completed" && priorRun?.status === "completed" && matchesRequestedSession
+        row?.status === "completed" &&
+        priorRun?.status === "completed" &&
+        matchesRequestedSession &&
+        (await previousTurnIsAdjacent(
+          tx,
+          { threadId: run.threadId, branchId: thread.activeBranchId },
+          priorRun,
+          run,
+        ))
           ? saved
           : null;
       // Restored history always starts from the reconstructed branch. An old

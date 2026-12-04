@@ -1,5 +1,5 @@
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
-import type { Bot } from "@rakazo/contracts";
+import type { Bot, ComputerMode } from "@rakazo/contracts";
 import { GROK_BOT_EXPORT_MAX_LENGTH, GROK_BOT_EXPORT_PATH } from "@rakazo/contracts";
 import type { GrokBot } from "@rakazo/core";
 import { AGENT_IMPORT_NOT_FOUND, grokBotExportJson, newClientId } from "@rakazo/core";
@@ -9,6 +9,7 @@ import type { Dispatch, RefObject, SetStateAction } from "react";
 import { useMemo } from "react";
 import { agentImportErrorText, grokBotErrorText } from "../../../lib/bots/agent-import-errors";
 import { useSave } from "../../../lib/query/query";
+import { ComputerModePicker } from "./computer-mode-picker";
 import type { GrokBatch } from "./use-agent-import-source";
 
 /** The same localized words a single import shows for this refusal. */
@@ -27,6 +28,9 @@ export function GrokBotPicker({
   batch,
   setBatch,
   keys,
+  computerMode,
+  defaultComputerMode,
+  onComputerModeChange,
   busy,
   onReview,
   onCreatingChange,
@@ -38,6 +42,9 @@ export function GrokBotPicker({
   setBatch: Dispatch<SetStateAction<GrokBatch>>;
   /** One import key per Bot's export text, so a retried import returns the bot it made. */
   keys: RefObject<Map<string, string>>;
+  computerMode?: ComputerMode;
+  defaultComputerMode: ComputerMode;
+  onComputerModeChange: (mode: ComputerMode) => void;
   busy: boolean;
   onReview: (bot: GrokBot) => void;
   onCreatingChange: (creating: boolean) => void;
@@ -60,6 +67,7 @@ export function GrokBotPicker({
     save: (sent: string[], client) =>
       sent.length
         ? client.bots.importMany({
+            computerMode,
             agents: sent.map((id) => ({
               importKey: keyFor(id),
               files: [{ path: GROK_BOT_EXPORT_PATH, content: id }],
@@ -159,6 +167,15 @@ export function GrokBotPicker({
           );
         })}
       </ul>
+      {picked.length > 0 ? (
+        <div className="mt-4">
+          <ComputerModePicker
+            value={computerMode ?? defaultComputerMode}
+            onChange={onComputerModeChange}
+            disabled={busy || importing}
+          />
+        </div>
+      ) : null}
       <div className="mt-4 flex justify-end">
         {picked.length === 0 && first ? (
           <Button onClick={() => onImported(first)}>

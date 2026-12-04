@@ -645,7 +645,7 @@ it("finds incoming calls independently of the sidebar message window", async () 
 describe("createRepos.createBot computer", () => {
   function createFakePrisma() {
     const upserts: string[] = [];
-    let computer = { id: "", scope: "team" };
+    let computer = { id: "", scope: "team", spaceId: actor.spaceId, userId: actor.userId };
     const tx = {
       $queryRaw: vi.fn(async () => []),
       spaceMember: {
@@ -655,6 +655,7 @@ describe("createRepos.createBot computer", () => {
       bot: {
         aggregate: vi.fn(async () => ({ _max: { position: null } })),
         findMany: vi.fn(async () => []),
+        findFirst: vi.fn(async () => null),
         create: vi.fn(async (args: { data: Record<string, unknown> }) => ({
           ...baseBot,
           ...args.data,
@@ -665,7 +666,7 @@ describe("createRepos.createBot computer", () => {
         findUnique: vi.fn(async () => null),
         upsert: vi.fn(async (args: { create: { scope: string; scopeKey: string } }) => {
           upserts.push(args.create.scopeKey);
-          computer = { id: args.create.scopeKey, scope: args.create.scope };
+          computer = { ...computer, id: args.create.scopeKey, scope: args.create.scope };
           return computer;
         }),
       },
@@ -682,8 +683,14 @@ describe("createRepos.createBot computer", () => {
 
   const input = { name: "Helper", description: "", instructions: "", notifyOnFinish: true };
 
-  async function create(env: string | undefined, computerMode?: "team" | "dedicated") {
+  async function create(
+    env: string | undefined,
+    computerMode?: "team" | "dedicated",
+    managed = false,
+  ) {
     vi.stubEnv("COMPUTER_DEFAULT_MODE", env);
+    vi.stubEnv("AGENT_RUNTIME", managed ? "codex" : undefined);
+    vi.stubEnv("TEAM_MANAGEMENT_ENABLED", undefined);
     try {
       const { prisma, upserts } = createFakePrisma();
       const bot = await createRepos(prisma).createBot(actor, { ...input, computerMode });
@@ -709,6 +716,14 @@ describe("createRepos.createBot computer", () => {
   it("lets an explicit mode win over the default", async () => {
     expect((await create("dedicated", "team")).bot.computerMode).toBe("team");
     expect((await create(undefined, "dedicated")).bot.computerMode).toBe("dedicated");
+  });
+
+  it("uses the official default for managed bots without sharing a computer across accounts", async () => {
+    const { bot, upserts } = await create(undefined, undefined, true);
+    expect(bot.computerMode).toBe("team");
+    expect(upserts).toEqual(["team:ws-1:user-1"]);
+    expect((await create("dedicated", undefined, true)).bot.computerMode).toBe("dedicated");
+    expect((await create("dedicated", "team", true)).bot.computerMode).toBe("team");
   });
 
   it("rejects an unknown default", async () => {

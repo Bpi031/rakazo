@@ -1,6 +1,7 @@
 import type {
   Bot,
   BotAvatarSet,
+  ComputerMode,
   LabFeature,
   Me,
   Space,
@@ -48,6 +49,7 @@ export function AppOverlays({
   overlay,
   setOverlay,
   activeBotId,
+  defaultComputerMode,
   stdioEnabled,
   messagingEnabled,
   onConnectedAppsChange,
@@ -56,6 +58,7 @@ export function AppOverlays({
   overlay: ShellOverlay;
   setOverlay: (next: ShellOverlay) => void;
   activeBotId: string | undefined;
+  defaultComputerMode?: ComputerMode;
   stdioEnabled: boolean;
   /** Messaging settings can be opened; a link there is shown only then. */
   messagingEnabled: boolean;
@@ -93,6 +96,7 @@ export function AppOverlays({
       ) : null}
       {overlay?.kind === "import" ? (
         <AgentImportDialog
+          defaultComputerMode={defaultComputerMode}
           onClose={() => setOverlay(null)}
           onCreated={(bot) => {
             setOverlay(null);

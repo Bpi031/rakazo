@@ -8,8 +8,9 @@ export function checkpointRevision(
   workspaceKey: string,
   latest?: string,
   labelRevision = 0,
+  workspaceOffline = false,
 ) {
-  return `${generation}:${blocked}:${workspaceKey}:${latest ?? ""}${labelRevision ? `:${labelRevision}` : ""}`;
+  return `${generation}:${blocked}:${workspaceKey}:${latest ?? ""}${labelRevision ? `:${labelRevision}` : ""}${workspaceOffline ? ":offline" : ""}`;
 }
 
 export async function advanceLabelRevision(tx: Prisma.TransactionClient, threadId: string) {

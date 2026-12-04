@@ -510,8 +510,7 @@ export function createRepos(
           disabledBuiltinTools = parent.disabledBuiltinTools;
         }
       }
-      const computerMode =
-        input.computerMode ?? (usesManagedComputers() ? "dedicated" : resolveDefaultComputerMode());
+      const computerMode = input.computerMode ?? resolveDefaultComputerMode();
       const settings = await prisma.deploymentSettings.findUnique({ where: { id: "default" } });
       const kind = newComputerKind(
         process.env.SANDBOX_PROVIDER ?? "docker",

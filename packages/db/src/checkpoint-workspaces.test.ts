@@ -203,6 +203,17 @@ it("never calls a file operation while checkpoint maintenance is held", async ()
   expect(operation).not.toHaveBeenCalled();
 });
 
+it("does not wait or invoke the file operation when the Computer row is locked", async () => {
+  const f = fixture();
+  f.tx.$queryRaw.mockResolvedValueOnce([]);
+  const operation = vi.fn();
+  await expect(withCheckpointWorkspaceWrite(f.prisma, "computer", operation)).rejects.toThrow(
+    "maintenance",
+  );
+  expect(f.tx.$queryRaw.mock.calls[0]![0].join("")).toContain("FOR SHARE SKIP LOCKED");
+  expect(operation).not.toHaveBeenCalled();
+});
+
 it("refuses a busy Computer row without consuming another connection for a long operation", async () => {
   const f = fixture();
   f.tx.$queryRaw.mockResolvedValueOnce([]);

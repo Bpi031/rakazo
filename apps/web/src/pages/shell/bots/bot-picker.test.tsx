@@ -59,6 +59,8 @@ it("matches the French New bot label without losing English aliases or bot searc
   const onCreateBot = vi.fn();
   const onImportAgent = vi.fn();
   const onOpenBot = vi.fn();
+  const onCreateGroup = vi.fn();
+  const onCreateSpace = vi.fn();
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -71,8 +73,8 @@ it("matches the French New bot label without losing English aliases or bot searc
           onCreateBot={onCreateBot}
           onImportAgent={onImportAgent}
           onOpenBot={onOpenBot}
-          onCreateGroup={vi.fn()}
-          onCreateSpace={vi.fn()}
+          onCreateGroup={onCreateGroup}
+          onCreateSpace={onCreateSpace}
         />,
       ),
     );
@@ -114,6 +116,10 @@ it("matches the French New bot label without losing English aliases or bot searc
     expect(row("picker-bot-research")).toBeNull();
     expect(row("create-new-group")).not.toBeNull();
     expect(row("create-new-space")).not.toBeNull();
+    await act(async () => row("create-new-group")!.click());
+    await act(async () => row("create-new-space")!.click());
+    expect(onCreateGroup).toHaveBeenCalledOnce();
+    expect(onCreateSpace).toHaveBeenCalledOnce();
     expect(onCreateBot).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());

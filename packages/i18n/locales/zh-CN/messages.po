@@ -12322,6 +12322,11 @@ msgstr "未使用的差额将抵扣到你的下一张账单。"
 msgid "checkpoint.conflict"
 msgstr "工作区正忙或不可用。请检查其状态后再试。"
 
+#. js-lingui-explicit-id
+#: apps/web/src/lib/checkpoint-i18n.ts
+msgid "checkpoint.offline"
+msgstr "机器人的计算机已离线。启动后即可使用检查点操作。"
+
 #: apps/mobile/components/settings/space-bots-model.tsx
 msgid "Their own model is cleared. You can pick one again in each bot."
 msgstr "将清除它们各自的模型。你可以在每个 Bot 里重新选择。"

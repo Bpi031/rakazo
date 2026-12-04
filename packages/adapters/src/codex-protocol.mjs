@@ -892,12 +892,21 @@ export class CodexProtocolRuntime {
               };
             } catch (error) {
               if (error instanceof NativeAttemptLostError) throw error;
+              const planWorkbook =
+                error instanceof NativeFileObservationRejected &&
+                preparation.mode === "plan" &&
+                !request.nativeWorker &&
+                tool.name === "workspace_read" &&
+                typeof args.path === "string" &&
+                /\.(?:xlsx|xlsm|xls)$/i.test(args.path);
               result = {
                 success: false,
                 contentItems: [
                   {
                     type: "inputText",
-                    text: "Private read rejected; inspect exact path and finite limits. No action executed.",
+                    text: planWorkbook
+                      ? "Excel workbook contents are not available through Plan's text-only reader. Ask the user to switch to Execute to inspect the workbook. Do not infer contents from the filename. No action executed."
+                      : "Private read rejected; inspect exact path and finite limits. No action executed.",
                   },
                 ],
               };

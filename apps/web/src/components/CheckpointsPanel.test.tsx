@@ -85,7 +85,7 @@ function button(text: string) {
   )!;
 }
 async function render(
-  options: { blocked?: boolean; failure?: boolean; workspaceBusy?: boolean } = {},
+  options: { blocked?: boolean; failure?: boolean; workspaceBusy?: boolean; offline?: boolean } = {},
 ) {
   const restored = vi.fn();
   const fetcher = vi.fn(async (_url: string, init: RequestInit) =>
@@ -93,7 +93,11 @@ async function render(
       ? options.failure
         ? Response.json({ error: "Workspace changed; refresh checkpoints" }, { status: 409 })
         : Response.json({ ok: true, generation: 4, branchId: "new" })
-      : Response.json({ ...view, blocked: options.blocked ?? false }),
+      : Response.json({
+          ...view,
+          blocked: options.blocked ?? false,
+          ...(options.offline ? { workspaceOffline: true } : {}),
+        }),
   );
   stubCheckpointFetch(fetcher);
   host = document.createElement("div");
@@ -106,6 +110,22 @@ async function render(
   );
   return { restored, fetcher };
 }
+
+it("keeps saved history visible but disables writes while the computer is offline", async () => {
+  const { fetcher } = await render({ offline: true });
+  expect(host.querySelector(checkpointSelector)).not.toBeNull();
+  expect(host.textContent).toContain("The bot's computer is offline");
+  expect(host.querySelector<HTMLButtonElement>('[aria-label="Set a checkpoint"]')?.disabled).toBe(
+    true,
+  );
+  await act(async () => {
+    host.querySelector(checkpointSelector)?.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+    );
+  });
+  expect(host.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(fetcher.mock.calls.filter((call) => call[1].method === "POST")).toHaveLength(0);
+});
 
 it("requires a target confirmation and submits the current generation and revision", async () => {
   const { restored, fetcher } = await render();
@@ -134,19 +154,23 @@ it("requires a target confirmation and submits the current generation and revisi
   expect(restored).toHaveBeenCalledTimes(1);
 });
 
-it("names an incomplete checkpoint error and lets the user choose a different one", async () => {
+it.each([
+  ["CHECKPOINT_INCOMPLETE", "This checkpoint is missing saved data. Choose another checkpoint."],
+  [
+    "CHECKPOINT_GIT_LAYOUT",
+    "Linked Git metadata cannot be saved or restored. Use a standalone checkout.",
+  ],
+])("names %s and lets the user choose a different checkpoint", async (code, message) => {
   const { fetcher, restored } = await render();
   fetcher.mockImplementation(async (_url: string, init: RequestInit) =>
     init.method === "POST"
-      ? Response.json({ code: "CHECKPOINT_INCOMPLETE", error: "hidden details" }, { status: 409 })
+      ? Response.json({ code, error: "hidden details" }, { status: 409 })
       : Response.json(view),
   );
   const checkpoint = host.querySelector<HTMLButtonElement>(checkpointSelector)!;
   await chooseRestore();
   await act(async () => button("Restore").click());
-  expect(host.textContent).toContain(
-    "This checkpoint is missing saved data. Choose another checkpoint.",
-  );
+  expect(host.textContent).toContain(message);
   expect(host.textContent).not.toContain("hidden details");
   expect(host.querySelector('[role="alertdialog"]')).toBeNull();
   expect(checkpoint.disabled).toBe(false);

@@ -30,7 +30,7 @@ export function checkpointArtifactIds(
 export class CheckpointConflictError extends Error {
   constructor(
     message = "Workspace changed or is unavailable during checkpoint recovery",
-    readonly reason: "conflict" | "stale" | "incomplete" = "conflict",
+    readonly reason: "conflict" | "stale" | "incomplete" | "git_layout" | "offline" = "conflict",
   ) {
     super(message);
     this.name = "CheckpointConflictError";

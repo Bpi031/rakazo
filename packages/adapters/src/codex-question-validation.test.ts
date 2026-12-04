@@ -350,6 +350,43 @@ describe("manual compaction", () => {
 });
 
 describe("native session lifecycle", () => {
+  it.each([
+    ["workspace/inputs/uploads/ward.xlsx", /Excel workbook.*switch to Execute/i],
+    ["workspace/policy.rost", /inspect exact path and finite limits/i],
+  ])("gives a useful Plan read rejection for %s without leaking details", async (path, hint) => {
+    const f = scenario([], null, undefined, [
+      {
+        id: 101,
+        method: "item/tool/call",
+        params: {
+          threadId: "t",
+          turnId: "v",
+          callId: "read-file",
+          tool: "rakazo__workspace_read",
+          arguments: { path },
+        },
+      },
+    ]);
+    f.request.tools.push({
+      name: "workspace_read",
+      description: "Read text",
+      inputSchema: { type: "object" },
+    });
+    const prepare = f.request.nativeControl.prepare;
+    f.request.nativeControl.prepare = async () => ({ ...(await prepare()), mode: "plan" });
+    const read = vi
+      .spyOn(f.request.nativeControl, "tool")
+      .mockRejectedValue(new NativeFileObservationRejected());
+    const execute = vi.spyOn(f.request, "executeTool");
+    await expect(f.run()).rejects.toThrow("Codex stream ended without a terminal event");
+    const result = protocolReply.parse(f.sent.find((event) => event.id === 101)?.result);
+    expect(result.success).toBe(false);
+    expect(result.contentItems[0]?.text).toMatch(hint);
+    expect(result.contentItems[0]?.text).not.toContain(path);
+    expect(read).toHaveBeenCalledWith("workspace_read", { path });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it("starts Plan with only allowed tools and ignores an unusable write-tool schema", async () => {
     const f = scenario([], null, undefined, [
       {

@@ -47,6 +47,7 @@ export type CheckpointStatus = {
   generation: number;
   blocked: boolean;
   revision: string;
+  workspaceOffline?: true;
 };
 export type CheckpointView = CheckpointStatus & {
   activeBranchId: string | null;

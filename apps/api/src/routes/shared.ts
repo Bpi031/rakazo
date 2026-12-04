@@ -22,7 +22,7 @@ import {
   resolveBotAvatarSet,
   resolveLabs,
 } from "@rakazo/contracts";
-import { chatPreferencesSelect } from "@rakazo/db";
+import { chatPreferencesSelect, resolveDefaultComputerMode } from "@rakazo/db";
 import { isAdmin } from "../auth/admins.js";
 import { effectiveSandboxProvider } from "../computers/computer-provider-config.js";
 import { developerAccess } from "../developer-access.js";
@@ -91,6 +91,7 @@ export async function meDto(deps: RouterDeps, actor: Actor): Promise<Me> {
       deps.env.defaultProvider,
     ),
     computerHost: computerHostFor(setup.settings?.computerHost, sandboxProvider),
+    computerDefaultMode: resolveDefaultComputerMode(),
     canChooseHostComputer:
       Boolean(deps.env.desktopHostChoiceEnabled) &&
       sandboxKindCapabilities(sandboxProvider).offersHostComputer === true,

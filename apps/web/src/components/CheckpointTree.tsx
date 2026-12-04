@@ -204,6 +204,7 @@ export function CheckpointTree({
   viewportId?: string;
 }) {
   const { copy, locale } = useCheckpointI18n();
+  const mutationsDisabled = disabled || view.workspaceOffline === true;
   const history = useRef<HTMLElement>(null);
   const viewportKey = viewportId ? `rakazo:checkpoint-viewport:${viewportId}` : undefined;
   const [branch, setBranch] = useState(() => readViewport(viewportKey).branch);
@@ -293,12 +294,15 @@ export function CheckpointTree({
               ).find((row) => row.dataset.checkpointId === item.id),
             )
           }
-          disabled={disabled}
+          disabled={mutationsDisabled}
         >
           <RotateCcw aria-hidden="true" />
           {copy.restoreNode}
         </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => onRename(item)} disabled={disabled || view.blocked}>
+        <DropdownMenuItem
+          onClick={() => onRename(item)}
+          disabled={mutationsDisabled || view.blocked}
+        >
           <Pencil aria-hidden="true" />
           {copy.rename}
         </DropdownMenuItem>
@@ -336,7 +340,7 @@ export function CheckpointTree({
         )}
         {editableBranch(item.branchId) && (
           <DropdownMenuItem
-            disabled={disabled || view.blocked}
+            disabled={mutationsDisabled || view.blocked}
             onClick={() => renameBranch(item.branchId)}
           >
             <Pencil aria-hidden="true" />
@@ -372,7 +376,7 @@ export function CheckpointTree({
                   className="shrink-0"
                   aria-label={copy.renameBranch}
                   title={copy.renameBranch}
-                  disabled={disabled || view.blocked}
+                  disabled={mutationsDisabled || view.blocked}
                   onClick={() => renameBranch(branchFilter)}
                 >
                   <Pencil className="size-4" aria-hidden="true" />

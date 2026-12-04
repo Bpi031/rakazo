@@ -287,6 +287,7 @@ export const AGENT_IMPORT_MAX_BATCH = 100;
 
 /** Several agents from one export, each created with what a review ticks by default. */
 export const AgentImportManyInput = z.strictObject({
+  computerMode: ComputerModeSchema.optional(),
   agents: z
     .array(z.strictObject({ importKey, files: AgentImportFilesSchema }))
     .min(1)
