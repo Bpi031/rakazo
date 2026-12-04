@@ -147,6 +147,8 @@ export interface AppEnv extends MessagingEnvironmentValues {
   botEmailSmtpUrl?: string;
   emailProvider?: string;
   emailApiKey?: string;
+  rosterEmailKey?: string;
+  rosterEmailFrom?: string;
   emailFrom: string | undefined;
   emailReplyTo?: string;
   /** Mail to bots' addresses, posted by a relay; off unless the domain and secret are both set. */
@@ -361,6 +363,8 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
     botEmailSmtpUrl: optional(source.BOT_EMAIL_SMTP_URL),
     emailProvider: optional(source.EMAIL_PROVIDER),
     emailApiKey: optional(source.EMAIL_API_KEY),
+    rosterEmailKey: optional(source.CALL_REQUEST_RESEND_API_KEY),
+    rosterEmailFrom: optional(source.CALL_REQUEST_RESEND_FROM),
     emailFrom: optional(source.EMAIL_FROM),
     emailReplyTo: optional(source.EMAIL_REPLY_TO),
     inboundEmail: inboundEmailFromEnv(source),
