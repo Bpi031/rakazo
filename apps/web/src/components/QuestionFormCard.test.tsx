@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { QuestionForm } from "@rakazo/contracts";
 import { act } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { createQueryRoot } from "../lib/query/query-root.test-support";
@@ -24,13 +25,17 @@ const form = {
     { id: "date", label: "Start date", type: "date" as const, required: true },
   ],
 };
-async function render(onAnswer: (s: string) => Promise<void>, value = form) {
+async function render(
+  onAnswer: (s: string) => Promise<void>,
+  value: QuestionForm = form,
+  question = "Review these facts",
+) {
   host = document.createElement("div");
   document.body.append(host);
   root = createQueryRoot(host);
   await act(async () =>
     root.render(
-      <QuestionFormCard question="Review these facts" form={value} onAnswer={onAnswer} />,
+      <QuestionFormCard question={question} form={value} onAnswer={onAnswer} />,
     ),
   );
 }
@@ -52,6 +57,28 @@ async function change(selector: string, value: string) {
     el.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
+it("renders the Markdown brief separately from literal field labels and choices", async () => {
+  const onAnswer = vi.fn(async (_answer: string) => {});
+  const label = "Date **policy**";
+  const option = "Keep **both** sources";
+  await render(
+    onAnswer,
+    { ...form, fields: [{ ...form.fields[0]!, label, options: [option, "Use Excel"] }] },
+    "Confirm **leave sources**.\n\n1. Review the Excel file.\n2. Check the Word form.",
+  );
+
+  expect(host.querySelector("header strong")?.textContent).toBe("leave sources");
+  expect(Array.from(host.querySelectorAll("header ol li"), (item) => item.textContent)).toEqual([
+    "Review the Excel file.",
+    "Check the Word form.",
+  ]);
+  expect(host.querySelector("label")?.textContent).toContain(label);
+  await choose(option);
+  expect(host.querySelector('[role="combobox"]')?.textContent).toContain(option);
+  expect(onAnswer).not.toHaveBeenCalled();
+  await act(async () => button("Continue").click());
+  expect(JSON.parse(onAnswer.mock.calls[0]![0]).values).toEqual({ kind: option });
+});
 it("waits quietly with no defaults and accepts a deliberate zero", async () => {
   const onAnswer = vi.fn(async (_answer: string) => {});
   await render(onAnswer);

@@ -1,3 +1,4 @@
+import { ChatMarkdown } from "@rakazo/chat-ui/web";
 import type { QuestionForm } from "@rakazo/contracts";
 import { validateQuestionAnswer } from "@rakazo/contracts";
 
@@ -26,13 +27,17 @@ export function AnsweredForm({
       aria-label="Answered questions"
       className="w-full min-w-0 max-w-3xl space-y-3 rounded-lg border border-border p-4"
     >
-      <h3 className="break-words text-body font-semibold">{question}</h3>
+      <div className="min-w-0 text-body leading-relaxed">
+        <ChatMarkdown>{question}</ChatMarkdown>
+      </div>
       {fields ? (
-        <dl className="space-y-3 text-body">
+        <dl className="divide-y divide-border/60 border-t border-border/60 text-body">
           {fields.map((field) => (
-            <div key={field.id} className="min-w-0">
-              <dt className="break-words text-muted-foreground">{field.label}</dt>
-              <dd className="whitespace-pre-wrap break-words">{field.value}</dd>
+            <div key={field.id} className="min-w-0 space-y-1 py-3 last:pb-0">
+              <dt className="break-words font-medium">{field.label}</dt>
+              <dd className="whitespace-pre-wrap break-words leading-relaxed text-muted-foreground">
+                {field.value}
+              </dd>
             </div>
           ))}
         </dl>

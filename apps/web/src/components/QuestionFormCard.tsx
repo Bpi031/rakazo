@@ -1,3 +1,4 @@
+import { ChatMarkdown } from "@rakazo/chat-ui/web";
 import type { QuestionForm } from "@rakazo/contracts";
 import { validateQuestionAnswer } from "@rakazo/contracts";
 import { OptionSelect } from "@rakazo/ui-web";
@@ -55,7 +56,9 @@ export function QuestionFormCard({
       className="w-full min-w-0 max-w-3xl space-y-4 rounded-lg border border-border bg-card p-4"
     >
       <header className="flex items-start justify-between gap-3">
-        <h3 className="min-w-0 break-words text-body font-semibold">{question}</h3>
+        <div className="min-w-0 flex-1 text-body leading-relaxed">
+          <ChatMarkdown>{question}</ChatMarkdown>
+        </div>
         <button
           type="button"
           title="Answer later"
@@ -74,9 +77,12 @@ export function QuestionFormCard({
           if (answer && !done) save.run(answer);
         }}
       >
-        <fieldset disabled={busy || done} className="min-w-0 space-y-4">
+        <fieldset
+          disabled={busy || done}
+          className="min-w-0 divide-y divide-border/60 border-t border-border/60"
+        >
           {form.fields.map((f) => (
-            <div key={f.id} className="min-w-0 space-y-1.5">
+            <div key={f.id} className="min-w-0 space-y-1.5 py-3 last:pb-0">
               <label
                 htmlFor={`${formId}-${f.id}`}
                 className="block break-words text-body font-medium"

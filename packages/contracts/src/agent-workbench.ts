@@ -188,7 +188,7 @@ export const formTools = [
   {
     name: "ask_form",
     description:
-      "Ask one to three related typed questions: choices, short text, bounded number or date. Each field label and choice option must be 1-200 characters; put longer explanations in question (at most 2000 characters). Persist the form and wait quietly for the authenticated owner's answers. No default, timeout, reminder or automatic consent. Never ask for passwords/keys or treat these answers as protected policy approval or extra solve allowance.",
+      "Ask one to three related typed questions: choices, short text, bounded number or date. Put one clear decision in each field. Keep field labels and choices plain text (1-200 characters each). Use question (at most 2000 characters) for a short introduction and any supporting context, formatted with Markdown paragraphs, lists, or a small comparison table. Persist the form and wait quietly for the authenticated owner's answers. No default, timeout, reminder or automatic consent. Never ask for passwords/keys or treat these answers as protected policy approval or extra solve allowance.",
     inputSchema: z.toJSONSchema(QuestionFormInput),
   },
 ];

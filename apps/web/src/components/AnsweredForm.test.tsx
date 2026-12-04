@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act } from "react";
+import type { QuestionForm } from "@rakazo/contracts";
 import { createRoot } from "react-dom/client";
 import { expect, it } from "vitest";
 import { AnsweredForm, answeredFields } from "./AnsweredForm";
@@ -42,5 +43,35 @@ it("renders human text and escapes text content", async () => {
   );
   expect(host.textContent).toContain("Respect mandatory restrictions");
   expect(host.textContent).not.toContain("rakazo/question-answer");
+  await act(async () => root.unmount());
+});
+
+it("renders Markdown comparison details but leaves recorded labels and free-text answers literal", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const fields: QuestionForm = {
+    ...form,
+    fields: [{ id: "note", label: "Review **note**", type: "text", required: true }],
+  };
+  const note = "**Use Word** <em>for December</em>";
+  const recorded = JSON.stringify({ schema: "rakazo/question-answer/v1", values: { note } });
+  const question = [
+    "### Compare leave sources",
+    "",
+    "| Source | Days |",
+    "| --- | --- |",
+    "| Excel | 2 |",
+    "| Word | 3 |",
+  ].join("\n");
+
+  await act(async () => {
+    root.render(<AnsweredForm question={question} form={fields} answer={recorded} />);
+  });
+  expect(host.querySelector(".rk-chat-markdown h3")?.textContent).toBe("Compare leave sources");
+  expect(host.querySelector(".rk-chat-markdown table tbody")?.textContent).toContain("Word");
+  expect(host.querySelector("dt")?.textContent).toBe("Review **note**");
+  expect(host.querySelector("dd")?.textContent).toBe(note);
+  expect(host.querySelector("dd em, dd strong")).toBeNull();
   await act(async () => root.unmount());
 });
