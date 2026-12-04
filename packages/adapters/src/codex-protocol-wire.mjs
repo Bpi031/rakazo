@@ -56,7 +56,22 @@ export function runtimeFailure(error) {
     message.startsWith("unexpected status 422 ");
   let code = "ROST_MODEL_RUNTIME";
   let detail = "Rakazo could not finish the agent turn.";
-  if (/\binference_model_wait_expired\b/.test(replySignal)) {
+  if (/\binference_budget_limit\b/.test(replySignal)) {
+    code = "ROST_INFERENCE_BUDGET";
+    detail = "Rost reached its configured model usage allowance. This is not the roster solve allowance.";
+  } else if (/\binference_request_auth\b/.test(replySignal)) {
+    code = "ROST_INFERENCE_AUTH";
+    detail = "The model connection could not authorize this request.";
+  } else if (/\binference_request_invalid\b/.test(replySignal)) {
+    code = "ROST_INFERENCE_REQUEST_REJECTED";
+    detail = "The gateway rejected the model request before sending it.";
+  } else if (/\binference_upstream_request_invalid\b/.test(replySignal)) {
+    code = "ROST_MODEL_REQUEST_REJECTED";
+    detail = "The model service rejected the request after it was sent.";
+  } else if (/\binference_model_not_found\b/.test(replySignal)) {
+    code = "ROST_MODEL_NOT_FOUND";
+    detail = "The configured model or endpoint was not found.";
+  } else if (/\binference_model_wait_expired\b/.test(replySignal)) {
     code = "ROST_RUNTIME_MODEL_WAIT_EXPIRED";
     detail = "The model request did not finish in time.";
   } else if (
@@ -72,6 +87,9 @@ export function runtimeFailure(error) {
   ) {
     code = "ROST_MODEL_RESPONSE_FILTERED";
     detail = "The model service did not deliver a complete reply.";
+  } else if (/\binference_reply_bytes\b/.test(replySignal)) {
+    code = "ROST_MODEL_REPLY_TOO_LARGE";
+    detail = "The model's reply exceeded the gateway size limit.";
   } else if (
     /\binference_response_invalid\b/.test(replySignal) ||
     (rejectedReply && replySignal.includes("the model service returned an unusable reply."))
@@ -87,13 +105,13 @@ export function runtimeFailure(error) {
     detail =
       "Rost's model service rejected the request during high demand. Reduce configured tool/context payload or try later; an operator may need to increase model-service capacity.";
   } else if (
-    message.includes("inference_unavailable") ||
+    /\binference_unavailable\b/.test(replySignal) ||
     message.includes("service temporarily unavailable")
   ) {
     code = "ROST_MODEL_UNAVAILABLE";
     detail =
       "Rost's model service is temporarily unavailable. Check any existing owned job before retrying; this is not solver infeasibility.";
-  } else if (message.includes("inference_credits")) {
+  } else if (/\binference_credits\b/.test(replySignal)) {
     code = "ROST_MODEL_BUDGET";
     detail =
       "Rost's model service rejected this request because of credits or spending limits. An operator must review model-service billing; this is not the numerical solve allowance or an infeasibility proof.";
@@ -102,13 +120,14 @@ export function runtimeFailure(error) {
     message.includes("rate_limit") ||
     /\b429\b/.test(message) ||
     message.includes("too many requests") ||
-    message.includes("inference_cooldown") ||
+    /\binference_cooldown\b/.test(replySignal) ||
     error?.codexErrorInfo === "usageLimitExceeded"
   ) {
     code = "ROST_MODEL_RATE_LIMIT";
     detail =
       "Rost's model service is busy or rate limited. Wait for service capacity or cooldown before retrying.";
   } else if (
+    /\binference_context_(limit|bytes)\b/.test(replySignal) ||
     message.includes("context length") ||
     message.includes("context window") ||
     error?.codexErrorInfo === "contextWindowExceeded"

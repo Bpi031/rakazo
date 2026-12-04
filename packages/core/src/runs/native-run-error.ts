@@ -1,10 +1,18 @@
 const modelReplies = new Map([
   ["ROST_MODEL_RUNTIME", "Rakazo could not finish the agent turn."],
+  ["ROST_INFERENCE_BUDGET", "Rost reached its configured model usage allowance."],
+  ["ROST_INFERENCE_AUTH", "The model connection could not authorize this request."],
+  ["ROST_INFERENCE_REQUEST_REJECTED", "The gateway rejected the model request before sending it."],
   ["ROST_MODEL_OUTPUT_LIMIT", "The model reached its output limit before finishing."],
   ["ROST_MODEL_RESPONSE_FILTERED", "The model service did not deliver a complete reply."],
   ["ROST_MODEL_RESPONSE_INVALID", "The model service returned a reply Rost could not use."],
+  ["ROST_MODEL_REPLY_TOO_LARGE", "The model's reply exceeded the gateway size limit."],
   ["ROST_MODEL_UNAVAILABLE", "Rost's model service is temporarily unavailable."],
   ["ROST_MODEL_CONTEXT_LIMIT", "This request is too large for the model."],
+  ["ROST_MODEL_REQUEST_REJECTED", "The model service rejected the request after it was sent."],
+  ["ROST_MODEL_NOT_FOUND", "The configured model or endpoint was not found."],
+  ["ROST_MODEL_BUDGET", "The model service reached a credit or spending limit."],
+  ["ROST_MODEL_RATE_LIMIT", "The model service reported a rate or capacity limit."],
 ]);
 
 /** Classify runtime and native CLI failures without exposing raw diagnostics. */
