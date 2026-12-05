@@ -1,3 +1,4 @@
+import { ChatMarkdown } from "@rakazo/chat-ui/web";
 import type { AgentReport, AgentReportMessage } from "@rakazo/contracts";
 import {
   ArrowDown,
@@ -241,7 +242,9 @@ export function AgentReportCard({
         <span className="text-label text-muted-foreground">Agent analysis</span>
         <h3 className="mt-1 break-words text-body-lg font-semibold">{block.report.title}</h3>
         {block.report.summary && (
-          <p className="mt-2 whitespace-pre-wrap break-words text-body">{block.report.summary}</p>
+          <div className="mt-2 min-w-0 text-body">
+            <ChatMarkdown>{block.report.summary}</ChatMarkdown>
+          </div>
         )}
       </header>
       {block.report.sections.map((section, index) =>
@@ -268,7 +271,9 @@ export function AgentReportCard({
         ) : (
           <section key={index} className="border-t border-border pt-3">
             <h4 className="text-body font-medium">{section.title}</h4>
-            <p className="mt-2 whitespace-pre-wrap break-words text-body">{section.text}</p>
+            <div className="mt-2 min-w-0 text-body">
+              <ChatMarkdown>{section.text}</ChatMarkdown>
+            </div>
           </section>
         ),
       )}

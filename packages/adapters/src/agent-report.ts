@@ -14,6 +14,7 @@ Sections: {kind:"text",title,text}; {kind:"metrics",items:[{label,value,unit?}]}
 {kind:"table",title,columns:[{key,label,type:"text"|"number"}],rows:[{key:value}],rowQuestion?}.
 Cells are string, finite safe number, or null (unavailable), never formulas or HTML. Exact column keys/types required.
 Optional summary and actions:[{label,request}]. Action clicks only prepare an editable chat draft, never authorize a change or solve.
+Use Markdown paragraphs or bullets in summary and text sections. Keep titles, labels, and table cells literal.
 Limits: 256 KiB JSON, 8 sections, 16 columns/500 rows per table, 8000 total cells, 4 actions.
 sourcePaths are hashed at publication, not proof that Python used them correctly. The report is agent analysis, not validation or approval.
 Use shell/Python to calculate from exact source/solution files. Preserve rank versus weight, scope and unknowns. Never label illustrative numbers as measured.

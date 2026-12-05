@@ -19,6 +19,7 @@ const block = AgentReportBlock.parse({
   report: {
     schema: "rakazo/agent-report/v1",
     title: "Example review",
+    summary: "**Draft result**\n\n- Review the changes.",
     sourcePaths: ["workspace/source.json"],
     sections: [
       { kind: "metrics", items: [{ label: "Unknown", value: null }] },
@@ -32,10 +33,11 @@ const block = AgentReportBlock.parse({
         rows: [
           { name: "Example Ten", count: 10 },
           { name: "Example Two", count: 2 },
-          { name: "Example Missing", count: null },
+          { name: "Example Missing **literal**", count: null },
         ],
         rowQuestion: "Explain this allocation.",
       },
+      { kind: "text", title: "Notes", text: "Use the `draft`. <img src=x onerror=bad()>" },
     ],
     actions: [{ label: "Discuss preference", request: "Review the preference, do not change it." }],
   },
@@ -60,6 +62,11 @@ it("renders useful widgets and source evidence with null distinct from zero", as
   expect(host.textContent).toContain("Agent analysis");
   expect(host.textContent).toContain("workspace/source.json");
   expect(host.querySelectorAll("tbody tr")).toHaveLength(3);
+  expect(host.querySelector(".rk-chat-markdown strong")?.textContent).toBe("Draft result");
+  expect(host.querySelector(".rk-chat-markdown li")?.textContent).toBe("Review the changes.");
+  expect(host.querySelector(".rk-chat-markdown code")?.textContent).toBe("draft");
+  expect(host.querySelector("tbody")?.textContent).toContain("Example Missing **literal**");
+  expect(host.querySelector("img")).toBeNull();
 });
 it("contains table overflow inside the report rather than enlarging its chat bubble", async () => {
   await render();

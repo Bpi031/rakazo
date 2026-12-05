@@ -1,3 +1,4 @@
+import { ChatMarkdown } from "@rakazo/chat-ui/web";
 import type { AgentStatusFields } from "@rakazo/contracts";
 import { Check, Circle, LoaderCircle } from "lucide-react";
 
@@ -73,7 +74,9 @@ export function AgentStatusPanel({ value, live }: { value: AgentStatusFields; li
           </ol>
         ) : null}
         {value.explanation ? (
-          <p className="break-words text-muted-foreground">{value.explanation}</p>
+          <div className="min-w-0 text-muted-foreground">
+            <ChatMarkdown>{value.explanation}</ChatMarkdown>
+          </div>
         ) : null}
         {value.activity ? (
           <p className="text-muted-foreground" role="status">

@@ -31,7 +31,7 @@ const item = {
   definition: {
     name: "Department brief",
     leadBotId: "lead",
-    objective: "Consolidate explicitly shared information",
+    objective: "- Consolidate **explicitly shared** information",
     modelId: "approved",
     participants: [{ botId: "peer", instruction: "Summarize supplied facts" }],
     allowParticipantStart: true,
@@ -57,6 +57,7 @@ async function render(value: unknown[] = [item]) {
 it("shows the reviewed scope without auto-enabling or requesting a password", async () => {
   const fetcher = await render();
   expect(host.textContent).toContain("Department brief");
+  expect(host.querySelector(".rk-chat-markdown li strong")?.textContent).toBe("explicitly shared");
   expect(host.textContent).toContain("No private files");
   expect(fetcher).toHaveBeenCalledTimes(2);
   expect(fetcher.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
@@ -112,13 +113,15 @@ it("shows approval-needed results without exposing an apply-policy or solve butt
           id: "e",
           createdAt: "2026-10-21T00:00:00Z",
           status: "needs_approval",
-          steps: [{ botId: "peer", status: "needs_approval", text: "Owner decision required" }],
+          steps: [{ botId: "peer", status: "needs_approval", text: "**Owner decision required**" }],
         },
       ],
     },
   ]);
   expect(host.textContent).toContain("needs_approval");
-  expect(host.textContent).toContain("Owner decision required");
+  expect(host.querySelector("details .rk-chat-markdown strong")?.textContent).toBe(
+    "Owner decision required",
+  );
   expect(host.querySelectorAll("button[data-solve]")).toHaveLength(0);
 });
 it("shows two-party leadership review without exposing private-data transfer controls", async () => {

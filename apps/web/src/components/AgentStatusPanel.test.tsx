@@ -11,6 +11,7 @@ it("renders exact reported steps, unknown counters and safe text without actions
   document.body.append(host);
   const root = createRoot(host);
   const value = {
+    explanation: "- Waiting for **readback**.",
     plan: [{ step: "<img src=x onerror=bad()>", status: "inProgress" as const }],
     activity: { kind: "command" as const, status: "completed" as const, durationMs: 100 },
     usage: {
@@ -25,6 +26,8 @@ it("renders exact reported steps, unknown counters and safe text without actions
   await act(async () => root.render(<AgentStatusPanel value={value} live />));
   expect(host.querySelector("details")?.open).toBe(true);
   expect(host.textContent).toContain("0/1 steps");
+  expect(host.querySelector(".rk-chat-markdown li strong")?.textContent).toBe("readback");
+  expect(host.textContent).toContain("<img src=x onerror=bad()>");
   expect(host.textContent).toContain("110 tokens");
   expect(host.querySelector('[data-testid="token-counter-scope"]')?.textContent).toContain(
     "Session total (legacy record)",

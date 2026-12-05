@@ -32,10 +32,10 @@ const row = {
   status: "pending",
   expiresAt: "2099-01-01T00:00:00Z",
   review: {
-    reason: "Respect confirmed no-holiday rounds.",
+    reason: "### Proposed changes\n\n- Respect **mandatory exclusions**.",
     purpose: "model_correction",
     snapshot: {
-      sourceDiff: "-old\n+new",
+      sourceDiff: "-old\n+**new**",
       cnlDiff: "-old meaning\n+corrected meaning",
       candidate: { policy: "workspace/new.rost", cnl: "All confirmed rules" },
     },
@@ -70,6 +70,11 @@ it("renders outdated approval as history with no approve or continue controls", 
 });
 it("shows exact changes and requires deliberate confirmation without a solve", async () => {
   await render();
+  expect(host.querySelector(".rk-chat-markdown h3")?.textContent).toBe("Proposed changes");
+  expect(host.querySelector(".rk-chat-markdown li strong")?.textContent).toBe(
+    "mandatory exclusions",
+  );
+  expect(host.querySelector("details pre")?.textContent).toBe("-old\n+**new**");
   expect(host.textContent).toContain("corrected meaning");
   const approve = [...host.querySelectorAll("button")].find(
     (b) => b.textContent === "Approve and continue",

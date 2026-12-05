@@ -1006,7 +1006,12 @@ export const policyWorkflowTools = [
         baselineWorkingDirectory: { type: "string" },
         policy: { type: "string" },
         workingDirectory: { type: "string" },
-        reason: { type: "string", maxLength: 2000 },
+        reason: {
+          type: "string",
+          maxLength: 2000,
+          description:
+            "Brief manager-facing summary in Markdown. Use short paragraphs or one change per bullet, and distinguish changes to hard rules from preferences.",
+        },
         purpose: { type: "string", enum: ["new_policy", "model_correction"] },
         changes: {
           type: "array",

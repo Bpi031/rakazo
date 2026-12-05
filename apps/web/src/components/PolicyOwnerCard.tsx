@@ -1,4 +1,5 @@
 import { Trans } from "@lingui/react/macro";
+import { ChatMarkdown } from "@rakazo/chat-ui/web";
 import { Check, History, RefreshCw, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { RpcClient } from "../lib/query/rpc";
@@ -130,7 +131,9 @@ export function PolicyOwnerCard({ botId, reviewId }: { botId: string; reviewId: 
   if (review?.approvalMode === "manager_chat" || (!review && !error)) return null;
   const details = review && (
     <>
-      <p className="whitespace-pre-wrap break-words text-body">{review.review.reason}</p>
+      <div className="min-w-0 text-body">
+        <ChatMarkdown>{review.review.reason}</ChatMarkdown>
+      </div>
       <details>
         <summary>Source changes</summary>
         <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words text-label">

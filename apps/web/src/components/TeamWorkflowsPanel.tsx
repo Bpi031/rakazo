@@ -1,3 +1,4 @@
+import { ChatMarkdown } from "@rakazo/chat-ui/web";
 import type { WorkflowDefinition } from "@rakazo/contracts";
 import { bestEffort } from "@rakazo/logging/best-effort";
 import { Check, Pause, RefreshCw, ShieldCheck, Workflow, X } from "lucide-react";
@@ -294,7 +295,9 @@ export function TeamWorkflowsPanel({
                 </span>
               </span>
             </div>
-            <p className="whitespace-pre-wrap break-words text-body">{item.definition.objective}</p>
+            <div className="min-w-0 text-body">
+              <ChatMarkdown>{item.definition.objective}</ChatMarkdown>
+            </div>
             <dl className="grid grid-cols-2 gap-2 text-label sm:grid-cols-4">
               <div>
                 <dt>Model</dt>
@@ -388,12 +391,12 @@ export function TeamWorkflowsPanel({
                 </summary>
                 <ul className="mt-2 space-y-3">
                   {e.steps.map((s) => (
-                    <li key={s.botId} className="whitespace-pre-wrap break-words">
+                    <li key={s.botId} className="min-w-0 break-words">
                       <strong>
                         {item.participants.find((p) => p.botId === s.botId)?.name}
                         <span className="ml-2 text-muted-foreground">{s.status}</span>
                       </strong>
-                      <p>{s.text}</p>
+                      <ChatMarkdown>{s.text}</ChatMarkdown>
                     </li>
                   ))}
                 </ul>
