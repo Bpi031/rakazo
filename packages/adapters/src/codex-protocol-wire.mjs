@@ -58,10 +58,21 @@ export function runtimeFailure(error) {
   let detail = "Rakazo could not finish the agent turn.";
   if (/\binference_budget_limit\b/.test(replySignal)) {
     code = "ROST_INFERENCE_BUDGET";
-    detail = "Rost reached its configured model usage allowance. This is not the roster solve allowance.";
+    detail =
+      "Rost reached its configured model usage allowance. This is not the roster solve allowance.";
   } else if (/\binference_request_auth\b/.test(replySignal)) {
     code = "ROST_INFERENCE_AUTH";
     detail = "The model connection could not authorize this request.";
+  } else if (/\binference_image_bytes\b/.test(replySignal)) {
+    code = "ROST_MODEL_IMAGE_BYTES";
+    detail =
+      "Use smaller images or start a new chat. Images already in this chat count toward the 1 MB limit.";
+  } else if (/\binference_image_invalid\b/.test(replySignal)) {
+    code = "ROST_MODEL_IMAGE_INVALID";
+    detail = "An image could not be read. Try attaching it again as a PNG, JPEG, or WebP.";
+  } else if (/\binference_image_unsupported\b/.test(replySignal)) {
+    code = "ROST_IMAGE_ROUTE_UNAVAILABLE";
+    detail = "This model cannot read images. Choose a model that supports images.";
   } else if (/\binference_request_invalid\b/.test(replySignal)) {
     code = "ROST_INFERENCE_REQUEST_REJECTED";
     detail = "The gateway rejected the model request before sending it.";

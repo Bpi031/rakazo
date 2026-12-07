@@ -257,6 +257,41 @@ describe.skipIf(process.platform === "win32")("Claude Code CLI provider", () => 
     ]);
   });
 
+  it("does not replay historical image bytes after vision is turned off for the same model", async () => {
+    const first = fakeClaude("reply");
+    const data =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf2kAAAAASUVORK5CYII=";
+    const previous = {
+      role: "user" as const,
+      content: [
+        { type: "text" as const, text: "Earlier photo" },
+        { type: "image" as const, mimeType: "image/png", data },
+      ],
+      timestamp: 1,
+    };
+    const reply = (await run({ ...hello, messages: [previous] })).message;
+    expect(first.read().frames[0]).toMatchObject({
+      message: { content: [{ type: "text" }, { type: "image" }] },
+    });
+    model = { ...model, input: ["text"] };
+    const next = fakeClaude("reply");
+    await run({
+      ...hello,
+      messages: [previous, reply, { role: "user", content: "Follow up in text", timestamp: 3 }],
+    });
+    const { args, frames } = next.read();
+    expect(args).not.toContain("--resume");
+    expect(frames[0]).toMatchObject({
+      message: {
+        content: [
+          { type: "text", text: "Earlier photo" },
+          { type: "text", text: "(image omitted: model does not support images)" },
+        ],
+      },
+    });
+    expect(JSON.stringify(frames)).not.toContain(data);
+  });
+
   it("starts the unmodified CLI with its own tools and settings off", async () => {
     const cli = fakeClaude("reply");
     await run(hello);
@@ -307,70 +342,100 @@ describe.skipIf(process.platform === "win32")("Claude Code CLI provider", () => 
     expect(cli.read().cwdEntries).toEqual([]);
   });
 
-  it("continues the CLI's session from before the last reply, and removes the session it left", async () => {
-    const config = mkdtempSync(join(tmpdir(), "rakazo-claude-config-"));
-    vi.stubEnv("CLAUDE_CONFIG_DIR", config);
-    try {
-      const first = fakeClaude("tool");
-      const reply = (await run(hello)).message;
-      const firstSession = first.read().args[first.read().args.indexOf("--session-id") + 1];
-      const result = {
-        role: "toolResult" as const,
-        toolCallId: "toolu_1",
-        toolName: "lookup",
-        content: [{ type: "text" as const, text: "Sunny" }],
-        isError: false,
-        timestamp: 3,
-      };
-      const second = fakeClaude("reply");
-      await run({ ...hello, messages: [...hello.messages, reply, result] });
-      const { args, frames } = second.read();
-      const value = (flag: string) => args[args.indexOf(flag) + 1];
+  it.each(["text", "image", "error image"] as const)(
+    "resumes with a %s tool result and retires the prior session",
+    async (kind) => {
+      const isError = kind === "error image";
+      const config = mkdtempSync(join(tmpdir(), "rakazo-claude-config-"));
+      vi.stubEnv("CLAUDE_CONFIG_DIR", config);
+      try {
+        const first = fakeClaude("tool");
+        const reply = (await run(hello)).message;
+        const firstSession = first.read().args[first.read().args.indexOf("--session-id") + 1];
+        const data =
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf2kAAAAASUVORK5CYII=";
+        const wireImage = {
+          type: "image",
+          source: { type: "base64", media_type: "image/png", data },
+        };
+        const result = {
+          role: "toolResult" as const,
+          toolCallId: "toolu_1",
+          toolName: "lookup",
+          content: [
+            { type: "text" as const, text: "Sunny" },
+            ...(kind === "text" ? [] : [{ type: "image" as const, mimeType: "image/png", data }]),
+          ],
+          isError,
+          timestamp: 3,
+        };
+        const second = fakeClaude("reply");
+        await run({ ...hello, messages: [...hello.messages, reply, result] });
+        const { args, frames } = second.read();
+        const value = (flag: string) => args[args.indexOf(flag) + 1];
 
-      expect(value("--resume")).toBe(firstSession);
-      // The reply is sent again, so the CLI's refusals to run its tool calls stay out.
-      expect(value("--resume-session-at")).toBe("before-reply-2");
-      expect(args).toContain("--fork-session");
-      expect(value("--session-id")).not.toBe(firstSession);
-      expect(frames).toEqual([
-        {
-          type: "assistant",
-          message: {
-            role: "assistant",
-            content: [
-              {
-                type: "tool_use",
-                id: "toolu_1",
-                name: "mcp__rakazo__lookup",
-                input: { city: "Taipei" },
-              },
-            ],
+        expect(value("--resume")).toBe(firstSession);
+        // The reply is sent again, so the CLI's refusals to run its tool calls stay out.
+        expect(value("--resume-session-at")).toBe("before-reply-2");
+        expect(args).toContain("--fork-session");
+        expect(value("--session-id")).not.toBe(firstSession);
+        expect(frames).toEqual([
+          {
+            type: "assistant",
+            message: {
+              role: "assistant",
+              content: [
+                {
+                  type: "tool_use",
+                  id: "toolu_1",
+                  name: "mcp__rakazo__lookup",
+                  input: { city: "Taipei" },
+                },
+              ],
+            },
           },
-        },
-        {
-          type: "user",
-          uuid: promptUuid,
-          message: {
-            role: "user",
-            content: [
-              {
-                type: "tool_result",
-                tool_use_id: "toolu_1",
-                content: [{ type: "text", text: "Sunny" }],
-              },
-            ],
+          {
+            type: "user",
+            uuid: promptUuid,
+            message: {
+              role: "user",
+              content: [
+                {
+                  type: "tool_result",
+                  tool_use_id: "toolu_1",
+                  content: [
+                    { type: "text", text: "Sunny" },
+                    ...(isError
+                      ? [{ type: "text", text: "(image attached after the tool results)" }]
+                      : kind === "image"
+                        ? [wireImage]
+                        : []),
+                  ],
+                  ...(isError ? { is_error: true } : {}),
+                },
+                ...(isError
+                  ? [
+                      {
+                        type: "text",
+                        text: "Images from the error result of tool call toolu_1 (lookup):",
+                      },
+                      wireImage,
+                    ]
+                  : []),
+              ],
+            },
           },
-        },
-      ]);
-      const sessions = join(config, "projects", "-rakazo");
-      await vi.waitFor(() =>
-        expect(existsSync(join(sessions, `${firstSession}.jsonl`))).toBe(false),
-      );
-      expect(existsSync(join(sessions, `${value("--session-id")}.jsonl`))).toBe(true);
-    } finally {
-      vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
-    }
-  });
+        ]);
+        const sessions = join(config, "projects", "-rakazo");
+        await vi.waitFor(() =>
+          expect(existsSync(join(sessions, `${firstSession}.jsonl`))).toBe(false),
+        );
+        expect(existsSync(join(sessions, `${value("--session-id")}.jsonl`))).toBe(true);
+      } finally {
+        vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+      }
+    },
+  );
 
   it.each(["lost-session", "missing-anchor"])(
     "loads Rakazo's history once on %s",

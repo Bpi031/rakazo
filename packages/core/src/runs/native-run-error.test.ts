@@ -128,6 +128,18 @@ it.each([
   ["ROST_INFERENCE_BUDGET", "Rost reached its configured model usage allowance."],
   ["ROST_INFERENCE_AUTH", "The model connection could not authorize this request."],
   ["ROST_INFERENCE_REQUEST_REJECTED", "The gateway rejected the model request before sending it."],
+  [
+    "ROST_MODEL_IMAGE_BYTES",
+    "Use smaller images or start a new chat. Images already in this chat count toward the 1 MB limit.",
+  ],
+  [
+    "ROST_MODEL_IMAGE_INVALID",
+    "An image could not be read. Try attaching it again as a PNG, JPEG, or WebP.",
+  ],
+  [
+    "ROST_IMAGE_ROUTE_UNAVAILABLE",
+    "This model cannot read images. Choose a model that supports images.",
+  ],
   ["ROST_MODEL_OUTPUT_LIMIT", "The model reached its output limit before finishing."],
   ["ROST_MODEL_RESPONSE_FILTERED", "The model service did not deliver a complete reply."],
   ["ROST_MODEL_RESPONSE_INVALID", "The model service returned a reply Rost could not use."],

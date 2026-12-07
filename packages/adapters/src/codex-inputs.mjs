@@ -27,11 +27,10 @@ export function codexImages(images, allowed = false) {
     throw new Error(
       "ROST_IMAGE_ROUTE_UNAVAILABLE: Select an operator-qualified image model. No provider was changed.",
     );
-  if (images.length > 4) throw new Error("At most four images per turn");
   let bytes = 0;
   return images.flatMap((image) => {
     if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(image.mimeType))
-      throw new Error("Invalid image input");
+      throw new Error("ROST_MODEL_IMAGE_INVALID: Invalid image input");
     const raw =
       image.data instanceof Uint8Array
         ? Buffer.from(image.data)
@@ -40,10 +39,12 @@ export function codexImages(images, allowed = false) {
           ? Buffer.from(image.data, "base64")
           : null;
     if (!raw?.length || (typeof image.data === "string" && raw.toString("base64") !== image.data))
-      throw new Error("Invalid image bytes");
+      throw new Error("ROST_MODEL_IMAGE_INVALID: Invalid image bytes");
     bytes += raw.length;
     if (bytes > 1_000_000)
-      throw new Error("Image transport exceeds the qualified one MiB allowance");
+      throw new Error(
+        "ROST_MODEL_IMAGE_BYTES: Image transport exceeds the qualified 1 MB allowance",
+      );
     const valid =
       image.mimeType === "image/png"
         ? raw.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
@@ -52,7 +53,7 @@ export function codexImages(images, allowed = false) {
           : image.mimeType === "image/gif"
             ? /^GIF8[79]a$/.test(raw.subarray(0, 6).toString())
             : raw.subarray(0, 4).toString() === "RIFF" && raw.subarray(8, 12).toString() === "WEBP";
-    if (!valid) throw new Error("Image signature mismatch");
+    if (!valid) throw new Error("ROST_MODEL_IMAGE_INVALID: Image signature mismatch");
     return [
       { type: "text", text: "Attached image: " + String(image.name ?? "image").slice(0, 200) },
       { type: "image", url: `data:${image.mimeType};base64,${raw.toString("base64")}` },

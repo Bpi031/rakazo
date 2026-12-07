@@ -158,6 +158,7 @@ export class CodexProtocolRuntime {
           digestNative({
             model: request.model.id,
             provider: request.model.provider,
+            acceptsImages: allowsImages,
             instructions: request.sessionInstructions ?? request.instructions,
             tools: request.tools,
             guidance: TASK_EXECUTION_GUIDANCE.replace(
@@ -198,13 +199,12 @@ export class CodexProtocolRuntime {
         preparation?.mode === "plan" ||
         ["review", "fork"].includes(preparation?.action);
       const currentImages = request.currentTurnImages ?? [];
-      // Historical images are bounded attachments, not implicit permission to reread unrelated files.
-      const historyImages = request.history.flatMap((x) => x.images ?? []);
-      const room = Math.max(0, 4 - currentImages.length);
-      const inputImages = codexImages(
-        [...(room ? historyImages.slice(-room) : []), ...currentImages],
-        allowsImages,
-      );
+      // A resumed native thread already has its history. A text-only route keeps only its text.
+      const historyImages =
+        allowsImages && !preparation?.previous
+          ? request.history.flatMap((x) => x.images ?? [])
+          : [];
+      const inputImages = codexImages([...historyImages, ...currentImages], allowsImages);
       if (request.resumeFromCheckpoint)
         throw new Error("Native Codex checkpoint recovery is not enabled");
       const history = request.history.map(({ role, content }) => ({ role, content }));

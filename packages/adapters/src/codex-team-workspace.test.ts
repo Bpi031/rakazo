@@ -72,9 +72,14 @@ function protocolSession() {
   };
 }
 
-it.each([false, true])(
-  "runs Team Codex with scoped cwd and shared writes (native=%s)",
-  async (native) => {
+it.each([
+  [false, false],
+  [true, false],
+  [false, true],
+  [true, true],
+])(
+  "runs Team Codex with scoped cwd and shared writes (native=%s, images=%s)",
+  async (native, withImages) => {
     const session = protocolSession();
     const primary = Object.assign(new FakeSandboxProvider(), {
       openRuntimeSession: vi.fn(async () => session),
@@ -116,7 +121,16 @@ it.each([false, true])(
       models: ["test"],
       key: "k".repeat(32),
       baseUrl: "http://inference.invalid",
+      modalities: withImages ? { test: ["text", "image"] } : {},
     });
+    const image = {
+      name: "fixture.png",
+      mimeType: "image/png",
+      data: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf2kAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    };
     const events: AgentRuntimeEvent[] = [];
     for await (const event of runtime.run(
       {
@@ -127,7 +141,10 @@ it.each([false, true])(
         workspace,
         prompt: "hello",
         instructions: "test",
-        history: [],
+        history: withImages
+          ? [{ role: "user", content: "Earlier images", images: [image, image] }]
+          : [],
+        currentTurnImages: withImages ? Array.from({ length: 5 }, () => image) : undefined,
         tools: [],
         openRuntimeSession: sandbox.openRuntimeSession
           ? (request) => sandbox.openRuntimeSession!(computer, request, context)
@@ -138,6 +155,10 @@ it.each([false, true])(
     ))
       events.push(event);
     const frames = session.send.mock.calls.map(([frame]) => frame);
+    const input = z
+      .array(z.object({ type: z.string() }))
+      .parse(params(frames.find((frame) => frame.method === "turn/start")).input);
+    expect(input.filter((part) => part.type === "image")).toHaveLength(withImages ? 7 : 0);
     expect(params(frames.find((frame) => frame.method === "thread/start")).cwd).toBe(workspace.cwd);
     expect(
       params(frames.find((frame) => frame.method === "thread/start")).developerInstructions,
