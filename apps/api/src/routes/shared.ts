@@ -38,7 +38,7 @@ function hostCredentials(active: boolean, provider: string) {
 }
 
 export async function meDto(deps: RouterDeps, actor: Actor): Promise<Me> {
-  const [user, setup, admin, meetingsEnabled] = await Promise.all([
+  const [user, setup, admin, meetingsEnabled, canManageCallRequests] = await Promise.all([
     deps.prisma.user.findUniqueOrThrow({
       where: { id: actor.userId },
       select: {
@@ -56,6 +56,7 @@ export async function meDto(deps: RouterDeps, actor: Actor): Promise<Me> {
     modelSetup(deps, actor),
     isAdmin(deps, actor.userId),
     deps.meetings?.visible(actor),
+    deps.callRequests?.canManage(actor),
   ]);
   // Where the deployment runs computers once an admin's choice in Settings applies.
   const sandboxProvider = effectiveSandboxProvider(setup.settings, deps.env.sandboxProvider);
@@ -68,6 +69,7 @@ export async function meDto(deps: RouterDeps, actor: Actor): Promise<Me> {
     labsAvailable: LAB_FEATURES.filter((feature) => !deploymentLabs.includes(feature)),
     ticketBoardEnabled: labs.includes("board"),
     meetingsEnabled,
+    canManageCallRequests,
     inboundOrigin: deps.env.publishedInboundOrigin,
     phoneCallsEnabled: deps.env.phoneCallsEnabled === true,
     navLinks: deps.env.navLinks ?? [],

@@ -14072,3 +14072,148 @@ msgstr "零数据保留"
 #: apps/web/src/components/vault/VaultItemEditor.tsx
 msgid "ZIP or postal code"
 msgstr "邮政编码"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Actions"
+msgstr "操作"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Back to Agents"
+msgstr "返回 Agent 列表"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Call preference requests"
+msgstr "值班偏好请求"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Call request management"
+msgstr "值班请求管理"
+
+#: apps/web/src/pages/shell/sidebar/shell-sidebar.tsx
+msgid "Call requests"
+msgstr "值班请求"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Choose a category"
+msgstr "选择类别"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Copy month table"
+msgstr "复制当月表格"
+
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Copy submission link"
+msgstr "复制提交链接"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Delete request from {0} for {1}"
+msgstr "删除 {0} 在 {1} 的请求"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "No call"
+msgstr "不排值班"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "No duty"
+msgstr "不排值勤"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "No requests this month."
+msgstr "本月暂无请求。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "No round"
+msgstr "不排查房"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "No submissions yet."
+msgstr "暂无提交。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Other"
+msgstr "其他"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Prefer call"
+msgstr "偏好值班"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Prefer round"
+msgstr "偏好查房"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Request category"
+msgstr "请求类别"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Request month"
+msgstr "请求月份"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Request submitted."
+msgstr "请求已提交。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Request withdrawn."
+msgstr "请求已撤回。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Submission log"
+msgstr "提交记录"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Submit request"
+msgstr "提交请求"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Target date"
+msgstr "目标日期"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "The request could not be completed."
+msgstr "无法完成请求。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Up to 5 requests per month."
+msgstr "每月最多提交 5 条。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgctxt "doctor name"
+msgid "Name"
+msgstr "姓名"
+
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Doctor submission page"
+msgstr "医生提交页"
+
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Copy password"
+msgstr "复制密码"
+
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Generate doctor submission page"
+msgstr "生成医生提交页"
+
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Generate page"
+msgstr "生成页面"
+
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Generate random password"
+msgstr "生成随机密码"
+
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Use at least 12 characters."
+msgstr "请使用至少 12 个字符。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Incorrect username or password."
+msgstr "账号或密码不正确。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Too many sign-in attempts. Try again later."
+msgstr "登录尝试过多，请稍后重试。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Your session ended. Sign in again."
+msgstr "登录已失效，请重新登录。"
