@@ -1,0 +1,12 @@
+ARG PYTHON_IMAGE=python@sha256:0a310eeecf4e1f5a0743f9a6520c90c88d089c903ca5fd283f501e3a805f5f89
+FROM ${PYTHON_IMAGE}
+WORKDIR /app
+COPY runtime/inference_gateway.py /app/inference_gateway.py
+COPY runtime/gateway/ /app/gateway/
+RUN groupadd --gid 1000 gateway && useradd --uid 1000 --gid 1000 gateway \
+    && install -d -o gateway -g gateway -m 0700 /state
+USER 1000:1000
+LABEL rost.inference-gateway="true"
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+EXPOSE 8080
+CMD ["python3", "-I", "/app/inference_gateway.py"]

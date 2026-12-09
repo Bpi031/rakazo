@@ -1,0 +1,20 @@
+{
+  "organizations": {
+    "organization-a": {
+      "ssh": "rakazo-org-a",
+      "directory": "/srv/rakazo",
+      "project": "rost-rakazo",
+      "sudo": true,
+      "domain": "example-a.example.com",
+      "web_port": 5173
+    },
+    "organization-b": {
+      "ssh": "rakazo-org-b",
+      "directory": "/srv/rakazo",
+      "project": "rost-rakazo",
+      "sudo": true,
+      "domain": "example-b.example.com",
+      "web_port": 5173
+    }
+  }
+}

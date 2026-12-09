@@ -1,0 +1,68 @@
+# syntax=docker/dockerfile:1
+ARG NODE_IMAGE=node@sha256:0e5f906573693feaa1e21057ebdcfdb5bd5021f050b2dc7c9deceb629c7da2a8
+ARG ROST_IMAGE=rost-gurobi:0.1.7-dev.2-azure
+ARG COMPUTER_IMAGE=rost-rakazo-base:6191ad23
+FROM ${NODE_IMAGE} AS codex-builder
+RUN npm install --global --prefix /opt/codex @openai/codex@0.144.5 \
+    && /opt/codex/bin/codex --version \
+    && /opt/codex/bin/codex app-server generate-json-schema --experimental --out /opt/codex/protocol
+FROM ${ROST_IMAGE} AS rost-runtime
+FROM ${COMPUTER_IMAGE} AS member
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3-venv libstdc++6 libgomp1 libreoffice-writer libreoffice-calc libreoffice-impress \
+    poppler-utils fonts-noto-cjk \
+    && python3 -m venv /opt/office-python \
+    && rm -rf /var/lib/apt/lists/*
+COPY requirements-office.lock /tmp/requirements-office.lock
+RUN /opt/office-python/bin/python3 -m pip install --no-cache-dir --require-hashes -r /tmp/requirements-office.lock
+COPY rost-source/rost-io/ /tmp/rost-io/
+RUN /opt/office-python/bin/python3 -m pip install --no-deps --no-build-isolation /tmp/rost-io \
+    && rm -rf /tmp/rost-io
+COPY --from=codex-builder /usr/local/bin/node /usr/local/bin/node
+COPY --from=codex-builder /usr/local/LICENSE /opt/team/notices/Node-LICENSE
+COPY --from=codex-builder /opt/codex /opt/codex
+COPY office/ /opt/team/office/
+COPY runtime/ /opt/team/runtime/
+COPY rakazo/packages/adapters/src/agent-report-reader.py rakazo/packages/adapters/src/test_agent_report_reader.py /opt/team/report-tests/
+COPY runtime/member-tools.sh /etc/profile.d/office-tools.sh
+RUN ln -s /opt/codex/bin/codex /usr/local/bin/codex \
+    && chmod -R go-w /opt/team /opt/codex /opt/office-python
+ENV PATH=/opt/office-python/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    ROST_PYTHON=/opt/office-python/bin/python3 TEAM_COMPUTER_ROLE=member
+LABEL rost.role="member"
+USER 1000:1000
+RUN env -u LD_PRELOAD /opt/office-python/bin/python3 -B -I /opt/team/runtime/office_smoke.py \
+    && env -u LD_PRELOAD /opt/office-python/bin/python3 -B -I /opt/team/runtime/member_smoke.py \
+    && /opt/codex/bin/codex --version
+
+FROM member AS manager
+USER root
+COPY rakazo/packages/adapters/src/policy-priority-helper.py rakazo/packages/adapters/src/test_policy_priority_helper.py /opt/team/runtime/
+COPY rakazo/packages/adapters/src/policy-workflow.py rakazo/packages/adapters/src/policy-edit-review.py rakazo/packages/adapters/src/test_policy_workflow.py /opt/team/runtime/
+COPY --from=rost-runtime /opt/rost /opt/rost
+COPY --from=rost-runtime /opt/gurobi /opt/gurobi
+COPY --from=rost-runtime /opt/rost-python /opt/rost-python
+COPY runtime/rost-tools.sh /etc/profile.d/rost-tools.sh
+RUN for name in rost rostc roster-solve rost-mcp; do \
+      if test -x /opt/rost/bin/$name; then ln -s /opt/rost/bin/$name /usr/local/bin/$name; fi; \
+    done \
+    && /usr/bin/python3 -I /opt/rost/deploy/write_bundle_manifest.py \
+    && printf '%s\n' /opt/gurobi/lib > /etc/ld.so.conf.d/rost-gurobi.conf \
+    && ldconfig \
+    && chmod -R go-w /opt/rost /opt/gurobi /opt/rost-python \
+    && install -d -m 0750 -o 0 -g 1000 /run/rost-license
+ENV PATH=/opt/office-python/bin:/opt/rost/bin:/opt/gurobi/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    ROST_RUNTIME_PYTHON=/opt/rost-python/bin/python3 \
+    ROST_PYTHON=/opt/office-python/bin/python3 \
+    ROST_AGENT_SKILL_DIR=/opt/rost/skills/rost \
+    GRB_LICENSE_FILE=/run/rost-license/gurobi.lic \
+    GUROBI_HOME=/opt/gurobi \
+    GUROBI_THREADS=0 TEAM_COMPUTER_ROLE=manager
+LABEL rost.runtime="true" rost.role="manager"
+USER 1000:1000
+RUN env -u LD_PRELOAD /opt/rost-python/bin/python3 -B -I /opt/rost/deploy/container_check.py \
+    && env -u LD_PRELOAD gurobi_cl --version \
+    && env -u LD_PRELOAD ROST_PRIORITY_TEST_BIN=/opt/rost/bin/rost /opt/office-python/bin/python3 -B -I /opt/team/runtime/test_policy_priority_helper.py -v
+RUN env -u LD_PRELOAD ROST_PRIORITY_TEST_BIN=/opt/rost/bin/rost /opt/office-python/bin/python3 -B -I /opt/team/runtime/test_policy_workflow.py -v
+# Inherit the exact upstream desktop CMD, not a Codex server or one-shot solve.

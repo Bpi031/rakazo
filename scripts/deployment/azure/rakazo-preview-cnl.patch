@@ -1,0 +1,83 @@
+diff --git a/packages/adapters/src/policy-priority-helper.py b/packages/adapters/src/policy-priority-helper.py
+--- a/packages/adapters/src/policy-priority-helper.py
++++ b/packages/adapters/src/policy-priority-helper.py
+@@ -16,7 +16,7 @@ import time
+ TIERS = ("critical", "high", "normal", "low")
+ MAX_WEIGHT = 9_007_199_254_740_991
+ MAX_SOURCE = 1024 * 1024
+-MAX_CNL = 1024 * 1024
++MAX_CNL = 1536 * 1024
+ ID = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+ 
+ 
+@@ -100,6 +100,26 @@ def compare_ir(before, after, changes):
+     if expected != after: raise ValueError("The revision changes more than the selected soft metadata")
+ 
+ 
++def structured_rules(cnl, ir):
++    expected = {rule["id"]: rule["tier"] for rule in ir["rules"]}
++    result = {}
++    for block in re.finditer(r"^Rule ([A-Za-z_][A-Za-z0-9_]*) \[(hard|soft)\]\n((?:    [^\n]*\n)+)", cnl, re.M):
++        name, tier, body = block.groups()
++        if name in result or expected.get(name) != tier:
++            raise ValueError("Controlled-language rule identity or tier mismatch")
++        # Keep the requirement and its scopes, not the penalty or review metadata.
++        requirement = re.split(r"^    (?:Penalty:|Priority:|Aggregation:|Source:)", body, maxsplit=1, flags=re.M)[0]
++        if not re.search(r"^    Require:", requirement, re.M):
++            raise ValueError("Unsupported controlled-language rule format")
++        text = " ".join(requirement.split())
++        result[name] = text[:1200] + ("..." if len(text) > 1200 else "")
++    if len(expected) != len(ir["rules"]) or set(result) != set(expected):
++        raise ValueError("Incomplete controlled-language rule inventory")
++    return result
++
++
+ def readable_rules(cnl, ir):
+     """Read the pinned compiler's CNL format, never infer semantics from identifiers."""
++    if cnl.startswith("Policy\n    Format: rost.structured-cnl/2026-10-26.1\n"):
++        return structured_rules(cnl, ir)
+     result = {}
+diff --git a/packages/adapters/src/test_policy_priority_helper.py b/packages/adapters/src/test_policy_priority_helper.py
+--- a/packages/adapters/src/test_policy_priority_helper.py
++++ b/packages/adapters/src/test_policy_priority_helper.py
+@@ -78,6 +78,19 @@ class PureTests(unittest.TestCase):
+         P.compare_ir(before, after, change)
+         for key, value in [("tier", "hard"), ("body", [2])]:
+             bad = copy.deepcopy(after); bad["rules"][0][key] = value
+             with self.assertRaises(ValueError): P.compare_ir(before, bad, change)
++
++    def test_structured_review_uses_compiler_scopes_and_rejects_missing_duplicate_or_wrong_tier(self):
++        preamble = "Policy\n    Format: rost.structured-cnl/2026-10-26.1\n\n"
++        block = ("Rule a [soft]\n    For: each worker.\n    Require:\n"
++                 "        For: each day.\n            Require: no night duty.\n"
++                 "    Penalty:\n        Weight: 3\n\n")
++        ir = {"rules": [{"id": "a", "tier": "soft"}]}
++        self.assertEqual(P.readable_rules(preamble + block + "Review\n", ir),
++                         {"a": "For: each worker. Require: For: each day. Require: no night duty."})
++        for invalid in ("", block + block, block.replace("[soft]", "[hard]"),
++                        block.replace("    Require:\n", "    Unknown:\n", 1), block.replace("Rule a ", "Rule b ")):
++            with self.subTest(review=invalid), self.assertRaises(ValueError):
++                P.readable_rules(preamble + invalid, ir)
+ 
+ 
+@@ -150,6 +163,8 @@ class CompilerTests(unittest.TestCase):
+                         "            count({d in days where assigned(p, D, d)}) <= 1\n" for i in range(1500))
+         self.policy.write_text(SOURCE.split("rules:\n")[0] + "rules:\n" + rules)
+         data, _, _ = self.w.inspect(self.data["policy"], self.data["workingDirectory"])
+         self.assertGreater(len(data["cnl"].encode()), 512 * 1024)
++        if data["cnl"].startswith("Policy\n    Format: rost.structured-cnl/"):
++            self.assertGreater(len(data["cnl"].encode()), 1024 * 1024)
+         self.assertEqual(len(data["rules"]), 1500)
+         result = self.w.review(data["policy"], data["workingDirectory"], data["sourceSha256"],
+diff --git a/packages/adapters/src/policy-workflow.py b/packages/adapters/src/policy-workflow.py
+--- a/packages/adapters/src/policy-workflow.py
++++ b/packages/adapters/src/policy-workflow.py
+@@ -26,7 +26,7 @@ def run(request, library):
+             work.command(['cnl', str(source), '--output', str(cnl)], directory)
+             work.command(['cnl', str(source), '--output', str(cnl), '--verify'], directory)
+             manifest = json.loads(read(Path(str(cnl) + '.manifest.json'), 4 * 1024**2))
+-            text = read(cnl).decode('utf8')
++            text = read(cnl, library['MAX_CNL']).decode('utf8')
+             if (manifest.get('source', {}).get('sha256') != sha(raw) or
+                     manifest.get('cnl', {}).get('sha256') != sha(text.encode())):
+                 raise ValueError('CNL manifest does not bind the captured source and review')

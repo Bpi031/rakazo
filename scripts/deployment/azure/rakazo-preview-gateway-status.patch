@@ -1,0 +1,113 @@
+diff --git a/packages/adapters/src/codex-transport.mjs b/packages/adapters/src/codex-transport.mjs
+--- a/packages/adapters/src/codex-transport.mjs
++++ b/packages/adapters/src/codex-transport.mjs
+@@ -1,10 +1,10 @@
+ import { abortableDelay, deadlineSignal } from "@rakazo/core";
+-import { MAX_FRAME_BYTES } from "./codex-protocol-wire.mjs";
++import { gatewayStatusReader } from "./codex-gateway-status.mjs";
++import { MAX_FRAME_BYTES, runtimeFailure } from "./codex-protocol-wire.mjs";
+ import { modelStreamIdleTimeoutMs } from "./runtime/pi/pi-runtime-limits.js";
+ 
+ export const managedModelPhase = Symbol("managed-model-phase");
+-const modelPhases = new Set(["queued", "waiting_provider", "checking_reply"]);
+ const modelWaitMaxMs = 380_000;
+ const drainMs = 10_000;
+ 
+@@ -15,21 +15,4 @@
+ }
+ 
+-function gatewayStatusUrl(base) {
+-  if (typeof base !== "string" || base !== process.env.CODEX_INFERENCE_BASE_URL) return;
+-  const url = URL.parse(base);
+-  if (
+-    !url ||
+-    !["https:", "http:"].includes(url.protocol) ||
+-    url.username ||
+-    url.password ||
+-    url.search ||
+-    url.hash ||
+-    url.pathname.replace(/\/$/, "") !== "/v1"
+-  )
+-    return;
+-  return new URL("/v1/status", url);
+-}
+-
+ async function readJson(response, limit) {
+   const reader = response.body?.getReader();
+@@ -105,37 +88,14 @@
+   const url = `${root}/${started.id}`;
+   const idleMs = modelStreamIdleTimeoutMs();
+-  let statusUrl = gatewayStatusUrl(request.inferenceBaseUrl);
+-  const readStatus = async () => {
+-    if (!statusUrl) return;
+-    try {
+-      const response = await fetcher(statusUrl.href, {
+-        method: "GET",
+-        headers: { authorization: `Bearer ${request.capability}` },
+-        redirect: "error",
+-        signal: deadlineSignal(1500, activeSignal),
+-      });
+-      if (!response.ok) {
+-        // Older gateways can be rolled back independently. No capability leaves the configured host.
+-        if (response.status === 404) statusUrl = undefined;
+-        await response.body?.cancel();
+-        return;
+-      }
+-      const data = await readJson(response, 1024);
+-      if (data?.phase === "idle") return data;
+-      if (
+-        modelPhases.has(data?.phase) &&
+-        /^[a-f0-9-]{36}$/.test(data?.requestId ?? "") &&
+-        Number.isInteger(data?.remainingMs) &&
+-        data.remainingMs >= 0 &&
+-        data.remainingMs <= modelWaitMaxMs
+-      ) {
+-        return data;
+-      }
+-    } catch {
+-      // A failed status read supplies no evidence of active provider work.
+-    }
+-  };
++  let statusCutoff = 0;
++  const readStatus = gatewayStatusReader({
++    base: request.inferenceBaseUrl, configuredBase: process.env.CODEX_INFERENCE_BASE_URL,
++    capability: request.capability, fetcher, readJson, maxRemainingMs: modelWaitMaxMs,
++    deadline: () => deadlineSignal(Math.max(1, Math.ceil(statusCutoff - performance.now())), activeSignal),
++  });
+   // Arm only while reading; the caller may be executing a tool between events.
+   const waitForBatch = async function* (cursor) {
+@@ -149,7 +109,8 @@
+     let phase;
+     let failures = 0;
+     let settling = false;
++    let terminalFailure;
+     const expired = () =>
+-      new Error(
++      terminalFailure ?? new Error(
+         modelDeadline !== undefined && !settling
+@@ -195,16 +156,24 @@
+       if (!Array.isArray(result?.events) || result.events.length > 128)
+         throw new Error("Invalid runtime event batch");
++      if (terminalFailure && result.events.length === 0 && (result.error || result.closed)) throw terminalFailure;
+       if (result.events.length || result.error || result.closed) return result;
+ 
+-      if (statusUrl && performance.now() >= nextStatusAt) {
++      if (readStatus && performance.now() >= nextStatusAt) {
+         const lookupStarted = performance.now();
++        statusCutoff = Math.min(deadline, lookupStarted + 1500);
+         const status = await readStatus();
+         if (closed) return;
+         activeSignal.throwIfAborted();
++        if (performance.now() >= deadline) throw expired();
+         nextStatusAt = performance.now() + 2500;
+-        if (status?.phase === "idle" && modelDeadline !== undefined) {
++        if (status?.phase === "terminal") {
++          settling = true;
++          deadline = Math.min(deadline, performance.now() + drainMs);
++          if (status.outcome !== "completed") terminalFailure ??= status.code
++            ? runtimeFailure({ code: status.code })
++            : new Error("ROST_NATIVE_INTERRUPTED: Model reply delivery could not be verified.");
++        } else if (status?.phase === "idle" && modelDeadline !== undefined) {
+           settling = true;
+           deadline = Math.min(deadline, performance.now() + drainMs);
+         } else if (status && status.phase !== "idle") {

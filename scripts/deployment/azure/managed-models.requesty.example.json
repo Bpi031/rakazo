@@ -1,0 +1,60 @@
+{
+  "schema": "rost/managed-models/v1",
+  "default_model": "Gemini-4-Neon",
+  "budgets": {
+    "Gemini-4-Neon": {"calls": 500, "output_tokens": 4096000},
+    "GPT-6.2-Sol": {"calls": 500, "output_tokens": 4096000},
+    "DeepSeek-V4.1-Flash": {"calls": 1000, "output_tokens": 8192000}
+  },
+  "native_output_schemas": {"Gemini-4-Neon": false, "GPT-6.2-Sol": false, "DeepSeek-V4.1-Flash": false},
+  "models": [
+    {
+      "model": "Gemini-4-Neon",
+      "label": "Gemini 4 Neon",
+      "provider": "requesty",
+      "base_url": "https://router.requesty.ai/v1",
+      "upstream_model": "vertex/gemini-4-neon",
+      "secret_name": "requesty_key",
+      "credential_source": null,
+      "reasoning_effort": "medium",
+      "reasoning_efforts": ["medium"],
+      "buffered_responses": true,
+      "opaque_reasoning_replay": true,
+      "upstream_api": "chat_completions",
+      "input_modalities": ["text"],
+      "enabled": false
+    },
+    {
+      "model": "GPT-6.2-Sol",
+      "label": "GPT 6.2 Sol",
+      "provider": "requesty",
+      "base_url": "https://router.requesty.ai/v1",
+      "upstream_model": "azure/gpt-6.2-sol@eastus",
+      "secret_name": "requesty_key",
+      "credential_source": null,
+      "reasoning_effort": "medium",
+      "reasoning_efforts": ["medium"],
+      "buffered_responses": true,
+      "opaque_reasoning_replay": true,
+      "upstream_api": "chat_completions",
+      "input_modalities": ["text"],
+      "enabled": false
+    },
+    {
+      "model": "DeepSeek-V4.1-Flash",
+      "label": "DeepSeek 4.1 Flash",
+      "provider": "requesty",
+      "base_url": "https://router.requesty.ai/v1",
+      "upstream_model": "deepseek/deepseek-v4.1-flash-1017",
+      "secret_name": "requesty_key",
+      "credential_source": null,
+      "reasoning_effort": "medium",
+      "reasoning_efforts": ["low", "medium", "high", "max"],
+      "buffered_responses": true,
+      "opaque_reasoning_replay": true,
+      "upstream_api": "chat_completions",
+      "input_modalities": ["text"],
+      "enabled": false
+    }
+  ]
+}

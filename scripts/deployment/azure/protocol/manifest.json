@@ -1,0 +1,18 @@
+{
+  "generator": "codex-cli 0.144.5 app-server generate-json-schema --experimental",
+  "files": {
+    "DynamicToolCallParams.json": "e36242b331ca665c74993e55abbea381b1c8a961b29a42579029cff1ad26b20d",
+    "DynamicToolCallResponse.json": "50410ccaaefc9871a42fa25ee0c0d4f488a6f0e08c35856842e12d3103410fd1",
+    "v2/ConfigRequirementsReadResponse.json": "ce90ec13cc28b59bf2bdacf0f6de8465debbf49d7a66965fd3f173c71847b512",
+    "v2/FsChangedNotification.json": "6b3bd3d000f41513d4d252fb792e5450b8f1ee60db14bb1385dd696d81273492",
+    "v2/FsWatchParams.json": "49a9690c22e1eaa996f7bbbeefa6a1778196ebc625afbfd7e451331f1975e79c",
+    "v2/ModelListParams.json": "10ac5c0cb8ddbe840527c8eb8053dc4ced32ea3efdfb200283cadc43447f9073",
+    "v2/ReviewStartParams.json": "2b0e0ec6d41e91e155339a646a1f1124146e879d40ada6a02e374736129c1497",
+    "v2/SkillsListParams.json": "a942aa92e6da4cf8a76d6b99cbdaf6672864e6ff955f44a6d469f0363afd3bf2",
+    "v2/ThreadCompactStartParams.json": "a7c4395f60bddd38c953cb9508a05d2082790da7b3eb4ef7e4fb66cf15b92227",
+    "v2/ThreadForkParams.json": "26cd7019c1799698502657e4279eb08530c2625b2cab38c22b3ca74a126d3dbb",
+    "v2/ThreadResumeParams.json": "f828ee9846f11a68a1d259429ae147ddd49fcbd1cfb860b1a83f41604a5e97b9",
+    "v2/ThreadStartParams.json": "4f30cb90cae47ff01adba8d863228b2aa198232df895dbfc996d594270326744",
+    "v2/TurnStartParams.json": "a28f74287e18b8a18c7aa6966ee7552a8ed2ae13c03f4ba12e9af48f7370f19d"
+  }
+}
