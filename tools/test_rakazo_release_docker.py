@@ -52,22 +52,24 @@ def exercise(root, name, namespace):
     old, base = fixture_image(root, namespace, "a")
     new, _ = fixture_image(root, namespace, "b")
     archive = root / "package.tar.gz"
-    checksum = archive_rost(archive, binary=Path("/bin/true").read_bytes())
+    binary = subprocess.check_output(["docker", "run", "--rm", "--network", "none", "--platform", "linux/amd64",
+                                      base, "cat", "/bin/true"], timeout=30)
+    checksum = archive_rost(archive, binary=binary)
     manager = root / "manager"
     package.stage_package(archive, checksum, manager)
     (manager / "helpers").mkdir()
     (manager / "helpers/test-helper.txt").write_text("synthetic")
     (manager / "release-roster-smoke.sh").write_bytes((AZURE / "release-roster-smoke.sh").read_bytes())
     manager_tag = f"{name}-manager:fixture"
-    docker("build", "--build-arg", f"MEMBER_IMAGE={base}", "--file", str(AZURE / "Dockerfile.provided-agent"),
+    docker("build", "--platform", "linux/amd64", "--build-arg", f"MEMBER_IMAGE={base}", "--file", str(AZURE / "Dockerfile.provided-agent"),
            "--tag", manager_tag, str(manager))
-    docker("run", "--rm", "--network", "none", manager_tag, "/bin/sh", "-ec",
+    docker("run", "--rm", "--network", "none", "--platform", "linux/amd64", manager_tag, "/bin/sh", "-ec",
            'test "$(id -u)" = 1000 && rost && test -r "$ROST_AGENT_SKILL_DIR/SKILL.md" && test -z "${GRB_LICENSE_FILE:-}"')
 
     env, compose, state = root / ".env", root / "compose.json", root / "state"
     env.touch()
     state.mkdir(mode=0o700)
-    fixture = {"image": old, "command": ["/bin/sh", "-c", "sleep 900"], "network_mode": "none"}
+    fixture = {"image": old, "platform": "linux/amd64", "command": ["/bin/sh", "-c", "sleep 900"], "network_mode": "none"}
     compose.write_bytes(rollout.encoded({"services": {"web": fixture, "unrelated": fixture}}))
     current, destination = root / "old.json", root / "new.json"
     private, public = make_keys(root)
@@ -119,7 +121,7 @@ test "$(docker --host unix:///var/run/docker.sock exec "$id" cat /fixture-versio
 
 if __name__ == "__main__":
     if not Path("/var/run/docker.sock").is_socket() or sys.platform != "linux":
-        raise SystemExit("Use a disposable Linux AMD64 runner with a local Docker daemon")
+        raise SystemExit("Use a disposable Linux runner with a local Docker daemon that can run AMD64 images")
     # The stdlib may honor proxies; use the approved local socket for Docker and loopback for the registry.
     import os
     for name in ("DOCKER_CONTEXT", "DOCKER_HOST", "BUILDX_BUILDER", "BUILDKIT_HOST"):
