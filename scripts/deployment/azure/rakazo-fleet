@@ -327,10 +327,15 @@ def add_targets(parser):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "release":
+        from release_rollout import main as release_main
+        return release_main(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inventory", type=Path, default=INVENTORY, help=f"organization JSON (default: {INVENTORY})")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list", help="show configured organizations without connecting")
+    commands.add_parser("release", help="plan, apply or roll back a signed release on the local target")
     status = commands.add_parser("status", help="check core containers for one organization or the fleet")
     add_targets(status)
     status.add_argument("--json", action="store_true")

@@ -90,9 +90,11 @@ def command(environment, home):
     env = {"HOME": "/home/rakazo", "PATH": "/opt/office-python/bin:/usr/local/bin:/opt/codex/bin:/usr/bin:/bin",
            "LANG": "C.UTF-8", "CODEX_HOME": str(home), "CODEX_RUN_CAPABILITY": capability,
            "ROST_PYTHON": "/opt/office-python/bin/python3", "TEAM_COMPUTER_ROLE": role}
-    if role == "manager" and environment.get('ROST_NATIVE_LANE') != 'helper': env.update(PATH="/opt/rost/bin:/opt/gurobi/bin:" + env["PATH"],
-        ROST_RUNTIME_PYTHON="/opt/rost-python/bin/python3", ROST_AGENT_SKILL_DIR="/opt/rost/skills/rost",
-        GUROBI_THREADS="0", GRB_LICENSE_FILE="/run/rost-license/gurobi.lic")
+    if role == "manager" and environment.get('ROST_NATIVE_LANE') != 'helper':
+        env.update(PATH="/opt/rost/bin:" + env["PATH"], ROST_AGENT_SKILL_DIR="/opt/rost/skills/rost")
+        if environment.get("TEAM_ROST_RUNTIME") != "provided":
+            env.update(PATH="/opt/gurobi/bin:" + env["PATH"], ROST_RUNTIME_PYTHON="/opt/rost-python/bin/python3",
+                       GUROBI_THREADS="0", GRB_LICENSE_FILE="/run/rost-license/gurobi.lic")
     return args, env
 
 

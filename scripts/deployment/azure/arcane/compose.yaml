@@ -1,0 +1,39 @@
+name: rakazo-arcane-pilot
+
+services:
+  arcane:
+    image: ghcr.io/getarcaneapp/manager:v3.2.1@sha256:6901d20e2467685f152f649d0cccd3e6dd48ae1e44578b75139c4ac7920620f6
+    ports:
+      - "127.0.0.1:3552:3552"
+    environment:
+      ARCANE_APP_URL: http://localhost:3552
+      ARCANE_ENCRYPTION_KEY: ${ARCANE_ENCRYPTION_KEY:?Set a new key outside the repository}
+      ARCANE_LOCAL_DOCKER_ENABLED: "false"
+      ARCANE_ANALYTICS_ENABLED: "false"
+      ARCANE_UPDATE_CHECK_ENABLED: "false"
+      ARCANE_AUTO_UPDATE: "false"
+      ARCANE_AUTO_HEAL_ENABLED: "false"
+      ARCANE_SCHEDULED_PRUNE_ENABLED: "false"
+      ARCANE_IMAGE_AUTO_PATCH_ENABLED: "false"
+      ARCANE_POLLING_ENABLED: "false"
+      ARCANE_IMAGE_EVENT_WATCHER_ENABLED: "false"
+      ARCANE_FEATURE_VULNERABILITY_MANAGEMENT_ENABLED: "false"
+      TZ: Asia/Hong_Kong
+    volumes:
+      - manager-data:/app/data
+    healthcheck:
+      test: ["CMD", "/app/arcane", "health", "--timeout", "2s"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  manager-data:

@@ -1,0 +1,41 @@
+{
+	admin off
+	auto_https off
+}
+
+http://127.0.0.1:{$ARCANE_REPORT_PORT:3553} {
+	bind 127.0.0.1
+	header {
+		Cache-Control "no-store"
+		Referrer-Policy "no-referrer"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+	}
+	@oak {
+		method GET HEAD
+		path /oak
+	}
+	@pine {
+		method GET HEAD
+		path /pine
+	}
+	handle @oak {
+		basic_auth {
+			oak {$ARCANE_REPORT_OAK_HASH}
+		}
+		root * {$ARCANE_REPORT_ROOT}/oak
+		rewrite * /index.html
+		file_server
+	}
+	handle @pine {
+		basic_auth {
+			pine {$ARCANE_REPORT_PINE_HASH}
+		}
+		root * {$ARCANE_REPORT_ROOT}/pine
+		rewrite * /index.html
+		file_server
+	}
+	handle {
+		respond 404
+	}
+}

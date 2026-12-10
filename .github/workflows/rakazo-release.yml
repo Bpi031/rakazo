@@ -1,0 +1,98 @@
+name: Rakazo release pipeline
+
+on:
+  pull_request:
+    paths: ['.github/workflows/rakazo-release.yml', 'scripts/deployment/azure/**', 'tools/test_rakazo*.py', 'tools/test_azure_deployment.py', 'tools/test_team_deployment.py', 'tools/test_arcane_gateway_report.py']
+  push:
+    paths: ['.github/workflows/rakazo-release.yml', 'scripts/deployment/azure/**', 'tools/test_rakazo*.py', 'tools/test_azure_deployment.py', 'tools/test_team_deployment.py', 'tools/test_arcane_gateway_report.py']
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Pre-staged archive filename in the isolated release runner inbox
+        required: true
+        type: string
+      sha256:
+        description: SHA-256 independently obtained from the package supplier
+        required: true
+        type: string
+      rakazo_commit:
+        description: Reviewed full Rakazo fork commit
+        required: true
+        type: string
+      publish:
+        description: Publish to the approved private registry and sign; never deploy
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Offline deployment regression
+        run: |
+          python3 -m venv "$RUNNER_TEMP/rakazo-ci"
+          grep -E '^(attrs|jsonschema|jsonschema-specifications|psutil|referencing|rpds-py|typing_extensions)==' \
+            scripts/deployment/azure/requirements-office.lock > "$RUNNER_TEMP/rakazo-ci.lock"
+          "$RUNNER_TEMP/rakazo-ci/bin/python" -m pip install --require-hashes --only-binary=:all: --no-deps -r "$RUNNER_TEMP/rakazo-ci.lock"
+          "$RUNNER_TEMP/rakazo-ci/bin/python" -m pip check
+          "$RUNNER_TEMP/rakazo-ci/bin/python" -B -m unittest tools.test_rakazo_release tools.test_rakazo_fleet tools.test_azure_deployment tools.test_team_deployment tools.test_arcane_gateway_report
+      - name: Disposable Docker and Compose rollout smoke
+        run: python3 -B tools/test_rakazo_release_docker.py
+
+  qualify-release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: regression
+    runs-on: [self-hosted, Linux, X64, rakazo-release-builder]
+    environment: rakazo-release-build
+    timeout-minutes: 210
+    concurrency:
+      group: rakazo-private-release-builder
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Build and verify without accessing any deployment host
+        env:
+          PACKAGE_NAME: ${{ inputs.package }}
+          PACKAGE_SHA256: ${{ inputs.sha256 }}
+          RAKAZO_COMMIT: ${{ inputs.rakazo_commit }}
+          PUBLISH: ${{ inputs.publish }}
+          ROST_INBOX: ${{ vars.ROST_RELEASE_INBOX }}
+          ROST_RESULTS: ${{ vars.ROST_RELEASE_RESULTS }}
+          ROST_TOOLING: ${{ vars.ROST_RELEASE_TOOLING_CHECKOUT }}
+          DOCKER_BUILD_CONTEXT: ${{ vars.ROST_RELEASE_DOCKER_CONTEXT }}
+          PRIVATE_REGISTRY: ${{ vars.ROST_RELEASE_REGISTRY }}
+          SIGNING_KEY: ${{ vars.ROST_RELEASE_SIGNING_KEY_PATH }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$PACKAGE_NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,120}\.tar\.gz$ ]]
+          [[ "$PACKAGE_SHA256" =~ ^[a-f0-9]{64}$ && "$RAKAZO_COMMIT" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$ROST_INBOX" = /* && "$ROST_RESULTS" = /* && -d "$ROST_RESULTS" && -n "$DOCKER_BUILD_CONTEXT" ]]
+          [[ "$ROST_TOOLING" = /* && -d "$ROST_TOOLING" ]]
+          archive="$ROST_INBOX/$PACKAGE_NAME"
+          [[ -f "$archive" && ! -L "$archive" ]]
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          git clone --quiet --no-checkout --no-tags https://github.com/Bpi031/rakazo.git "$temp/rakazo"
+          git -C "$temp/rakazo" merge-base --is-ancestor "$RAKAZO_COMMIT" refs/remotes/origin/main
+          extra=()
+          if [[ "$PUBLISH" = true ]]; then
+            extra=(--registry "$PRIVATE_REGISTRY" --signing-key "$SIGNING_KEY" --authorize-private-publish)
+          fi
+          python3 -B scripts/deployment/azure/release_build.py \
+            --package "$archive" --sha256 "$PACKAGE_SHA256" \
+            --rakazo "$temp/rakazo" --rakazo-commit "$RAKAZO_COMMIT" --rost-tooling "$ROST_TOOLING" \
+            --docker-context "$DOCKER_BUILD_CONTEXT" --out "$ROST_RESULTS/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            "${extra[@]}"

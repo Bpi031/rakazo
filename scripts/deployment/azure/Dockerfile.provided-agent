@@ -1,0 +1,19 @@
+ARG MEMBER_IMAGE
+FROM ${MEMBER_IMAGE}
+USER root
+COPY package/ /opt/rost/package/
+COPY helpers/ /opt/team/runtime/
+COPY release-roster-smoke.sh /opt/team/runtime/release-roster-smoke.sh
+RUN mkdir /opt/rost/bin \
+    && ln -s package/skills /opt/rost/skills \
+    && for tool in rost rostc roster-solve rost-mcp rost-lsp; do \
+        if test -x "/opt/rost/package/$tool"; then \
+            ln -s "../package/$tool" "/opt/rost/bin/$tool" && \
+            ln -s "/opt/rost/bin/$tool" "/usr/local/bin/$tool" || exit 1; \
+        fi; \
+    done \
+    && chmod -R go-w /opt/rost /opt/team/runtime
+ENV PATH=/opt/office-python/bin:/opt/rost/bin:/opt/codex/bin:/usr/local/bin:/usr/bin:/bin \
+    ROST_AGENT_SKILL_DIR=/opt/rost/skills/rost TEAM_COMPUTER_ROLE=manager TEAM_ROST_RUNTIME=provided
+LABEL rost.runtime="true" rost.role="manager"
+USER 1000:1000

@@ -1,0 +1,3 @@
+ARG GATEWAY_IMAGE
+FROM ${GATEWAY_IMAGE}
+COPY release_gateway_smoke.py /app/
