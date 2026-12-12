@@ -396,7 +396,7 @@ export function TeamWorkflowsPanel({
                         {item.participants.find((p) => p.botId === s.botId)?.name}
                         <span className="ml-2 text-muted-foreground">{s.status}</span>
                       </strong>
-                      <ChatMarkdown>{s.text}</ChatMarkdown>
+                      {s.text && <ChatMarkdown>{s.text}</ChatMarkdown>}
                     </li>
                   ))}
                 </ul>
