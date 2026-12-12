@@ -13,7 +13,14 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Navigate, Outlet, Route, Routes, useLocation, useSearchParams } from "react-router-dom";
+import {
+  Navigate,
+  Outlet,
+  Route,
+  Routes,
+  useLocation,
+  useSearchParams,
+} from "react-router-dom";
 import { LoadingState } from "./components/ai/primitives";
 import { SubscriptionGate } from "./components/billing/SubscriptionGate";
 import { AiDataConsentPrompt } from "./components/call/AiDataConsentPrompt";
@@ -76,6 +83,9 @@ const NotFoundPage = lazyComponent(() =>
 );
 const ArtifactsPage = lazyComponent(() =>
   import("./pages/space/Artifacts").then((module) => module.ArtifactsPage),
+);
+const DoctorDirectory = lazyComponent(() =>
+  import("./pages/hospital/DoctorDirectory").then((m) => m.DoctorDirectory),
 );
 const BoardPage = lazyComponent(() =>
   import("./pages/space/Board").then((module) => module.BoardPage),
@@ -412,6 +422,7 @@ function SessionApp() {
                   <Route path="/onboarding/:step?" element={<OnboardingPage />} />
                   <Route path="/app/artifacts" element={<ArtifactsPage />} />
                   <Route path="/app/artifacts/:artifactId" element={<ArtifactsPage />} />
+                  <Route path="/app/doctor-directory" element={<DoctorDirectory />} />
                   <Route path="/app/x/:linkId" element={<NavLinkPage />} />
                 </Route>
               </Route>

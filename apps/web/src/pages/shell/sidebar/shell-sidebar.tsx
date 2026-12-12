@@ -10,7 +10,12 @@ import {
   InputGroupInput,
   Sidebar,
 } from "@rakazo/ui-web";
-import { Search, SlidersHorizontal } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  ContactRound,
+  Search,
+  SlidersHorizontal,
+} from "lucide-react";
 import type { ReactNode, Ref, UIEvent } from "react";
 import { useState } from "react";
 import { PasskeyOffer } from "../../../components/account/PasskeyOffer";
@@ -21,7 +26,9 @@ import { InviteDialog } from "../../../components/spaces/InviteDialog";
 import { useSignOut } from "../../../lib/auth/sign-out";
 import type { BotsSidebarDensity } from "../../../lib/preferences/bots-sidebar-density-pref";
 import { useQueryUserId } from "../../../lib/query/query";
+import { selectedSpaceId } from "../../../lib/query/rpc";
 import { switchOrganization, useOrganizations } from "../../../lib/spaces/organizations";
+import { hospitalApi } from "../../hospital/api";
 import { ActivityList } from "../../space/ActivityList";
 import { SpaceSearchResults } from "../../space/SpaceSearch";
 import { useAppRail } from "../app-rail";
@@ -124,6 +131,14 @@ export function ShellSidebar({
 }) {
   const { t } = useLingui();
   const rail = useAppRail();
+  const viewerId = useQueryUserId();
+  const access = useQuery({
+    queryKey: ["hospital-permissions", viewerId, selectedSpaceId()],
+    queryFn: () => hospitalApi("permissions", {}),
+    enabled: !!viewerId,
+    retry: false,
+    staleTime: 60000,
+  }).data;
   const {
     query,
     setQuery,
@@ -314,6 +329,32 @@ export function ShellSidebar({
         <div className={mini ? "hidden" : "contents"}>
           <PasskeyOffer />
         </div>
+        {[
+          {
+            open: access?.directory ? () => navigate("/app/doctor-directory") : undefined,
+            label: t`Doctor directory`,
+            Icon: ContactRound,
+          },
+        ].map(({ open, label, Icon }) =>
+          open ? (
+            <Button
+              key={label}
+              variant="ghost"
+              size={mini ? "icon" : "lg"}
+              className={
+                mini ? "mx-auto shrink-0" : "mx-2.5 shrink-0 justify-start gap-2.5 font-normal"
+              }
+              aria-label={label}
+              onClick={() => {
+                setMobileOpen(false);
+                open();
+              }}
+            >
+              <Icon className="text-muted-foreground" strokeWidth={1.75} />
+              {!mini && label}
+            </Button>
+          ) : null,
+        )}
         <ShellSidebarFooter
           mini={mini}
           logos={footerLogos}
