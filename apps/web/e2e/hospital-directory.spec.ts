@@ -86,7 +86,7 @@ test("directory verification and duplicate decisions survive refresh, while rost
   const roster = await browser.newPage();
   let doctors = [
     doctor("01", "Alex Smith", true),
-    doctor("02", "Alex Smith", false),
+    { ...doctor("02", "Alex Smith", false), email: "" },
     doctor("03", "Casey Lee", true),
     doctor("04", "Casey Lee", false),
   ];
@@ -157,6 +157,8 @@ test("directory verification and duplicate decisions survive refresh, while rost
   await duplicate.click();
   const keep = page.getByRole("button", { name: "Keep this profile" });
   await expect(keep.nth(1)).toBeDisabled();
+  await expect(keep.nth(2)).toBeDisabled();
+  await expect(page.getByText(/verify which email to keep/)).toBeVisible();
   await keep.first().click();
   await expect(page.getByText(/Move all leave records to Alex Smith/)).toContainText("DR-01");
   await captureScreenshot(page, testInfo, "directory-review");

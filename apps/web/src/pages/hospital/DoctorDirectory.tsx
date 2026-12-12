@@ -189,6 +189,7 @@ function Duplicate({
   disabled: boolean;
 }) {
   const [keep, setKeep] = useState("");
+  const differentEmails = !!left.email && !!right.email && left.email !== right.email;
   return (
     <div className="my-3 space-y-2 rounded-lg border p-4">
       {[left, right].map((d) => (
@@ -200,6 +201,7 @@ function Duplicate({
             variant="outline"
             disabled={
               disabled ||
+              differentEmails ||
               (left.verified && right.verified && left.corpId !== right.corpId) ||
               (!d.verified && (left.verified || right.verified))
             }
@@ -209,6 +211,12 @@ function Duplicate({
           </Button>
         </div>
       ))}
+      {differentEmails && !(left.verified && right.verified) && (
+        <p className="text-sm text-muted-foreground">
+          To merge, verify which email to keep and clear the obsolete email in the other profile
+          first.
+        </p>
+      )}
       {keep ? (
         <div className="space-y-2">
           <p className="text-sm">
