@@ -2,9 +2,9 @@ name: Rakazo release pipeline
 
 on:
   pull_request:
-    paths: ['.github/workflows/rakazo-release.yml', 'scripts/deployment/azure/**', 'tools/test_rakazo*.py', 'tools/test_azure_deployment.py', 'tools/test_team_deployment.py', 'tools/test_arcane_gateway_report.py']
+    paths: ['.github/workflows/rakazo-release.yml', 'scripts/deployment/azure/**', 'tools/test_rakazo*.py', 'tools/test_azure_deployment.py', 'tools/test_team_deployment.py']
   push:
-    paths: ['.github/workflows/rakazo-release.yml', 'scripts/deployment/azure/**', 'tools/test_rakazo*.py', 'tools/test_azure_deployment.py', 'tools/test_team_deployment.py', 'tools/test_arcane_gateway_report.py']
+    paths: ['.github/workflows/rakazo-release.yml', 'scripts/deployment/azure/**', 'tools/test_rakazo*.py', 'tools/test_azure_deployment.py', 'tools/test_team_deployment.py']
   workflow_dispatch:
     inputs:
       package:
@@ -45,7 +45,7 @@ jobs:
             scripts/deployment/azure/requirements-office.lock > "$RUNNER_TEMP/rakazo-ci.lock"
           "$RUNNER_TEMP/rakazo-ci/bin/python" -m pip install --require-hashes --only-binary=:all: --no-deps -r "$RUNNER_TEMP/rakazo-ci.lock"
           "$RUNNER_TEMP/rakazo-ci/bin/python" -m pip check
-          "$RUNNER_TEMP/rakazo-ci/bin/python" -B -m unittest tools.test_rakazo_release tools.test_rakazo_fleet tools.test_azure_deployment tools.test_team_deployment tools.test_arcane_gateway_report
+          "$RUNNER_TEMP/rakazo-ci/bin/python" -B -m unittest tools.test_rakazo_release tools.test_rakazo_fleet tools.test_azure_deployment tools.test_team_deployment
       - name: Disposable Docker and Compose rollout smoke
         run: python3 -B tools/test_rakazo_release_docker.py
 

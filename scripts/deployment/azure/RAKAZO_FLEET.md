@@ -5,9 +5,6 @@ an existing Docker Compose installation on its own Linux VM. The CLI runs
 over OpenSSH and requires Python 3.9+ on the operator machine. There is no
 fleet agent to install on a VM and no public Docker API.
 
-For an optional operator dashboard, use the separate [Arcane pilot and IT
-operations runbook](arcane/README.md). It does not replace these fleet controls.
-
 ## Connect an organization
 
 1. Prepare the VM using the deployment handoff. Load the approved images,

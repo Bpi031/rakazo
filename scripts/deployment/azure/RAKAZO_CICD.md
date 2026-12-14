@@ -48,8 +48,6 @@ registry with retention for both the current and previous manifests. The tool
 checks the registry digest against the tested local image and writes a signed
 `release.json` (plus `release.json.sig`) only after all images are qualified.
 No secret or client configuration goes in the manifest.
-The [Arcane pilot report](arcane/README.md) reads the signed release evidence
-separately. It cannot publish, promote, roll back or access the builder.
 
 The GitHub workflow runs offline regressions and real Docker/Compose tests
 using synthetic artifacts on hosted Linux runners. The manual release job runs
