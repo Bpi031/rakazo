@@ -711,6 +711,8 @@ export interface RuntimeSessionRequest {
 }
 
 export interface RuntimeSession {
+  /** End status observation only after a bound native operation is confirmed complete. */
+  retireManagedModelStatus?(): void;
   send(message: Record<string, unknown>): Promise<void>;
   messages: AsyncIterable<Record<string, unknown>>;
   close(): Promise<void>;
@@ -878,7 +880,9 @@ export interface AgentRunRequest {
   onTranscript?: (transcript: string) => void;
   /** Atomically claim durable user steering at the runtime's next safe turn boundary. */
   claimSteering?: (seenIds: string[]) => Promise<AgentSteeringMessage[]>;
-  /** Return unacknowledged steering to the normal conversational continuation. */
+  /** Record that live steering may be delivered before posting it to Codex. */
+  protectSteering?: (id: string) => Promise<boolean>;
+  /** Return steering known not to have been applied to the normal conversational continuation. */
   deferSteering?: (ids: string[]) => Promise<void>;
   runHelper?: (
     args: Record<string, unknown>,

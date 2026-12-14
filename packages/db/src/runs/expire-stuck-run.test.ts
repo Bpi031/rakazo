@@ -96,6 +96,7 @@ function tx(options?: {
         events.push(args.data);
         return { seq: args.data.seq };
       }),
+      findMany: vi.fn(async () => []),
       deleteMany: vi.fn(async () => ({ count: 1 })),
     },
     computerExecutionLease: { updateMany: vi.fn(async () => ({ count: 1 })) },

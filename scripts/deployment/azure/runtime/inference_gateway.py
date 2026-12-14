@@ -6,7 +6,7 @@ from dataclasses import asdict
 from email.utils import parsedate_to_datetime
 import hashlib
 import hmac
-from http.client import HTTPException
+from http.client import HTTPException, IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import ssl
 import sys
 import threading
 import time
@@ -32,11 +33,12 @@ try:
     from gateway.qualification import GuardedContract
     from gateway.requesty_chat import (chat_usage, requesty_chat_request as convert_chat_request,
                                       requesty_chat_response as convert_chat_response)
-    from gateway.responses import GuardedResponses, SSEDecoder
+    from gateway.responses import GuardedResponses, SSEDecoder, has_completion_blocker, is_responses_error, strict_object
     from gateway.routes import EFFORTS, MAX_ROUTE_OUTPUT, load_routes
     from gateway.settings import MAX_OUTPUT, bounded_setting
     from gateway.state import Continuations, InferenceQuotaDenied, Ledger, PacingDenied
-    from gateway.upstream import DeadlineExpired, Limits, PeerClosed, open_guarded, wait_queue
+    from gateway.upstream import (ERROR_BODY_STATUSES, MAX_ERROR_BODY, DeadlineExpired, Limits,
+                                  PeerClosed, open_guarded, open_legacy, peer_closed, wait_queue)
 finally:
     sys.path.pop(0)
 
@@ -118,7 +120,7 @@ def capture_request_failure(error, phase, receipt, started, http_status=None, *,
         isinstance(error, urllib.error.URLError) and isinstance(error.reason, TimeoutError))
     category = "http_rejection" if http_status is not None else "timeout" if timeout else (
         "transport" if isinstance(error, (OSError, HTTPException)) else "request_or_response_invalid")
-    phases = {"request", "dispatch", "provider_wait", "provider_read", "response_check", "publish", "receipt_store",
+    phases = {"request", "dispatch", "provider_wait", "provider_read", "response_check", "publish", "receipt_store", "usage_store",
               "upstream_connect", "first_event", "stream_idle", "terminal_drain", "upstream_total"}
     record = {"at_unix_s": time.time(), "category": category,
               "phase": phase if phase in phases else "unknown",
@@ -179,8 +181,8 @@ def upstream_failure(status, error):
 def read_upstream_error(error):
     """Inspect only a bounded envelope; do not retain its arbitrary text."""
     try:
-        raw = error.read(16385)
-        document = json.loads(raw) if len(raw) <= 16384 else None
+        raw = error.read(MAX_ERROR_BODY + 1)
+        document = json.loads(raw) if len(raw) <= MAX_ERROR_BODY else None
         return document.get('error') if isinstance(document, dict) else None
     except (ValueError, OSError, HTTPException, RecursionError):
         return None
@@ -209,9 +211,11 @@ def declared_response_length(headers):
     return int(length)
 
 
-def read_reply_chunk(response, deadline, remaining):
+def read_reply_chunk(response, deadline, remaining, peer):
+    if peer_closed(peer): raise PeerClosed("client disconnected during a legacy response")
     if time.monotonic() >= deadline: raise TimeoutError("upstream allowance exhausted")
     chunk = response.read1(min(16384, remaining + 1))
+    if peer_closed(peer): raise PeerClosed("client disconnected during a legacy response")
     if time.monotonic() >= deadline: raise TimeoutError("upstream allowance exhausted")
     return chunk
 
@@ -271,6 +275,14 @@ def native_tools(body, scope):
         allowed |= {'rakazo__workspace_read', 'rakazo__workspace_list', 'rakazo__ask_user', 'rakazo__ask_form'}
     tools = []
     for tool in body.get('tools', []):
+        if tool.get('type') == 'namespace' and tool.get('name') == 'message_user':
+            # New Codex model catalogs may always expose these built-ins. Rakazo owns
+            # user prompts and messages, so this namespace must never go upstream.
+            children = tool.get('tools')
+            if isinstance(children, list) and 1 <= len(children) <= 3 and all(
+                    isinstance(item, dict) and item.get('type') == 'function' and item.get('name') in
+                    ('request_user_input', 'request_user_input_async', 'send_message_to_user_async') for item in children):
+                continue
         if tool.get('type') != 'function': raise ValueError('Native lane requires flat dispatched functions')
         name = tool.get('name', '')
         if name in allowed or scope['nativeLane'] == 'execute' and name.startswith('rakazo__'):
@@ -287,7 +299,8 @@ def native_output(document, allowed, parallel_tool_calls=True):
         raise ValueError('parallel tool calls disabled')
     for item in document['output']:
         if item.get('type') == 'function_call':
-            if item.get('name') not in allowed: raise ValueError('Undeclared native tool response')
+            if item.get('namespace') is not None or item.get('name') not in allowed:
+                raise ValueError('Undeclared native tool response')
         elif item.get('type') not in ('message', 'reasoning', 'compaction'):
             raise ValueError('Undeclared native response item')
 
@@ -609,7 +622,7 @@ def checked_guarded_features(body, original, contract):
 
 def incomplete_response_reason(document):
     if (document.get('object') != 'response' or document.get('status') != 'incomplete'
-            or document.get('error') or not isinstance(document.get('id'), str) or not document['id']):
+            or document.get('error') is not None or not isinstance(document.get('id'), str) or not document['id']):
         return None
     details = document.get('incomplete_details')
     reason = details.get('reason') if isinstance(details, dict) else None
@@ -621,7 +634,7 @@ def incomplete_response_reason(document):
 def completed_response_stream(document):
     """Frame a complete Responses object as SSE; never synthesize missing tool results."""
     if (not isinstance(document, dict) or document.get("object") != "response"
-            or document.get("status") != "completed" or document.get("error")
+            or document.get("status") != "completed" or has_completion_blocker(document)
             or not isinstance(document.get("id"), str) or not document["id"]
             or not isinstance(document.get("output"), list) or len(document["output"]) > 256):
         raise ValueError("incomplete buffered response")
@@ -658,9 +671,9 @@ def completed_response_stream(document):
         elif item.get("type") == "function_call":
             if (not isinstance(item.get("call_id"), str) or not item["call_id"] or item["call_id"] in calls
                     or not isinstance(item.get("name"), str) or not item["name"]
-                    or not isinstance(item.get("arguments"), str)
-                    or not isinstance(json.loads(item["arguments"]), dict)):
+                    or not isinstance(item.get("arguments"), str)):
                 raise ValueError("invalid buffered function call")
+            strict_object(item["arguments"])
             calls.add(item["call_id"])
         elif kind not in ('reasoning', 'compaction'): raise ValueError("unsupported buffered output")
         items.append(item)
@@ -692,13 +705,38 @@ def completed_response_stream(document):
 
 def captured_sse_events(capture):
     """Yield only blank-line-terminated SSE frames without modifying the forwarded stream."""
-    decoder = SSEDecoder(STREAM_REPLY_LIMIT, strict_utf8=False)
+    decoder = SSEDecoder(STREAM_REPLY_LIMIT)
     yield from decoder.feed(capture)
     decoder.finish()
 
 
 def passthrough_terminal(capture, streaming):
     """Observe one validated terminal without changing the legacy forwarded bytes."""
+    refusal_seen = other_item_seen = False
+    refusal_done = {}
+
+    def is_refusal(part):
+        return isinstance(part, dict) and part.get('type') == 'refusal'
+
+    def content_parts(item):
+        content = item.get('content') if isinstance(item, dict) else None
+        return content if isinstance(content, list) else ()
+
+    def completed(document):
+        output = document.get('output')
+        output = output if isinstance(output, list) else []
+        parts = {(i, j): (item.get('id'), part.get('refusal'))
+                 for i, item in enumerate(output) for j, part in enumerate(content_parts(item)) if is_refusal(part)}
+        if not parts:
+            return None if refusal_seen else ('completed', document.get('usage'), None)
+        if (other_item_seen or any(parts.get(key) != value for key, value in refusal_done.items())
+                or any(output[i].get('type') != 'message' or not isinstance(item_id, str) or not item_id
+                       or not isinstance(text, str) or not text.strip() for (i, _), (item_id, text) in parts.items())
+                or any(not isinstance(item, dict) or item.get('type') not in ('reasoning', 'message')
+                       or item.get('type') == 'message' and item.get('role') != 'assistant' for item in output)):
+            return None
+        return 'incomplete', document.get('usage'), response_error_details('content_filter')[0]
+
     def terminal(document, expected=None):
         if (not isinstance(document, dict) or document.get('object') != 'response'
                 or not isinstance(document.get('id'), str) or not document['id']):
@@ -708,18 +746,20 @@ def passthrough_terminal(capture, streaming):
         if status == 'failed':
             reason = upstream_failure(None, document.get('error'))
             return 'failed', None, UPSTREAM_ERRORS[reason][1] if reason else 'INFERENCE_PROVIDER_FAILED'
-        if document.get('error'): return None
+        if document.get('error') is not None: return None
         if status == 'cancelled':
             return 'cancelled', None, 'INFERENCE_PROVIDER_CANCELLED'
         if status == 'completed':
-            return 'completed', document.get('usage'), None
+            if has_completion_blocker(document): return None
+            return completed(document)
         reason = incomplete_response_reason(document)
         if reason:
             return 'incomplete', document.get('usage'), response_error_details(reason)[0]
         return None
 
     try:
-        if not streaming: return terminal(json.loads(capture))
+        # Preserve tolerance of a leading UTF-8 BOM, but not other encodings.
+        if not streaming: return terminal(strict_object(capture.decode('utf-8-sig')))
         receipt = None
         response_id = None
         done = False
@@ -729,12 +769,32 @@ def passthrough_terminal(capture, streaming):
                 done = True
                 continue
             if receipt is not None: return None
-            event = json.loads(payload.decode('utf-8'))
-            if not isinstance(event, dict): return None
+            event = strict_object(payload)
             kind = event.get('type')
-            if (not isinstance(kind, str) or not kind.startswith('response.')
-                    or event_type and event_type != kind.encode('utf-8')):
+            if not isinstance(kind, str) or event_type and event_type != kind.encode('utf-8'):
                 return None
+            if kind == 'error':
+                if not is_responses_error(event): return None
+                reason = upstream_failure(None, event)
+                receipt = 'failed', None, UPSTREAM_ERRORS[reason][1] if reason else 'INFERENCE_PROVIDER_FAILED'
+                continue
+            if not kind.startswith('response.'):
+                return None
+            if kind in ('response.refusal.delta', 'response.refusal.done'):
+                refusal_seen = True
+                if kind == 'response.refusal.done':
+                    position = (event.get('output_index'), event.get('content_index'))
+                    item_id, text = event.get('item_id'), event.get('refusal')
+                    if (any(type(index) is not int or index < 0 for index in position) or position in refusal_done
+                            or not isinstance(item_id, str) or not item_id or not isinstance(text, str)):
+                        return None
+                    refusal_done[position] = (item_id, text)
+            elif kind in ('response.content_part.added', 'response.content_part.done'):
+                refusal_seen |= is_refusal(event.get('part'))
+            elif kind in ('response.output_item.added', 'response.output_item.done'):
+                item = event.get('item')
+                refusal_seen |= any(is_refusal(part) for part in content_parts(item))
+                other_item_seen |= not isinstance(item, dict) or item.get('type') not in ('reasoning', 'message')
             if kind in ('response.created', 'response.completed', 'response.incomplete', 'response.failed', 'response.cancelled'):
                 response = event.get('response')
                 identifier = response.get('id') if isinstance(response, dict) else None
@@ -763,10 +823,6 @@ def passthrough_receipt(capture, streaming):
 def passthrough_usage(capture, streaming):
     receipt = passthrough_receipt(capture, streaming)
     return receipt[1] if receipt is not None else None
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs): return None
 
 
 def response_error_details(reason):
@@ -873,6 +929,7 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
             if not slots.acquire(blocking=False): return self.error(429)
             sent = False; receipt = None; scope = {}; phase = "request"; started = time.monotonic()
             outcome, terminal_error = "outcome_unknown", None
+            usage_settlement = None
             guarded = dispatched = False
             timing = None
             self.inference_request_id = None
@@ -954,8 +1011,7 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                 delay = ledger.pace(route_id, MIN_INTERVAL)
                 deadline = time.monotonic() + delay + UPSTREAM_TIMEOUT
                 activity.begin(token[7:], receipt, "queued" if delay else "connecting", deadline)
-                if guarded: wait_queue(delay, self.connection)
-                elif delay: time.sleep(delay)
+                wait_queue(delay, self.connection)
                 if timing: timing.mark("queue_end")
                 request_reason = "capability_rejected"
                 capability(token[7:], key)
@@ -968,7 +1024,6 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                 if guarded: headers.update(Accept="text/event-stream", **{"Accept-Encoding": "identity"})
                 request = urllib.request.Request(row["base_url"] + endpoint, upstream_bytes,
                     headers=headers, method="POST")
-                settlement, usage = 'transport_completed', None
                 phase = "provider_wait"
                 remaining = min(UPSTREAM_TIMEOUT, deadline - time.monotonic())
                 if remaining <= 0: raise TimeoutError("upstream allowance exhausted")
@@ -982,9 +1037,10 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                     upstream = guarded_transport(request, absolute=deadline, limits=GUARDED_LIMITS,
                                                  peer=self.connection, on_dispatch=dispatch)
                 else:
-                    opener = urllib.request.build_opener(NoRedirect())
+                    if peer_closed(self.connection): raise PeerClosed("client disconnected before dispatch")
                     dispatch()
-                    upstream = opener.open(request, timeout=remaining)
+                    upstream = open_legacy(request, absolute=deadline, timeout=remaining,
+                                           peer=self.connection, opener_factory=urllib.request.build_opener)
                 with upstream as response:
                     if timing: timing.mark("headers")
                     phase = "provider_read"
@@ -1038,7 +1094,7 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                                     activity.advance(receipt, "streaming")
                                     forward(frame)
                                     phase = "response_check"
-                            if length is not None and adapter.read_bytes != length: raise HTTPException('truncated upstream body')
+                            if length is not None and adapter.read_bytes != length: raise IncompleteRead(b'')
                             phase = "response_check"
                             terminal = adapter.finish()
                             if timing: timing.terminal = True
@@ -1046,27 +1102,37 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                             raise
                         except (ValueError, RecursionError) as exc:
                             raise InferenceResponseError('response_stream') from exc
+                        if terminal.outcome in ('completed', 'incomplete'):
+                            status = 'transport_completed' if terminal.outcome == 'completed' else 'provider_terminal_rejected'
+                            usage_settlement = (status, terminal.usage)
                         activity.advance(receipt, "publishing", publication="possible" if terminal.has_tools else "none")
-                        for frame in terminal.frames: forward(frame)
+                        if terminal.frames:
+                            for frame in terminal.frames: forward(frame)
+                        else:
+                            if sent or terminal.outcome != "failed" or not terminal.code:
+                                raise InferenceResponseError('response_stream')
+                            status, code, message = next((detail for detail in UPSTREAM_ERRORS.values()
+                                if detail[1] == terminal.code),
+                                (502, 'INFERENCE_PROVIDER_FAILED', 'The upstream model request failed.'))
+                            phase = "publish"
+                            self.error(status, public_error=(code, message))
                         if terminal.has_tools: activity.advance(receipt, "publishing", publication="sent")
-                        outcome, usage = terminal.outcome, terminal.usage
-                        if outcome == 'incomplete': settlement = 'provider_terminal_rejected'
+                        outcome = terminal.outcome
                         if terminal.code: terminal_error = ("upstream", "response_check", terminal.code)
                     elif buffered:
                         chunks = []; total = 0
                         while True:
-                            chunk = read_reply_chunk(response, deadline, limit - total)
+                            chunk = read_reply_chunk(response, deadline, limit - total, self.connection)
                             if not chunk: break
                             total += len(chunk)
                             if total > limit:
                                 raise InferenceResponseError('response_body_limit', size=total, limit=limit)
                             chunks.append(chunk)
-                        if length is not None and total != length: raise HTTPException('truncated upstream body')
+                        if length is not None and total != length: raise IncompleteRead(b'')
                         phase = "response_check"
                         activity.advance(receipt, "checking_reply")
                         try:
-                            document = json.loads(b"".join(chunks))
-                            if not isinstance(document, dict): raise ValueError()
+                            document = strict_object(b"".join(chunks).decode('utf-8-sig'))
                         except (ValueError, RecursionError) as exc:
                             raise InferenceResponseError('response_json') from exc
                         if chat or document.get('object') == 'response' and document.get('status') == 'failed':
@@ -1085,7 +1151,8 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                                 if timing: timing.terminal = True
                                 raise InferenceResponseError(reason, terminal_usage=document.get('usage'))
                             raise InferenceResponseError('response_stream')
-                        usage = document.get("usage")
+                        if document.get('status') == 'completed' and has_completion_blocker(document):
+                            raise InferenceResponseError('response_stream')
                         try:
                             native_output(document, native_allowed, row.get('parallel_tool_calls', True))
                         except (ValueError, AttributeError, TypeError) as exc:
@@ -1103,6 +1170,7 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                         except (ValueError, TypeError, RecursionError) as exc:
                             raise InferenceResponseError('response_stream') from exc
                         if timing: timing.terminal = True
+                        usage_settlement = ('transport_completed', document.get('usage'))
                         phase = "publish"
                         has_tools = any(item.get('type') == 'function_call' for item in document['output'])
                         activity.advance(receipt, "publishing", publication="possible" if has_tools else "none")
@@ -1121,7 +1189,7 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                         total = 0; capture = bytearray()
                         while True:
                             phase = "provider_read"
-                            chunk = read_reply_chunk(response, deadline, limit - total)
+                            chunk = read_reply_chunk(response, deadline, limit - total, self.connection)
                             if not chunk: break
                             total += len(chunk)
                             if total > limit:
@@ -1131,20 +1199,19 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                             if total == len(chunk): activity.advance(receipt, "streaming", publication="possible")
                             self.wfile.write(chunk); self.wfile.flush()
                         phase = "provider_read"
-                        if length is not None and total != length: raise HTTPException('truncated upstream body')
+                        if length is not None and total != length: raise IncompleteRead(b'')
                         activity.advance(receipt, "checking_reply")
                         phase = "response_check"
                         parsed = passthrough_terminal(capture, content_type.partition(';')[0].strip().lower() == 'text/event-stream')
                         if parsed is not None:
                             if timing: timing.terminal = True
                             outcome, usage, code = parsed
-                            if outcome == 'incomplete': settlement = 'provider_terminal_rejected'
+                            if outcome in ('completed', 'incomplete'):
+                                status = 'transport_completed' if outcome == 'completed' else 'provider_terminal_rejected'
+                                usage_settlement = (status, usage)
                             if code: terminal_error = ("upstream", phase, code)
                         else:
                             terminal_error = ("protocol", "response_check", "INFERENCE_TERMINAL_MISSING_OR_INVALID")
-                if outcome in ("completed", "incomplete"):
-                    measured = ledger.settle(receipt, settlement, usage)
-                    if timing: timing.account(measured, usage)
             except InferenceContextBytes as exc:
                 capture_request_failure(exc, phase, receipt, started)
                 self.error(413)
@@ -1169,12 +1236,8 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                 if guarded and sent and exc.reason == 'response_stream':
                     outcome, terminal_error = "outcome_unknown", ("protocol", phase, "INFERENCE_TERMINAL_MISSING_OR_INVALID")
                 capture_request_failure(exc, phase, receipt, started, run_id=scope.get("run"))
-                if receipt and exc.terminal_usage is not None:
-                    try:
-                        measured = ledger.settle(receipt, 'provider_terminal_rejected', exc.terminal_usage)
-                        if timing: timing.account(measured, exc.terminal_usage)
-                    except sqlite3.Error as accounting_error:
-                        capture_request_failure(accounting_error, phase, receipt, started, run_id=scope.get("run"))
+                if exc.terminal_usage is not None:
+                    usage_settlement = ('provider_terminal_rejected', exc.terminal_usage)
                 if not sent:
                     if phase == "request" and exc.reason in {"continuation_invalid", "continuation_missing", "continuation_unavailable"}:
                         self.error(422, public_error=("INFERENCE_REQUEST_INVALID",
@@ -1194,9 +1257,16 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                 if receipt and not dispatched: ledger.settle(receipt, "dispatch_rejected_not_sent")
                 capture_request_failure(exc, exc.stage, receipt, started, run_id=scope.get("run"), upstream_reason="timeout")
                 if not sent: self.upstream_error("timeout")
+            except (IncompleteRead, ssl.SSLEOFError) as exc:
+                if isinstance(exc, IncompleteRead) or phase == "provider_read":
+                    outcome, terminal_error = "outcome_unknown", ("protocol", phase, "INFERENCE_TERMINAL_MISSING_OR_INVALID")
+                else:
+                    outcome, terminal_error = "failed", ("upstream", phase, UPSTREAM_ERRORS['unavailable'][1])
+                capture_request_failure(exc, phase, receipt, started, run_id=scope.get("run"))
+                if not sent: self.upstream_error("unavailable")
             except urllib.error.HTTPError as exc:
                 with exc:
-                    reason = upstream_failure(exc.code, read_upstream_error(exc) if exc.code in (400, 413, 422, 429) else None)
+                    reason = upstream_failure(exc.code, read_upstream_error(exc) if exc.code in ERROR_BODY_STATUSES else None)
                 outcome = "failed" if reason in ('timeout', 'unavailable') else "rejected"
                 terminal_error = ("upstream", phase, UPSTREAM_ERRORS[reason][1])
                 capture_request_failure(exc, phase, receipt, started, exc.code, run_id=scope.get('run'),
@@ -1242,9 +1312,17 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                 capture_request_failure(exc, phase, receipt, started, run_id=scope.get('run'))
                 capture_local_error(exc)
                 if not sent: self.error(503 if isinstance(exc, (OSError, sqlite3.Error)) else 403)
-                # Ambiguous calls keep their reservation. Never retry model/tool effects here.
+                # Never retry model/tool effects here.
             finally:
                 try:
+                    # Verified provider usage is independent of whether the client received the reply.
+                    if receipt and usage_settlement is not None:
+                        status, usage = usage_settlement
+                        try:
+                            measured = ledger.settle(receipt, status, usage)
+                            if timing: timing.account(measured, usage)
+                        except sqlite3.Error as exc:
+                            capture_request_failure(exc, "usage_store", receipt, started, run_id=scope.get("run"))
                     if receipt: activity.finish(token[7:], receipt, outcome, terminal_error)
                 except sqlite3.Error as exc:
                     capture_request_failure(exc, "receipt_store", receipt, started, run_id=scope.get("run"))

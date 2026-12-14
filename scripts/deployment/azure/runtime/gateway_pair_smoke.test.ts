@@ -14,7 +14,8 @@ it.each(["missing", "v1", "v2", "v2-drain-timeout", "v2-completed-without-codex"
   "December timeout through the packaged worker: %s", async (mode) => {
   const report = JSON.parse(readFileSync(process.env.ROST_GATEWAY_SMOKE_REPORT!, "utf8"));
   expect(report.schema).toBe("rost/gateway-status-smoke/v1");
-  expect(report.samples.map(({ elapsedMs, status }) => [elapsedMs, status.remainingMs])).toEqual([
+  expect(report.samples.map(({ elapsedMs, status }: { elapsedMs: number; status: { remainingMs: number } }) =>
+    [elapsedMs, status.remainingMs])).toEqual([
     [0, 300_000], [180_000, 120_000], [300_000, 0],
   ]);
   expect([report.httpStatus, report.errorCode, report.upstreamRequests]).toEqual([504, "INFERENCE_MODEL_WAIT_EXPIRED", 1]);
@@ -24,6 +25,8 @@ it.each(["missing", "v1", "v2", "v2-drain-timeout", "v2-completed-without-codex"
   const versioned = mode.startsWith("v2");
   const supervisorSilent = ["v2-drain-timeout", "v2-completed-without-codex", "v2-foreign"].includes(mode);
   const receipt = report.v2Terminal;
+  const nativeTerminal = { method: "turn/completed", params: { threadId: "fixture-thread",
+    turn: { id: "fixture-turn", status: "failed", error: { code: report.errorCode } } } };
   const statusPaths: string[] = [];
   const fetcher = vi.fn(async (url: string, init: RequestInit) => {
     const elapsed = performance.now();
@@ -52,7 +55,7 @@ it.each(["missing", "v1", "v2", "v2-drain-timeout", "v2-completed-without-codex"
     expect(new URL(url).origin).toBe(supervisor);
     if (init.method === "POST") return Response.json({ id: "a".repeat(36) });
     if (init.method === "DELETE") return Response.json({ closed: true });
-    const events = elapsed < 300_000 || supervisorSilent ? [] : [{ sequence: 1, message: { code: report.errorCode } }];
+    const events = elapsed < 300_000 || supervisorSilent ? [] : [{ sequence: 1, message: nativeTerminal }];
     return Response.json({ events, closed: events.length > 0 });
   });
   const runtime = await openComputerRuntime(supervisor, "fixture-supervisor",
@@ -63,13 +66,16 @@ it.each(["missing", "v1", "v2", "v2-drain-timeout", "v2-completed-without-codex"
   const messages: unknown[] = [];
   let settledAt = -1;
   const outcome = (async () => {
-    for await (const message of runtime.messages) messages.push(message);
+    for await (const message of runtime.messages) {
+      messages.push(message);
+      if (message.method === "turn/completed") break;
+    }
   })().catch((error: unknown) => error).finally(() => { settledAt = performance.now(); });
   await vi.advanceTimersByTimeAsync(311_000);
   if (mode === "v1" || mode === "v2") {
     expect(await outcome).toBeUndefined();
     expect(settledAt).toBe(300_000);
-    expect(messages).toEqual([{ [managedModelPhase]: "waiting_provider" }, { code: report.errorCode }]);
+    expect(messages).toEqual([{ [managedModelPhase]: "waiting_provider" }, nativeTerminal]);
   } else if (supervisorSilent) {
     const expected = mode === "v2-completed-without-codex" ? "ROST_RUNTIME_STREAM_IDLE" : "ROST_RUNTIME_MODEL_WAIT_EXPIRED";
     expect(await outcome).toMatchObject({ message: expect.stringContaining(expected) });

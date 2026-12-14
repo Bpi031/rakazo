@@ -5,6 +5,7 @@ import uuid
 
 from .errors import InferenceImageError, InferenceResponseError
 from .images import inline_image
+from .responses import strict_object
 
 
 def chat_text(value, kinds=('input_text', 'output_text', 'text')):
@@ -252,7 +253,7 @@ def requesty_chat_response(document, *, upstream_model=''):
                     or not all('!' <= char <= '~' for char in signature)):
                 raise InferenceResponseError('chat_tool_call')
         try:
-            if not isinstance(json.loads(call['function']['arguments']), dict): raise ValueError()
+            strict_object(call['function']['arguments'])
         except (ValueError, RecursionError) as exc:
             raise InferenceResponseError('chat_tool_arguments') from exc
         ids.add(call['id'])

@@ -105,6 +105,14 @@ it.each([
   expect(result.details).not.toContain("private diagnostic");
   expect(result.recovery).toBeUndefined();
 });
+it("warns not to repeat work when delivery of a completed tool result is unconfirmed", () => {
+  const result = normalizeRunError("ROST_TOOL_DELIVERY_UNKNOWN: private diagnostic");
+  expect(result.summary).toBe("Rakazo could not confirm that Codex received a tool result.");
+  expect(result.details).toContain("The tool may already have run.");
+  expect(result.details).toContain("No automatic retry");
+  expect(result.details).not.toContain("private diagnostic");
+  expect(result.recovery).toBeUndefined();
+});
 it.each([
   "Computer runtime request failed: 409",
   "Computer runtime request failed: 503",
@@ -155,4 +163,10 @@ it.each([
   expect(result.summary).toBe(summary);
   expect(result.details).toContain("No automatic retry");
   expect(result.details).not.toContain("private diagnostic");
+});
+it("describes ambiguous steering without exposing the underlying transport error", () => {
+  expect(normalizeRunError("ROST_STEERING_DELIVERY_UNKNOWN: private diagnostic")).toMatchObject({
+    summary: "Rakazo could not confirm that Codex received your follow-up.",
+    details: expect.stringContaining("Rakazo did not resend it"),
+  });
 });

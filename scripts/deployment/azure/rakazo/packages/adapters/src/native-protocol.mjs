@@ -5,7 +5,7 @@ export const digestNative = (v) => createHash("sha256").update(JSON.stringify(v)
 export function boundedCapabilities(models, skills, requirements) {
   if (!Array.isArray(models?.data) || models.data.length > 100 || !Array.isArray(skills?.data) || skills.data.length > 8)
     throw new Error("Native capability response is incompatible");
-  return { protocol: "0.144.5", models: models.data.map(m => ({ id: String(m.id ?? m.model).slice(0,128), efforts: (m.supportedReasoningEfforts ?? []).slice(0,8).map(e => String(e.reasoningEffort).slice(0,20)), inputModalities: (m.inputModalities ?? []).filter(s => ["text","image"].includes(s)) })),
+  return { protocol: "0.177.3", models: models.data.map(m => ({ id: String(m.id ?? m.model).slice(0,128), efforts: (m.supportedReasoningEfforts ?? []).slice(0,8).map(e => String(e.reasoningEffort).slice(0,20)), inputModalities: (m.inputModalities ?? []).filter(s => ["text","image"].includes(s)) })),
     skills: skills.data.flatMap(c => (c.skills ?? []).slice(0,64).map(s => ({ name: String(s.name).slice(0,100), description: String(s.description ?? '').slice(0,300), enabled: s.enabled === true }))).slice(0,64),
     requirementsPresent: requirements?.requirements != null,
     qualifiedByOperator: false };

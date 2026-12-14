@@ -9,6 +9,7 @@ import re
 
 LINE_END = re.compile(rb"\r\n|[\r\n]")
 UTF8_BOM = b"\xef\xbb\xbf"
+LONE_SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 
 class SSEDecoder:
@@ -21,7 +22,7 @@ class SSEDecoder:
         self.strict_utf8 = strict_utf8
         self.line = bytearray()
         self.data = bytearray()
-        self.event = b""
+        self.event = None
         self.event_bytes = 0
         self.first_line = True
         self.skip_lf = False
@@ -52,8 +53,8 @@ class SSEDecoder:
             line = line.removeprefix(UTF8_BOM)
             self.first_line = False
         if not line:
-            frame = (self.event, bytes(self.data[:-1])) if self.data else None
-            self.event = b""
+            frame = (self.event or b"", bytes(self.data[:-1])) if self.data else None
+            self.event = None
             self.data.clear()
             self.event_bytes = 0
             return frame
@@ -72,11 +73,14 @@ class SSEDecoder:
         return None
 
     def finish(self):
-        # No implicit event at EOF: a partial data frame is not a terminal reply.
+        # SSE discards unfinished events at EOF. We also reject their terminal evidence.
         line = bytes(self.line)
         if self.first_line:
             line = line.removeprefix(UTF8_BOM)
-        if self.data or line.partition(b":")[0] == b"data":
+        name, colon, _ = line.partition(b":")
+        open_field = name and any(name == field or not colon and field.startswith(name)
+                                  for field in (b"data", b"event"))
+        if self.data or self.event is not None or open_field:
             raise ValueError("incomplete SSE frame")
         if self.strict_utf8:
             line.decode("utf-8")
@@ -86,7 +90,20 @@ class GuardedStreamError(ValueError):
     """No held item is publishable when the upstream stream fails validation."""
 
 
-def strict_object(raw):
+def check_unicode(value):
+    if isinstance(value, str):
+        if LONE_SURROGATE.search(value):
+            raise ValueError("invalid Unicode in Responses JSON")
+    elif isinstance(value, dict):
+        for key, entry in value.items():
+            check_unicode(key)
+            check_unicode(entry)
+    elif isinstance(value, list):
+        for entry in value:
+            check_unicode(entry)
+
+
+def strict_object(raw: bytes | str):
     def unique(pairs):
         value = dict(pairs)
         if len(value) != len(pairs): raise ValueError("repeated key")
@@ -100,8 +117,11 @@ def strict_object(raw):
         if not math.isfinite(value): raise ValueError("nonfinite JSON")
         return value
 
-    value = json.loads(raw, object_pairs_hook=unique, parse_constant=reject_constant, parse_float=finite_float)
+    # json.loads(bytes) would also accept UTF-16/32, even inside an SSE data field.
+    text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+    value = json.loads(text, object_pairs_hook=unique, parse_constant=reject_constant, parse_float=finite_float)
     if not isinstance(value, dict): raise ValueError("expected an object")
+    check_unicode(value)
     return value
 
 
@@ -112,6 +132,16 @@ def require(condition):
 
 def identity(value):
     return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value) is not None
+
+
+def is_responses_error(value):
+    return (isinstance(value.get("message"), str) and
+            all(value.get(key) is None or isinstance(value[key], str) for key in ("code", "param")) and
+            type(value.get("sequence_number")) is int and value["sequence_number"] >= 0)
+
+
+def has_completion_blocker(response):
+    return response.get("error") is not None or response.get("incomplete_details") is not None
 
 
 def sse_event(kind, seq, **fields):
@@ -180,6 +210,7 @@ class GuardedResponses:
         self.finished = False
         self.rejected = False
         self.has_tools = False
+        self.refused = False
         self.pending = []
         self.read_bytes = self.hold_bytes = self.write_bytes = 0
         self.max_read, self.max_hold, self.max_write = max_read, max_hold, max_write
@@ -203,8 +234,8 @@ class GuardedResponses:
                 self.seq = seq
                 fields = self.accept(kind, document)
                 if self.on_progress is not None and kind not in ("response.created", "response.in_progress"):
-                    self.on_progress(terminal=kind in self.terminals)
-                if fields is not None:
+                    self.on_progress(terminal=kind == "error" or kind in self.terminals)
+                if fields is not None and not self.refused:
                     frame = sse_event(kind, seq, **fields)
                     self.write_bytes += len(frame)
                     require(self.write_bytes <= self.max_write)
@@ -227,6 +258,16 @@ class GuardedResponses:
         return result
 
     def accept(self, kind, value):
+        if kind == "error":
+            require(is_responses_error(value))
+            if self.response_id is None:
+                # No response identity was issued. The handler can still send a typed HTTP error.
+                self.state = ("failed", None, self.upstream_error_code(value), None)
+            else:
+                require(value.get("response_id", self.response_id) == self.response_id)
+                self.accept_terminal("response.failed", {"id": self.response_id, "model": self.model,
+                    "status": "failed", "object": "response", "error": value})
+            return None
         if kind == "response.created":
             require(self.response_id is None)
             response = self.response(value.get("response"), "in_progress")
@@ -269,7 +310,7 @@ class GuardedResponses:
             if item.get("phase"): start["phase"] = item["phase"]
         elif kind == "function_call":
             name, call = item.get("name"), item.get("call_id")
-            require(identity(name) and name in self.allowed and identity(call) and call not in self.calls and
+            require(item.get("namespace") is None and identity(name) and name in self.allowed and identity(call) and call not in self.calls and
                     item.get("arguments") == "" and (self.parallel or not self.has_tools))
             self.calls.add(call)
             self.has_tools = True
@@ -308,6 +349,9 @@ class GuardedResponses:
             state = Part(part["type"])
             self.check_part(state, part)
             item.parts.append(state)
+            if state.kind == "refusal":
+                # Codex treats a completed envelope with a refusal part as success.
+                self.refused = True
             return {"content_index": index, "part": state.value()}
         require(index < len(item.parts))
         state = item.parts[index]
@@ -343,8 +387,8 @@ class GuardedResponses:
             for observed, part in zip(state.parts, parts): self.check_part(observed, part)
             wire = {**start, "status": "completed", "content": [part.value() for part in state.parts]}
         elif kind == "function_call":
-            require(state.arguments_done and item.get("name") == start["name"] and item.get("call_id") == start["call_id"] and
-                    item.get("arguments") == "".join(state.arguments))
+            require(item.get("namespace") is None and state.arguments_done and item.get("name") == start["name"] and
+                    item.get("call_id") == start["call_id"] and item.get("arguments") == "".join(state.arguments))
             wire = {**start, "status": "completed", "arguments": item["arguments"]}
         else:
             require(isinstance(item.get("encrypted_content"), str) and item["encrypted_content"])
@@ -360,18 +404,25 @@ class GuardedResponses:
         require(response["id"] == self.response_id)
         code = usage = None
         if outcome == "completed":
-            require(not value.get("error") and value.get("output") == [item.final for item in self.items] and
+            require(not has_completion_blocker(value) and value.get("output") == [item.final for item in self.items] and
                     all(item.final is not None for item in self.items) and
-                    (not self.has_tools or not any(part.kind == "refusal" for item in self.items for part in item.parts)))
-            response["output"] = [item.wire for item in self.items]
-            if type(value.get("end_turn")) is bool: response["end_turn"] = value["end_turn"]
+                    not (self.has_tools and self.refused))
+            if self.refused:
+                require(any(part.kind == "refusal" and "".join(part.pieces).strip()
+                            for item in self.items for part in item.parts))
+                outcome, kind, code = "incomplete", "response.failed", "INFERENCE_RESPONSE_FILTERED"
+                response.update(status="failed", error={"code": code,
+                    "message": f"{code}: The model service did not deliver a complete reply."})
+            else:
+                response["output"] = [item.wire for item in self.items]
+                if type(value.get("end_turn")) is bool: response["end_turn"] = value["end_turn"]
         elif outcome == "failed":
             code = self.upstream_error_code(value.get("error"))
             response["error"] = {"code": code, "message": f"{code}: The upstream model request failed."}
         elif outcome == "incomplete":
             details = value.get("incomplete_details")
             reason = details.get("reason") if isinstance(details, dict) else None
-            require(reason in ("max_output_tokens", "content_filter") and not value.get("error"))
+            require(reason in ("max_output_tokens", "content_filter") and value.get("error") is None)
             code = "INFERENCE_OUTPUT_LIMIT" if reason == "max_output_tokens" else "INFERENCE_RESPONSE_FILTERED"
             response["incomplete_details"] = {"reason": reason}
         else:
@@ -393,7 +444,8 @@ class GuardedResponses:
         complete = outcome == "completed"
         suffix = tuple(self.pending) if complete else ()
         self.pending.clear()
-        return GuardedTerminal(outcome, usage, code, complete and self.has_tools, (*suffix, terminal))
+        return GuardedTerminal(outcome, usage, code, complete and self.has_tools,
+                               (*suffix, terminal) if terminal is not None else ())
 
 
 def clean_usage(value, cache_fields):

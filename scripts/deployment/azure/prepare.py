@@ -19,7 +19,25 @@ RAKAZO_COMMIT = "6191ad23ac2760687bb74ba23da9af9b276fc20e"
 INTEGRATED_CNL_PREVIEWS = {"4dcce6872dbb3a296301569a52c29185ffcd9a76"}
 INTEGRATED_CNL_PATCH = "rakazo-preview-cnl-integrated.patch"
 PREVIEW_STATUS_PATCH = "rakazo-preview-gateway-status.patch"
-PREVIEW_STATUS_MODULE = "rakazo-preview/codex-gateway-status.mjs"
+PREVIEW_CODEX_PATCH = "rakazo-preview-codex-0177.patch"
+PREVIEW_STATUS_MODULE = "packages/adapters/src/codex-gateway-status.mjs"
+PREVIEW_GATEWAY_RUNTIME_SOURCES = (
+    "infra/sandboxes/supervisor/src/codex-sessions.mjs",
+    "packages/adapter-kit/src/types.ts",
+    "packages/adapters/package.json",
+    "packages/adapters/src/codex-protocol.mjs",
+    "packages/adapters/src/codex-transport.d.mts",
+    "packages/adapters/src/codex-transport.mjs",
+    "packages/adapters/src/providers/cli-model/claude-code/cli.ts",
+    "packages/adapters/src/providers/cli-model/claude-code/sessions.ts",
+    "packages/adapters/src/providers/cli-model/claude-code/stream.ts",
+    "packages/adapters/src/runs/turn/run-model-turn.ts",
+    "packages/contracts/src/threads/events.ts",
+    "packages/core/src/runs/native-run-error.ts",
+    "packages/db/src/index.ts",
+    "packages/db/src/threads/thread-steering.ts",
+    "pnpm-lock.yaml",
+)
 SOURCE_DIRS = {"rost", "rostc", "rost-domain", "rost-relax-ledger", "rost-cp-sat", "rost-mcp", "rost-lsp", "solver", "rost-io"}
 GUROBI_LAYOUTS = {"13.0.3": ("1303", "130"), "14.0.0": ("1400", "140")}
 PREVIEW_TOOLS = {"rost", "rostc", "roster-solve"}
@@ -57,8 +75,9 @@ def template_fingerprint(rost_source=None):
                  "requirements-office.lock", "requirements-solver.lock", "requirements-solver-14.lock"):
         result[name] = digest(HERE / name)
     result["tools/gateway_owned_recovery_smoke.py"] = digest(ROOT / "tools/gateway_owned_recovery_smoke.py")
-    for name in (PREVIEW_STATUS_PATCH, PREVIEW_STATUS_MODULE, INTEGRATED_CNL_PATCH):
+    for name in (PREVIEW_STATUS_PATCH, PREVIEW_CODEX_PATCH, INTEGRATED_CNL_PATCH):
         result[name] = digest(HERE / name)
+    result[PREVIEW_STATUS_MODULE] = digest(ROOT / PREVIEW_STATUS_MODULE)
     return result
 
 
@@ -196,12 +215,23 @@ def export_preview_rakazo(repo, revision, tree):
 
 
 def apply_preview_gateway_status(tree):
-    patch, source = HERE / PREVIEW_STATUS_PATCH, HERE / PREVIEW_STATUS_MODULE
+    patch, source = HERE / PREVIEW_STATUS_PATCH, ROOT / PREVIEW_STATUS_MODULE
     module = tree / "packages/adapters/src" / source.name
     if module.exists() or module.is_symlink():
         raise ValueError("preview fork already owns a gateway status module; review the patch before rebuilding")
     apply_preview_patch(tree, patch)
     shutil.copyfile(source, module)
+    for name in PREVIEW_GATEWAY_RUNTIME_SOURCES:
+        expected = (ROOT / name).read_bytes()
+        actual = tree / name
+        if name == "packages/adapters/src/codex-protocol.mjs":
+            # Gateway refreshes still use the frozen computer. Full previews apply
+            # their separate version patch after this compatibility overlay.
+            expected, count = re.subn(rb'protocol: "[0-9]+\.[0-9]+\.[0-9]+"', b'protocol: "0.144.5"', expected)
+            if count != 1:
+                raise ValueError("expected a single managed Codex protocol pin")
+        if not actual.is_file() or actual.is_symlink() or actual.read_bytes() != expected:
+            raise ValueError(f"frozen gateway runtime differs from the reviewed source: {name}")
 
 
 def refresh_gateway_context(out, source, build_report, expected_report_sha, rakazo, revision):
@@ -250,7 +280,7 @@ def refresh_gateway_context(out, source, build_report, expected_report_sha, raka
     worker = "rakazo/packages/adapters/src/codex-transport.mjs"
     status = f"rakazo/packages/adapters/src/{Path(PREVIEW_STATUS_MODULE).name}"
     cnl_patch = preview_cnl_patch(revision)
-    checked_inputs = [*overlays.values(), cnl_patch, HERE / PREVIEW_STATUS_PATCH, HERE / PREVIEW_STATUS_MODULE, Path(__file__)]
+    checked_inputs = [*overlays.values(), cnl_patch, HERE / PREVIEW_STATUS_PATCH, ROOT / PREVIEW_STATUS_MODULE, Path(__file__)]
     if any(path.is_symlink() or not path.is_file() for path in checked_inputs) or not (gateway / "qualification.py").is_file():
         raise ValueError("the gateway refresh requires reviewed regular template files")
     stamps = {path: digest(path) for path in checked_inputs}
@@ -340,6 +370,8 @@ def prepare(out, archive, rakazo, *, rost_source, rost_preview=None, rost_previe
             overlay = preview_cnl_patch(revision)
             apply_preview_patch(out / "rakazo", overlay)
             apply_preview_gateway_status(out / "rakazo")
+            # A gateway-only refresh retains its old computer and protocol version.
+            apply_preview_patch(out / "rakazo", HERE / PREVIEW_CODEX_PATCH)
             native_files = installer(archive, out / "gurobi", "14.0.0")
             manifest = {"rost_commit": evidence["source_commit"], "rost_version": evidence["version"],
                         "rost_preview_sha256": rost_preview_sha256, "rost_source_bundle_sha256": bundle_sha,

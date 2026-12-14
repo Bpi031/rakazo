@@ -30,10 +30,13 @@ class ResponsesFramingTests(unittest.TestCase):
                 self.assertEqual(frames([payload[:offset], b"", payload[offset:]]), expected)
 
     def test_incomplete_frame_is_never_completed_by_eof(self):
-        for payload in (b"data", b"data: partial", b"data: partial\n", b"data: partial\r\n"):
+        for payload in (b"d", b"dat", b"data", b"data: partial", b"data: partial\n", b"data: partial\r\n",
+                        b"ev", b"event", b"event: response.failed", b"event: response.failed\n",
+                        b"event:\r", b"event: response.failed\r\ndat"):
             with self.subTest(payload=payload), self.assertRaisesRegex(ValueError, "incomplete SSE frame"):
                 frames([payload])
         self.assertEqual(frames([b": no data\r\n\r", b"\nretry: 1000"]), [])
+        self.assertEqual(frames([b"event: ignored\n\n: heartbeat\ndata-extra: ignored"]), [])
         self.assertEqual(frames([b"data\n\n"]), [(b"", b"")])
 
     def test_enforces_byte_allowance_across_chunks_and_lines(self):
@@ -83,6 +86,11 @@ def message_events(index, text="ordinary text", kind="output_text"):
 
 def encode(events, start=0):
     return b"".join(sse_event(kind, seq, **fields) for seq, (kind, fields) in enumerate(events, start))
+
+
+def wrong_encoding(event, encoding):
+    heading, delimiter, payload = event.partition(b"data: ")
+    return heading + delimiter + payload.rstrip(b"\n").decode("utf-8").encode(encoding) + b"\n\n"
 
 
 class GuardedResponsesTests(unittest.TestCase):
@@ -163,6 +171,55 @@ class GuardedResponsesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(adapter.feed(encode(call_events(1)[1], 5)))
 
+    def test_utf8_sse_cannot_switch_json_encoding_to_release_tools(self):
+        for encoding in ("utf-16le", "utf-16be", "utf-32le"):
+            with self.subTest(encoding=encoding):
+                adapter = self.start()
+                call, events = call_events(0)
+                self.assertEqual(list(adapter.feed(encode(events, 1))), [])
+                terminal = sse_event("response.completed", 5, response=response("completed", [call]))
+                with self.assertRaises(ValueError):
+                    list(adapter.feed(wrong_encoding(terminal, encoding)))
+                with self.assertRaises(ValueError):
+                    adapter.finish()
+
+    def test_lone_surrogates_in_messages_or_nested_tool_arguments_cannot_release_tools(self):
+        for content in (message_events(1, "bad \ud800 text"),
+                        call_events(1, arguments=r'{"paths":[{"path":"bad \udc00 path"}]}'),
+                        call_events(1, arguments=r'{"metadata":[{"\ud800":0}]}')):
+            with self.subTest(kind=content[0]["type"]):
+                adapter = self.start()
+                _, first = call_events(0)
+                self.assertEqual(list(adapter.feed(encode(first, 1))), [])
+                with self.assertRaises(ValueError):
+                    list(adapter.feed(encode(content[1], 5)))
+                with self.assertRaises(ValueError):
+                    adapter.finish()
+
+    def test_valid_escaped_unicode_surrogate_pairs_preserve_tool_arguments(self):
+        adapter = self.start()
+        tool, events = call_events(0, arguments=r'{"path":"\u53f0\u5317\ud83d\ude80"}')
+        self.assertEqual(list(adapter.feed(encode(events, 1))), [])
+        self.assertEqual(list(adapter.feed(sse_event("response.completed", 5, response=response("completed", [tool])))), [])
+        terminal = adapter.finish()
+        self.assertEqual((terminal.outcome, terminal.has_tools), ("completed", True))
+        payloads = [json.loads(payload) for _, payload in frames(terminal.frames)]
+        arguments = payloads[-1]["response"]["output"][0]["arguments"]
+        self.assertEqual(arguments, tool["arguments"])
+        self.assertEqual(json.loads(arguments)["path"], "\u53f0\u5317\U0001f680")
+
+    def test_tool_namespace_cannot_be_reinterpreted_as_an_allowed_flat_tool(self):
+        for index in (0, 3):
+            with self.subTest(event_index=index):
+                adapter = self.start()
+                _, events = call_events(0)
+                kind, frame = events[index]
+                events[index] = (kind, {**frame, "item": {**frame["item"], "namespace": "message_user"}})
+                emitted = []
+                with self.assertRaises(ValueError):
+                    emitted.extend(adapter.feed(encode(events, 1)))
+                self.assertEqual(emitted, [])
+
     def test_failure_incomplete_or_cancelled_discards_the_suffix_and_sanitizes_payload(self):
         for status, fields in (("failed", {"error": {"message": "private provider bytes"}}),
                                ("cancelled", {}), ("incomplete", {"incomplete_details": {"reason": "max_output_tokens"}})):
@@ -199,11 +256,19 @@ class GuardedResponsesTests(unittest.TestCase):
             list(adapter.feed(encode(call_events(0)[1], 1)))
         adapter = self.start()
         refusal, text = message_events(0, "Declined", "refusal")
-        list(adapter.feed(encode(text, 1)))
+        visible = b"".join(adapter.feed(encode(text, 1)))
+        self.assertNotIn(b"Declined", visible)
         call, tool = call_events(1)
-        list(adapter.feed(encode(tool, 7)))
+        self.assertEqual(list(adapter.feed(encode(tool, 7))), [])
         with self.assertRaises(ValueError):
             list(adapter.feed(sse_event("response.completed", 11, response=response("completed", [refusal, call]))))
+
+    def test_empty_refusal_parts_are_not_verified_refusals(self):
+        adapter = self.start()
+        refusal, frames = message_events(0, "", "refusal")
+        list(adapter.feed(encode(frames, 1)))
+        with self.assertRaises(ValueError):
+            list(adapter.feed(sse_event("response.completed", 7, response=response("completed", [refusal]))))
 
 
 if __name__ == "__main__":

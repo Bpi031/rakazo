@@ -1,10 +1,10 @@
-"""Single-attempt, deadline-bound HTTPS transport for guarded Responses routes."""
+"""HTTPS transports for guarded Responses and legacy compatibility routes."""
 from __future__ import annotations
 
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 import errno
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPException, HTTPResponse, HTTPSConnection, IncompleteRead, LineTooLong
 import io
 import select
 import socket
@@ -13,10 +13,15 @@ import threading
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, build_opener
 
 
 POLL_SECONDS = 0.05
 DNS_SLOTS = threading.BoundedSemaphore(4)
+ERROR_BODY_STATUSES = frozenset((400, 413, 422, 429))
+MAX_ERROR_BODY = 16384
+MAX_TRAILER_BYTES = 65536
+MAX_TRAILERS = 100
 
 
 @dataclass(frozen=True)
@@ -155,7 +160,8 @@ def _dial_tls(host, port, watch):
                 status = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
             if status: raise OSError(status, "upstream connect failed")
             sock.settimeout(watch.check())
-            wire = context.wrap_socket(sock, server_hostname=host, do_handshake_on_connect=False)
+            wire = context.wrap_socket(sock, server_hostname=host, do_handshake_on_connect=False,
+                                       suppress_ragged_eofs=False)
             watch.attach(wire)
             wire.do_handshake()
             watch.check()
@@ -170,7 +176,25 @@ def _dial_tls(host, port, watch):
     raise last or OSError("upstream host has no usable address")
 
 
+class _CompleteChunkedResponse(HTTPResponse):
+    def _read_and_discard_trailer(self):
+        # http.client otherwise accepts EOF in lieu of the final empty line.
+        remaining = MAX_TRAILER_BYTES
+        for _ in range(MAX_TRAILERS + 1):
+            line = self.fp.readline(remaining + 1)
+            if len(line) > remaining:
+                raise LineTooLong("chunked trailer section")
+            if not line.endswith(b"\n"):
+                raise IncompleteRead(b"")
+            if line in (b"\r\n", b"\n"):
+                return
+            remaining -= len(line)
+        raise HTTPException("too many chunked trailers")
+
+
 class _OneConnection(HTTPConnection):
+    response_class = _CompleteChunkedResponse
+
     def connect(self):
         raise OSError("upstream socket is closed; no automatic reconnect")
 
@@ -197,6 +221,58 @@ class Reply:
         self.watch.check(prune_peer=True)
 
 
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+@contextmanager
+def open_legacy(request, *, absolute, timeout, peer, opener_factory=build_opener):
+    """Keep urllib's proxy and TLS behavior, but interrupt a stalled HTTP exchange."""
+    with ExitStack() as cleanup:
+        watch = _Watch(absolute, peer)
+        watching = False
+
+        class Connection(HTTPSConnection):
+            response_class = _CompleteChunkedResponse
+
+            def connect(self):
+                nonlocal watching
+                if watching:
+                    raise OSError("upstream socket is closed; no automatic reconnect")
+                super().connect()
+                # Keep urllib's TLS and proxy setup, but do not treat a lost TLS close as EOF.
+                if isinstance(self.sock, ssl.SSLSocket):
+                    self.sock.suppress_ragged_eofs = False
+                cleanup.enter_context(watch)
+                watching = True
+                watch.attach(self.sock)
+
+        class Handler(HTTPSHandler):
+            def https_open(self, req):
+                return self.do_open(Connection, req, context=self._context)
+
+        opener = opener_factory(_NoRedirect(), Handler())
+        try:
+            try:
+                with opener.open(request, timeout=timeout) as response:
+                    if watching: watch.check(prune_peer=True)
+                    yield response
+            except HTTPError as error:
+                if not watching: raise
+                # The caller maps provider errors after the connection has been released.
+                with error:
+                    try:
+                        raw = error.read(MAX_ERROR_BODY + 1) if error.code in ERROR_BODY_STATUSES else b""
+                    except (OSError, HTTPException):
+                        raw = b""
+                    watch.check(prune_peer=True)
+                    raise HTTPError(error.url, error.code, error.msg, error.headers, io.BytesIO(raw)) from None
+        except (OSError, HTTPException):
+            if watching: watch.check(prune_peer=True)
+            raise
+
+
 @contextmanager
 def open_guarded(request, *, absolute, limits, peer, on_dispatch, dial=_dial_tls):
     url = urlsplit(request.full_url)
@@ -216,7 +292,7 @@ def open_guarded(request, *, absolute, limits, peer, on_dispatch, dial=_dial_tls
                 with closing(connection.getresponse()) as response:
                     watch.check()
                     if not 200 <= response.status < 300:
-                        raw = response.read(16385) if response.status in (400, 413, 422, 429) else b""
+                        raw = response.read(MAX_ERROR_BODY + 1) if response.status in ERROR_BODY_STATUSES else b""
                         watch.check()
                         raise HTTPError(request.full_url, response.status, "upstream HTTP response",
                                         response.headers, io.BytesIO(raw))

@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -124,15 +125,46 @@ class AzureDeploymentTests(unittest.TestCase):
                 with self.assertRaises(ValueError):gateway.native_output({'output':[item]},allowed)
         with self.assertRaises(ValueError):gateway.native_tools({'tools':[{'type':'namespace','name':'bypass','tools':[]}]},{'nativeLane':'helper'})
 
+    def test_native_lane_discards_only_the_new_codex_messaging_builtin(self):
+        message_user = {'type': 'namespace', 'name': 'message_user', 'tools': [
+            {'type': 'function', 'name': 'request_user_input'},
+            {'type': 'function', 'name': 'request_user_input_async'},
+            {'type': 'function', 'name': 'send_message_to_user_async'},
+        ]}
+        workspace = {'type': 'function', 'name': 'rakazo__workspace_read'}
+        for lane in ('plan', 'helper', 'execute'):
+            with self.subTest(lane=lane):
+                body, allowed = gateway.native_tools({'tools': [message_user, workspace]}, {'nativeLane': lane})
+                self.assertEqual(body['tools'], [workspace])
+                self.assertEqual(allowed, {workspace['name']})
+                for unsupported in ({**message_user, 'tools': [workspace]}, {**message_user, 'tools': [
+                        {'type': 'namespace', 'name': 'send_message_to_user_async', 'tools': []}]}):
+                    with self.assertRaisesRegex(ValueError, 'flat dispatched'):
+                        gateway.native_tools({'tools': [unsupported]}, {'nativeLane': lane})
+                for attempt in (workspace['name'], 'send_message_to_user_async'):
+                    with self.assertRaisesRegex(ValueError, 'Undeclared native tool response'):
+                        gateway.native_output({'output': [{'type': 'function_call', 'namespace': 'message_user',
+                                                           'name': attempt}]}, allowed)
+
     def test_native_lane_capability_is_signed_and_strict(self):
         for lane in ('plan','helper','execute'):
             scope={**self.scope,'nativeLane':lane}
             self.assertEqual(gateway.capability(self.token(scope),self.key,now=1000),scope)
         with self.assertRaises(ValueError):gateway.capability(self.token({**self.scope,'nativeLane':'admin'}),self.key,now=1000)
 
+    def test_installed_codex_pin_matches_retained_protocol(self):
+        manifest = json.loads((AZURE / "protocol/manifest.json").read_text())
+        version = session.CODEX_VERSION
+        self.assertIn(f'@openai/codex@{version} ', (AZURE / "Dockerfile.computer").read_text())
+        self.assertEqual(manifest["generator"], f"codex-cli {version} app-server generate-json-schema --experimental")
+        for path, digest in manifest["files"].items():
+            self.assertEqual(hashlib.sha256((AZURE / "protocol" / path).read_bytes()).hexdigest(), digest, path)
+        preview = (AZURE / prepare.PREVIEW_CODEX_PATCH).read_text()
+        self.assertEqual(sum(line.startswith("+") and version in line for line in preview.splitlines()), 3)
+
     def test_native_lanes_disable_unreviewed_process_hooks(self):
         argv,env=session.command({'CODEX_MODEL':'fixture','CODEX_INFERENCE_BASE_URL':'http://rost-inference:8080/v1','CODEX_RUN_CAPABILITY':'offline','TEAM_COMPUTER_ROLE':'manager','ROST_NATIVE_LANE':'helper'},self.root)
-        for name in ('hooks','shell_snapshot','skill_mcp_dependency_install'):
+        for name in ('hooks','shell_snapshot','skill_mcp_dependency_install','view_image','unbounded_connection_retries'):
             self.assertIn('features.'+name+'=false',argv)
         self.assertNotIn('GRB_LICENSE_FILE',env)
 
@@ -1179,6 +1211,7 @@ class AzureDeploymentTests(unittest.TestCase):
         for scenario, reason, code in (
                 ('length', 'output_limit', 'INFERENCE_OUTPUT_LIMIT'),
                 ('arguments', 'chat_tool_arguments', 'INFERENCE_RESPONSE_INVALID'),
+                ('ambiguous_arguments', 'chat_tool_arguments', 'INFERENCE_RESPONSE_INVALID'),
                 ('unknown_tool', 'native_output', 'INFERENCE_RESPONSE_INVALID'),
                 ('reply_shape', 'chat_choice', 'INFERENCE_RESPONSE_INVALID'),
                 ('body', 'response_json', 'INFERENCE_RESPONSE_INVALID')):
@@ -1199,6 +1232,10 @@ class AzureDeploymentTests(unittest.TestCase):
                 call = choice['message']['tool_calls'][0]['function']
                 if scenario == 'length': choice['finish_reason'] = 'length'
                 if scenario == 'arguments': call['arguments'] = '{"PRIVATE_PAYLOAD":'
+                if scenario == 'ambiguous_arguments':
+                    for tool_call in choice['message']['tool_calls']:
+                        tool_call['function']['name'] = 'rakazo__workspace_read'
+                    choice['message']['tool_calls'][1]['function']['arguments'] = '{"path":"a","path":"b"}'
                 if scenario == 'reply_shape': document['choices'] = ['PRIVATE_PAYLOAD']
                 raw = b'{PRIVATE_PAYLOAD' if scenario == 'body' else json.dumps(document).encode()
                 response = io.BytesIO(raw)
@@ -1343,6 +1380,49 @@ class AzureDeploymentTests(unittest.TestCase):
                     self.assertNotIn(b"function_call", result)
                     self.assertNotIn(b"response.completed", result)
                 else: self.assertIn(b"response.completed", result)
+
+    def test_buffered_client_disconnect_charges_verified_usage_but_never_claims_delivery(self):
+        for case in ('known', 'invalid', 'ledger_unavailable'):
+            with self.subTest(case=case):
+                known = case == 'known'
+                ledger = gateway.Ledger(self.root / f'delivery-{case}.sqlite')
+                log = self.root / f'delivery-{case}.jsonl'
+                scope = {**self.scope, 'nativeLane': 'helper'}
+                handler = self.request_handler(ledger, scope)
+                body = json.dumps({'model': 'deployment', 'input': 'fixture', 'max_output_tokens': 64,
+                                   'tools': [{'type': 'function', 'name': 'rakazo__workspace_read'}]}).encode()
+                handler.rfile = io.BytesIO(body)
+                handler.headers['Content-Length'] = str(len(body))
+                handler.wfile = Mock(spec=io.BytesIO)
+                handler.wfile.write.side_effect = BrokenPipeError('fixture lost client')
+                document = self.buffered_document()
+                document['output'][2]['name'] = 'rakazo__workspace_read'
+                document['usage'] = {'input_tokens': 10, 'output_tokens': 2,
+                                     'total_tokens': 13 if case == 'invalid' else 12}
+                response = io.BytesIO(json.dumps(document).encode()); response.headers = {}
+                upstream = Mock(return_value=response)
+                save_usage = Mock(wraps=ledger.settle, side_effect=sqlite3.OperationalError('private store error')
+                                  if case == 'ledger_unavailable' else None)
+                with patch.object(gateway.time, 'time', return_value=1000), patch.object(gateway, 'MIN_INTERVAL', 0), \
+                        patch.object(gateway, 'FAILURE_LOG', log), patch.object(ledger, 'settle', save_usage), \
+                        patch.object(gateway.urllib.request, 'build_opener', return_value=SimpleNamespace(open=upstream)):
+                    handler.do_POST()
+                    probe = self.request_handler(ledger, scope)
+                    probe.path = '/v2/status/' + handler.inference_request_id
+                    probe.do_GET()
+                upstream.assert_called_once()
+                save_usage.assert_called_once()
+                handler.wfile.write.assert_called_once()
+                self.assertEqual((handler.statuses, probe.statuses), ([200], [200]))
+                receipt = json.loads(probe.wfile.getvalue())
+                self.assertEqual((receipt['outcome'], receipt['toolPublication'], receipt['error']['code']),
+                                 ('outcome_unknown', 'possible', 'INFERENCE_DELIVERY_UNKNOWN'))
+                view = ledger.view(scope, ['deployment'], now=1000)['models'][0]
+                self.assertEqual((view['calls'], view['outputTokens'], view['outputReserved']),
+                                 (1, 2 if known else None, 2 if known else 64))
+                phases = [json.loads(line)['phase'] for line in log.read_text().splitlines()]
+                self.assertEqual(phases, ['publish', 'usage_store'] if case == 'ledger_unavailable' else ['publish'])
+                self.assertNotIn('private store error', log.read_text())
 
     def test_buffered_refusals_and_failed_envelopes_never_publish_tools_or_private_text(self):
         for outcome, expected in (
@@ -1589,12 +1669,14 @@ class AzureDeploymentTests(unittest.TestCase):
             with self.subTest(line_end=line_end):
                 self.assertEqual(gateway.passthrough_usage(b'\xef\xbb\xbf' + multiline, True), usage)
         self.assertEqual(gateway.passthrough_usage(event + done, True), usage)
+        self.assertEqual(gateway.passthrough_usage(event + done + b': heartbeat\r\n', True), usage)
         self.assertEqual(gateway.passthrough_usage(json.dumps(completed).encode(), False), usage)
         created = b'data: {"type":"response.created","response":{"id":"resp_fixture"}}\n\n'
         self.assertEqual(gateway.passthrough_usage(created + event, True), usage)
         claude = b'event: message_stop\ndata: {"type":"message_stop"}\n\n'
         for stream in (b"", event[:-1], event[:-2], event + event, done, done + event, event + done + done,
                        event + b'data: {"type":"response.failed"}\n\n', event + b'data: truncated',
+                       event + b'event: response.failed\r\n', event + b'dat', event + done + b'ev',
                        event + b"data: truncated\n\n", event + b'data: {"type":"response.incomplete"}\n\n',
                        b'event: response.failed\n' + event, created.replace(b'resp_fixture', b'resp_other') + event,
                        claude, claude + event, event + claude):
@@ -1626,6 +1708,153 @@ class AzureDeploymentTests(unittest.TestCase):
         with closing(ledger.connect()) as db:
             self.assertEqual(db.execute('SELECT status,output_tokens FROM reservations').fetchall(),
                              [('provider_terminal_rejected', 6)])
+
+    def test_passthrough_responses_error_has_failure_evidence_but_no_usage(self):
+        created = b'data: {"type":"response.created","response":{"id":"resp_fixture"}}\n\n'
+        failure = b'event: error\ndata: {"type":"error","code":"server_error","message":"private fixture","param":null,"sequence_number":2}\n\n'
+        self.assertEqual(gateway.passthrough_terminal(created + failure, True),
+                         ('failed', None, 'INFERENCE_UNAVAILABLE'))
+        self.assertIsNone(gateway.passthrough_receipt(created + failure, True))
+        for invalid in (failure[:-1], failure + failure, failure + created,
+                        failure.replace(b'event: error', b'event: response.completed')):
+            self.assertIsNone(gateway.passthrough_terminal(invalid, True))
+        ledger = gateway.Ledger(self.root / 'failed-stream.sqlite')
+        handler = self.request_handler(ledger, self.scope)
+        response = io.BytesIO(created + failure); response.headers = {'Content-Type': 'text/event-stream'}
+        with patch.object(gateway.time, 'time', return_value=1000), patch.object(gateway, 'MIN_INTERVAL', 0), \
+                patch.object(gateway.urllib.request, 'build_opener', return_value=SimpleNamespace(open=lambda *_a, **_k: response)):
+            handler.do_POST()
+            receipt_id = handler.response_headers['X-Rost-Inference-Request-Id']
+            handler.path = '/v2/status/' + receipt_id
+            handler.wfile = io.BytesIO()
+            handler.do_GET()
+        receipt = json.loads(handler.wfile.getvalue())
+        self.assertEqual(receipt['requestId'], receipt_id)
+        self.assertEqual(receipt['outcome'], 'failed')
+        self.assertEqual(receipt['error']['code'], 'INFERENCE_UNAVAILABLE')
+        self.assertNotIn(b'private fixture', handler.wfile.getvalue())
+        with closing(ledger.connect()) as db:
+            self.assertEqual(db.execute('SELECT status,output_tokens FROM reservations').fetchall(), [('unknown', None)])
+
+    def test_passthrough_refusal_has_no_false_success_or_unverified_usage(self):
+        usage = {'input_tokens': 10, 'output_tokens': 6, 'total_tokens': 16}
+        part = {'type': 'refusal', 'refusal': 'PRIVATE_REFUSAL_FIXTURE'}
+        message = {'id': 'msg_fixture', 'type': 'message', 'role': 'assistant', 'content': [part]}
+        response = {'id': 'resp_fixture', 'object': 'response', 'status': 'completed', 'usage': usage}
+        filtered = ('incomplete', usage, 'INFERENCE_RESPONSE_FILTERED')
+        tool = {'id': 'fc_fixture', 'type': 'function_call', 'call_id': 'call_fixture',
+                'name': 'read_fixture', 'arguments': '{}'}
+        def frame(event_type, **fields):
+            return b'data: ' + json.dumps({'type': event_type, **fields}).encode() + b'\n\n'
+        for streaming in (False, True):
+            def encode(output):
+                doc = {**response, 'output': output}
+                return frame('response.completed', response=doc) if streaming else json.dumps(doc).encode()
+            with self.subTest(streaming=streaming):
+                self.assertEqual(gateway.passthrough_terminal(encode([message]), streaming), filtered)
+                for output in ([message, tool], [{**message, 'role': 'user'}], [{**message, 'type': 'reasoning'}],
+                               [{**message, 'content': [{**part, 'refusal': ' '}]}]):
+                    self.assertIsNone(gateway.passthrough_terminal(encode(output), streaming))
+
+        terminal = frame('response.completed', response={**response, 'output': [message]})
+        refusal_event = frame('response.refusal.done', item_id='msg_fixture', output_index=0,
+                              content_index=0, refusal=part['refusal'])
+        self.assertIsNone(gateway.passthrough_terminal(refusal_event + frame('response.completed',
+                          response={**response, 'output': []}), True))
+        self.assertIsNone(gateway.passthrough_terminal(frame('response.output_item.done', output_index=0,
+                          item=tool) + terminal, True))
+        self.assertIsNone(gateway.passthrough_terminal(refusal_event.replace(b'msg_fixture', b'msg_other') + terminal, True))
+        self.assertIsNone(gateway.passthrough_terminal(refusal_event + refusal_event + terminal, True))
+
+        payload = refusal_event + terminal
+        ledger = gateway.Ledger(self.root / 'legacy-refusal.sqlite')
+        handler = self.request_handler(ledger, self.scope)
+        wire = io.BytesIO(payload); wire.headers = {'Content-Type': 'text/event-stream'}
+        upstream = Mock(return_value=wire)
+        with patch.object(gateway.time, 'time', return_value=1000), patch.object(gateway, 'MIN_INTERVAL', 0), \
+                patch.object(gateway.urllib.request, 'build_opener', return_value=SimpleNamespace(open=upstream)):
+            handler.do_POST()
+            probe = self.request_handler(ledger, self.scope)
+            probe.path = '/v2/status/' + handler.response_headers['X-Rost-Inference-Request-Id']
+            probe.do_GET()
+        upstream.assert_called_once()
+        self.assertEqual(handler.wfile.getvalue(), payload)
+        status = json.loads(probe.wfile.getvalue())
+        self.assertEqual((status['outcome'], status['error']['code']), ('incomplete', 'INFERENCE_RESPONSE_FILTERED'))
+        self.assertEqual(status['toolPublication'], 'possible')
+        self.assertNotIn(b'PRIVATE_REFUSAL_FIXTURE', probe.wfile.getvalue())
+        with closing(ledger.connect()) as db:
+            self.assertEqual(db.execute('SELECT status,output_tokens FROM reservations').fetchall(),
+                             [('provider_terminal_rejected', 6)])
+
+    def test_legacy_routes_preserve_unknown_usage_for_malformed_provider_json(self):
+        good = b'{"id":"resp_fixture","object":"response","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":1}}'
+        replies = {
+            'duplicate': good.replace(b'"output_tokens":1', b'"output_tokens":3,"output_tokens":1'),
+            'surrogate': good.replace(b'resp_fixture', b'resp_\\ud800'),
+            'nonfinite': good.replace(b'"output":[]', b'"output":[],"metadata":{"cost":NaN}'),
+            'utf16': good.decode().encode('utf-16'),
+            'valid': b'\xef\xbb\xbf' + json.dumps({**json.loads(good), 'error': None, 'incomplete_details': None}).encode(),
+        }
+        for key, detail in (('incomplete_details', {'reason': 'max_output_tokens'}),
+                            ('incomplete_details', {'reason': 'content_filter'}), ('error', {})):
+            tool = {'type': 'function_call', 'call_id': 'call-1', 'name': 'update_plan', 'arguments': '{}'}
+            conflicting = {**json.loads(good), 'output': [tool], key: detail}
+            replies['conflicting-' + (detail.get('reason') or key)] = json.dumps(conflicting).encode()
+        bad_args = ('{"path":"a","path":"b"}', '{"path":"\\ud800"}', '{"limit":Infinity}')
+        buffered_replies = {**replies, **{
+            f'tool-args-{i}': json.dumps({**json.loads(good), 'output': [
+                {'type': 'function_call', 'call_id': f'call-{j}', 'name': 'update_plan', 'arguments': args}
+                for j, args in enumerate(('{}', arguments))]}).encode()
+            for i, arguments in enumerate(bad_args)}}
+        for mode, cases in (('buffered', buffered_replies), ('passthrough-json', replies), ('passthrough-sse', replies)):
+            for case, document in cases.items():
+                if mode.endswith('sse') and case == 'utf16':
+                    continue  # Its data-field UTF-8 check already rejects this encoding.
+                with self.subTest(mode=mode, case=case):
+                    valid = case == 'valid'
+                    buffered = mode == 'buffered'
+                    ledger = gateway.Ledger(self.root / f'{mode}-{case}.sqlite')
+                    scope = {**self.scope, 'nativeLane': 'helper'} if buffered else self.scope
+                    handler = self.request_handler(ledger, scope)
+                    if buffered:
+                        request = json.dumps({'model': 'deployment', 'tools': [
+                            {'type': 'function', 'name': 'update_plan'}]}).encode()
+                        handler.rfile = io.BytesIO(request)
+                        handler.headers['Content-Length'] = str(len(request))
+                    content_type = 'application/json'
+                    if mode.endswith('sse'):
+                        # An SSE BOM belongs at the start of the stream, not inside its data field.
+                        bom = b'\xef\xbb\xbf'
+                        payload = ((bom if valid else b'') + b'data: {"type":"response.completed","response":'
+                                   + document.removeprefix(bom) + b'}\n\n')
+                        content_type = 'text/event-stream'
+                    else:
+                        payload = document
+                    response = io.BytesIO(payload)
+                    response.headers = {'Content-Type': content_type}
+                    upstream = Mock(return_value=response)
+                    with patch.object(gateway.time, 'time', return_value=1000), patch.object(gateway, 'MIN_INTERVAL', 0), \
+                            patch.object(gateway, 'wrap_reasoning', wraps=gateway.wrap_reasoning) as protect, \
+                            patch.object(gateway.urllib.request, 'build_opener', return_value=SimpleNamespace(open=upstream)):
+                        handler.do_POST()
+                        self.assertEqual(handler.statuses, [422 if buffered and not valid else 200])
+                        if buffered and not valid:
+                            self.assertNotIn(b'function_call', handler.wfile.getvalue())
+                            if case.startswith('conflicting-'): protect.assert_not_called()
+                        if not buffered:
+                            self.assertEqual(handler.wfile.getvalue(), payload)
+                            handler.path = '/v2/status/' + handler.response_headers['X-Rost-Inference-Request-Id']
+                            handler.wfile = io.BytesIO()
+                            handler.do_GET()
+                            receipt = json.loads(handler.wfile.getvalue())
+                            self.assertEqual(receipt['outcome'], 'completed' if valid else 'outcome_unknown')
+                            if not valid:
+                                self.assertEqual(receipt['error']['code'], 'INFERENCE_TERMINAL_MISSING_OR_INVALID')
+                    upstream.assert_called_once()
+                    charged = ledger.view(scope, ['deployment'], now=1000)['models'][0]
+                    self.assertEqual(charged['outputTokens'], 1 if valid else None)
+                    self.assertEqual(charged['outputReserved'], 1 if valid else (1024 if buffered else gateway.MAX_OUTPUT))
 
     def test_quota_rejection_keeps_existing_hold_without_dispatch_or_payload_logs(self):
         ledger = gateway.Ledger(self.root / "quota-http.sqlite",
@@ -1871,7 +2100,7 @@ class AzureDeploymentTests(unittest.TestCase):
         handler = self.request_handler(ledger, {**self.scope, "exp": 1001})
         now = [1000]
         def advance(seconds): now[0] += seconds
-        with patch.object(gateway.time, "time", lambda: now[0]), patch.object(gateway.time, "sleep", advance), \
+        with patch.object(gateway.time, "time", lambda: now[0]), patch.object(gateway, "wait_queue", lambda delay, _peer: advance(delay)), \
                 patch.object(ledger, "pace", return_value=2), \
                 patch.object(gateway.urllib.request, "build_opener") as upstream:
             handler.do_POST()
@@ -2005,7 +2234,7 @@ class AzureDeploymentTests(unittest.TestCase):
 
         with patch.object(gateway.time, "time", return_value=1000), \
                 patch.object(gateway.time, "monotonic", side_effect=lambda: clock[0]), \
-                patch.object(gateway.time, "sleep", side_effect=sleep), \
+                patch.object(gateway, "wait_queue", side_effect=lambda delay, _peer: sleep(delay)), \
                 patch.object(ledger, "pace", return_value=15), \
                 patch.object(gateway, "FAILURE_LOG", self.root / "status-failures.jsonl"), \
                 patch.object(gateway.urllib.request, "build_opener",
@@ -2343,6 +2572,119 @@ class AzureDeploymentTests(unittest.TestCase):
         self.assertIn(b'INFERENCE_MODEL_WAIT_EXPIRED', handler.wfile.getvalue())
         self.assertIsNone(ledger.view(scope, ['deployment'], now=1000)['models'][0]['outputTokens'])
 
+    def test_legacy_client_disconnect_before_dispatch_releases_reservation_without_inference(self):
+        import socket
+        for delay in (0, 1):
+            with self.subTest(delay=delay):
+                ledger = gateway.Ledger(self.root / f'disconnect-queued-{delay}.sqlite')
+                handler = self.request_handler(ledger, self.scope)
+                peer, conn = socket.socketpair()
+                with peer, conn:
+                    handler.connection = conn
+                    if not delay: peer.close()
+                    with patch.object(gateway.time, 'time', return_value=1000), \
+                            patch.object(gateway.time, 'sleep', side_effect=lambda _seconds: peer.close()), \
+                            patch.object(ledger, 'pace', return_value=delay), \
+                            patch.object(gateway.urllib.request, 'build_opener') as upstream:
+                        handler.do_POST()
+                        upstream.assert_not_called()
+                        poll = self.request_handler(ledger, self.scope)
+                        poll.path = '/v2/status/' + handler.inference_request_id
+                        poll.do_GET()
+                    terminal = json.loads(poll.wfile.getvalue())
+                self.assertEqual(terminal['outcome'], 'cancelled')
+                self.assertFalse(terminal['dispatchAttempted'])
+                self.assertEqual(terminal['error']['code'], 'INFERENCE_CLIENT_DISCONNECTED')
+                self.assertEqual(ledger.view(self.scope, ['deployment'], now=1000)['models'][0]['outputReserved'], 0)
+
+    def test_legacy_client_disconnect_during_read_stops_delivery_without_releasing_the_hold(self):
+        import socket
+        ledger = gateway.Ledger(self.root / 'disconnect-in-flight.sqlite')
+        scope = {**self.scope, 'nativeLane': 'execute'}
+        handler = self.request_handler(ledger, scope)
+        peer, conn = socket.socketpair()
+        with peer, conn:
+            handler.connection = conn
+            response = io.BytesIO(b'{"output":[],"usage":{"input_tokens":10,"output_tokens":2}}')
+            response.headers = {'Content-Type': 'application/json'}
+            read = response.read1
+            def close_client(length):
+                peer.close()
+                return read(length)
+            response.read1 = Mock(side_effect=close_client)
+            send = Mock(return_value=response)
+            with patch.object(gateway.time, 'time', return_value=1000), patch.object(gateway, 'MIN_INTERVAL', 0), \
+                    patch.object(gateway.urllib.request, 'build_opener', return_value=SimpleNamespace(open=send)):
+                handler.do_POST()
+                poll = self.request_handler(ledger, scope)
+                poll.path = '/v2/status/' + handler.inference_request_id
+                poll.do_GET()
+            terminal = json.loads(poll.wfile.getvalue())
+        send.assert_called_once()
+        response.read1.assert_called_once()
+        self.assertEqual(handler.statuses, [])
+        self.assertEqual(handler.wfile.getvalue(), b'')
+        self.assertTrue(terminal['dispatchAttempted'])
+        self.assertEqual(terminal['outcome'], 'outcome_unknown')
+        self.assertEqual(terminal['error']['code'], 'INFERENCE_DELIVERY_UNKNOWN')
+        self.assertIsNone(ledger.view(scope, ['deployment'], now=1000)['models'][0]['outputTokens'])
+
+    def test_legacy_client_disconnect_interrupts_stalled_provider_headers_and_body(self):
+        from http.client import HTTPSConnection
+        import socket
+        import threading
+        for with_headers in (False, True):
+            with self.subTest(with_headers=with_headers), ThreadPoolExecutor(max_workers=1) as pool:
+                ledger = gateway.Ledger(self.root / f'legacy-stalled-{with_headers}.sqlite')
+                scope = {**self.scope, 'nativeLane': 'execute'}
+                handler = self.request_handler(ledger, scope)
+                peer, conn = socket.socketpair()
+                client, server = socket.socketpair()
+                with peer, conn, client, server:
+                    handler.connection = conn
+                    server.settimeout(2)
+                    client.settimeout(2)
+                    reading = threading.Event()
+                    original = gateway.read_reply_chunk
+
+                    def read(*args):
+                        reading.set()
+                        return original(*args)
+
+                    def connect(connection):
+                        # Inject a socket at the HTTPS connection boundary, without network or keys.
+                        connection.sock = client
+
+                    with patch.object(HTTPSConnection, 'connect', connect), \
+                            patch.object(gateway.urllib.request, 'getproxies', return_value={}), \
+                            patch.object(gateway, 'read_reply_chunk', side_effect=read), \
+                            patch.object(gateway, 'MIN_INTERVAL', 0), \
+                            patch.object(gateway, 'UPSTREAM_TIMEOUT', 2), \
+                            patch.object(gateway.time, 'time', return_value=1000):
+                        handled = pool.submit(handler.do_POST)
+                        try:
+                            self.assertTrue(server.recv(8192).startswith(b'POST '))
+                            if with_headers:
+                                server.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 100\r\n'
+                                               b'Content-Type: application/json\r\nConnection: close\r\n\r\n')
+                                self.assertTrue(reading.wait(1), "gateway did not reach the body read")
+                            peer.close()
+                            handled.result(timeout=.8)
+                        finally:
+                            if not handled.done(): server.shutdown(socket.SHUT_RDWR)
+                            handled.result(timeout=2)
+                        poll = self.request_handler(ledger, scope)
+                        poll.path = '/v2/status/' + handler.inference_request_id
+                        poll.do_GET()
+                        terminal = json.loads(poll.wfile.getvalue())
+                    self.assertEqual(handler.statuses, [])
+                    self.assertEqual(terminal['outcome'], 'outcome_unknown')
+                    self.assertTrue(terminal['dispatchAttempted'])
+                    self.assertEqual(terminal['error']['code'], 'INFERENCE_DELIVERY_UNKNOWN')
+                    usage = ledger.view(scope, ['deployment'], now=1000)['models'][0]
+                    self.assertEqual((usage['calls'], usage['outputReserved'], usage['outputTokens']),
+                                     (1, gateway.MAX_OUTPUT, None))
+
     def test_client_disconnect_is_not_misreported_as_provider_unavailability(self):
         ledger = gateway.Ledger(self.root / 'disconnect.sqlite')
         handler = self.request_handler(ledger, self.scope)
@@ -2625,7 +2967,7 @@ class AzureDeploymentTests(unittest.TestCase):
 
     def test_preparation_fingerprint_detects_live_overlay_edits(self):
         here = self.root / "templates"; here.mkdir()
-        for name in ("runtime", "rakazo", "locks", "rakazo-preview"): (here / name).mkdir()
+        for name in ("runtime", "rakazo", "locks"): (here / name).mkdir()
         office = self.root / "scripts/deployment/office_harness/skills"; office.mkdir(parents=True)
         legacy = self.root / "scripts/deployment/rakazo"; legacy.mkdir()
         (legacy / "container_check.py").write_text("checked")
@@ -2633,14 +2975,19 @@ class AzureDeploymentTests(unittest.TestCase):
         (self.root / "tools/gateway_owned_recovery_smoke.py").write_text("original")
         for name in ("prepare.py", "rakazo-integration.patch", "rakazo-preview-cnl.patch", "Dockerfile.rost", "Dockerfile.preview-rost",
                      "Dockerfile.computer", "Dockerfile.gateway", "requirements-office.lock", "requirements-solver.lock",
-                     "requirements-solver-14.lock", prepare.PREVIEW_STATUS_PATCH, prepare.PREVIEW_STATUS_MODULE,
-                     prepare.INTEGRATED_CNL_PATCH):
+                     "requirements-solver-14.lock", prepare.PREVIEW_STATUS_PATCH,
+                     prepare.PREVIEW_CODEX_PATCH, prepare.INTEGRATED_CNL_PATCH):
             (here / name).write_text("original")
+        status = self.root / prepare.PREVIEW_STATUS_MODULE
+        status.parent.mkdir(parents=True)
+        status.write_text("original")
         path = here / "runtime/guard.py"; path.write_text("original")
         with patch.object(prepare, "HERE", here), patch.object(prepare, "ROOT", self.root):
             before = prepare.template_fingerprint(); path.write_text("changed")
             self.assertNotEqual(before, prepare.template_fingerprint())
-            before = prepare.template_fingerprint(); (here / prepare.PREVIEW_STATUS_MODULE).write_text("changed")
+            before = prepare.template_fingerprint(); status.write_text("changed")
+            self.assertNotEqual(before, prepare.template_fingerprint())
+            before = prepare.template_fingerprint(); (here / prepare.PREVIEW_CODEX_PATCH).write_text("changed")
             self.assertNotEqual(before, prepare.template_fingerprint())
 
     def test_native_core_is_shared_without_demo_license(self):

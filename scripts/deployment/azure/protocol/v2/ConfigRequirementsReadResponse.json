@@ -1,53 +1,106 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "ConfigRequirementsReadResponse",
-  "type": "object",
-  "properties": {
-    "requirements": {
-      "description": "Null if no requirements are configured (e.g. no requirements.toml/MDM entries).",
-      "anyOf": [
-        {
-          "$ref": "#/definitions/ConfigRequirements"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    }
-  },
   "definitions": {
+    "AllowDenyRequirement": {
+      "enum": [
+        "allow",
+        "deny"
+      ],
+      "type": "string"
+    },
+    "ApplicationNetworkRequirements": {
+      "properties": {
+        "domains": {
+          "additionalProperties": {
+            "$ref": "#/definitions/NetworkDomainPermission"
+          },
+          "type": "object"
+        },
+        "enabled": {
+          "description": "When enabled, only explicitly allowed exact domains may be contacted.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "domains",
+        "enabled"
+      ],
+      "type": "object"
+    },
+    "ApplicationRequirements": {
+      "properties": {
+        "network": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ApplicationNetworkRequirements"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "storage": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ApplicationStorageRequirements"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ApplicationStorageRequirements": {
+      "description": "Managed storage settings for new Desktop workspaces, not filesystem access restrictions.",
+      "properties": {
+        "defaultProjectParent": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/LegacyAppPathString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "projectlessWorkspaceRoot": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/LegacyAppPathString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
     "ApprovalsReviewer": {
-      "description": "Configures who approval requests are routed to for review. Examples include sandbox escapes, blocked network access, MCP approval prompts, and ARC escalations. Defaults to `user`. `auto_review` uses a carefully prompted subagent to gather relevant context and apply a risk-based decision framework before approving or denying the request. The legacy value `guardian_subagent` is accepted for compatibility.",
-      "type": "string",
+      "description": "Configures who approval requests are routed to for review. Examples include sandbox escapes, blocked network access, MCP approval prompts, and ARC escalations. Eligible OpenAI sessions default to `auto_review`. `user` requests manual review. `auto_review` uses a carefully prompted subagent to gather relevant context and apply a risk-based decision framework before approving or denying the request. The legacy value `guardian_subagent` is accepted for compatibility.",
       "enum": [
         "user",
         "auto_review",
         "guardian_subagent"
-      ]
+      ],
+      "type": "string"
     },
     "AskForApproval": {
       "oneOf": [
         {
-          "type": "string",
           "enum": [
             "untrusted",
             "on-request",
             "never"
-          ]
+          ],
+          "type": "string"
         },
         {
-          "type": "object",
-          "required": [
-            "granular"
-          ],
+          "additionalProperties": false,
           "properties": {
             "granular": {
-              "type": "object",
-              "required": [
-                "mcp_elicitations",
-                "rules",
-                "sandbox_approval"
-              ],
               "properties": {
                 "mcp_elicitations": {
                   "type": "boolean"
@@ -66,29 +119,340 @@
                   "default": false,
                   "type": "boolean"
                 }
-              }
+              },
+              "required": [
+                "mcp_elicitations",
+                "rules",
+                "sandbox_approval"
+              ],
+              "type": "object"
             }
           },
-          "additionalProperties": false,
-          "title": "GranularAskForApproval"
+          "required": [
+            "granular"
+          ],
+          "title": "GranularAskForApproval",
+          "type": "object"
         }
       ]
     },
+    "AutoReviewRequirements": {
+      "properties": {
+        "ignoreRules": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "requiredOnModels": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "BrowserUseAccessApprovalLifetime": {
+      "enum": [
+        "turn",
+        "thread"
+      ],
+      "type": "string"
+    },
+    "BrowserUseExtensionRequirements": {
+      "properties": {
+        "requestHeaders": {
+          "items": {
+            "$ref": "#/definitions/RequestHeader"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "BrowserUseOriginPolicy": {
+      "properties": {
+        "access": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AllowDenyRequirement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "accessApprovalLifetime": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BrowserUseAccessApprovalLifetime"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "autoReview": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AllowDenyRequirement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "downloads": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AllowDenyRequirement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fullCdpAccess": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AllowDenyRequirement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "persistentApproval": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "uploads": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AllowDenyRequirement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "BrowserUseRequirements": {
+      "properties": {
+        "allowGlobalPersistentApproval": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "allowHistoryAccess": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "allowWebmcp": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "defaultOriginPolicy": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BrowserUseOriginPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "disableAutoReview": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "extension": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BrowserUseExtensionRequirements"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "origins": {
+          "additionalProperties": {
+            "$ref": "#/definitions/BrowserUseOriginPolicy"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "CliAuthCredentialsStoreMode": {
+      "enum": [
+        "file",
+        "keyring",
+        "auto",
+        "ephemeral"
+      ],
+      "type": "string"
+    },
+    "ComputerUseMacosRequirements": {
+      "properties": {
+        "bundleIds": {
+          "additionalProperties": {
+            "$ref": "#/definitions/AllowDenyRequirement"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "ComputerUseRequirements": {
-      "type": "object",
       "properties": {
         "allowLockedComputerUse": {
           "type": [
             "boolean",
             "null"
           ]
+        },
+        "allowPersistentApproval": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "defaultAppAccess": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AllowDenyRequirement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "macos": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ComputerUseMacosRequirements"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "windows": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ComputerUseWindowsRequirements"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
-      }
+      },
+      "type": "object"
+    },
+    "ComputerUseWindowsExeRequirement": {
+      "properties": {
+        "access": {
+          "$ref": "#/definitions/AllowDenyRequirement"
+        },
+        "binaryName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "productName": {
+          "type": "string"
+        },
+        "publisherName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "access",
+        "productName",
+        "publisherName"
+      ],
+      "type": "object"
+    },
+    "ComputerUseWindowsRequirements": {
+      "properties": {
+        "aumids": {
+          "additionalProperties": {
+            "$ref": "#/definitions/AllowDenyRequirement"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "exes": {
+          "items": {
+            "$ref": "#/definitions/ComputerUseWindowsExeRequirement"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "ConfigRequirements": {
-      "type": "object",
       "properties": {
+        "additionalDeveloperInstructions": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "allowAppshots": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "allowBrowserAndComputerUse": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "allowLocal": {
+          "default": true,
+          "description": "Whether managed requirements allow local Codex sessions. Defaults to true, including when an older server omits this field.",
+          "type": "boolean"
+        },
+        "allowLoginShell": {
           "type": [
             "boolean",
             "null"
@@ -107,58 +471,130 @@
           ]
         },
         "allowedApprovalPolicies": {
-          "type": [
-            "array",
-            "null"
-          ],
           "items": {
             "$ref": "#/definitions/AskForApproval"
-          }
-        },
-        "allowedApprovalsReviewers": {
+          },
           "type": [
             "array",
             "null"
-          ],
+          ]
+        },
+        "allowedApprovalsReviewers": {
           "items": {
             "$ref": "#/definitions/ApprovalsReviewer"
-          }
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "allowedLoginMethods": {
+          "description": "Effective login methods after managed, forced-login, and workspace restrictions. An empty list permits no login method. Older servers may omit this field.",
+          "items": {
+            "$ref": "#/definitions/ForcedLoginMethod"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "allowedModelProviders": {
+          "description": "Permitted inference provider IDs. An empty list permits no inference.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "allowedPermissionProfiles": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
           "type": [
             "object",
             "null"
-          ],
-          "additionalProperties": {
-            "type": "boolean"
-          }
+          ]
         },
         "allowedSandboxModes": {
-          "type": [
-            "array",
-            "null"
-          ],
           "items": {
             "$ref": "#/definitions/SandboxMode"
-          }
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "allowedWebSearchModes": {
-          "type": [
-            "array",
-            "null"
-          ],
           "items": {
             "$ref": "#/definitions/WebSearchMode"
-          }
-        },
-        "allowedWindowsSandboxImplementations": {
+          },
           "type": [
             "array",
             "null"
-          ],
+          ]
+        },
+        "allowedWindowsSandboxImplementations": {
           "items": {
-            "$ref": "#/definitions/WindowsSandboxSetupMode"
-          }
+            "$ref": "#/definitions/WindowsSandboxImplementation"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "application": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ApplicationRequirements"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "autoReview": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AutoReviewRequirements"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "browserUse": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BrowserUseRequirements"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "chatgptBaseUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "checkForUpdateOnStartup": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "cliAuthCredentialsStore": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CliAuthCredentialsStoreMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "computerUse": {
           "anyOf": [
@@ -187,13 +623,23 @@
           ]
         },
         "featureRequirements": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
           "type": [
             "object",
             "null"
-          ],
-          "additionalProperties": {
-            "type": "boolean"
-          }
+          ]
+        },
+        "feedback": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FeedbackRequirements"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "hooks": {
           "anyOf": [
@@ -203,6 +649,43 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "inAppBrowser": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/InAppBrowserRequirements"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "logDir": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modelCatalogJson": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modelProvider": {
+          "description": "Exact provider selection required by managed policy.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modelProviders": {
+          "additionalProperties": true,
+          "description": "Complete required provider definitions, using config.toml field names.",
+          "type": [
+            "object",
+            "null"
           ]
         },
         "models": {
@@ -224,19 +707,46 @@
               "type": "null"
             }
           ]
+        },
+        "otel": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/OtelRequirements"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sqliteHome": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
-      }
+      },
+      "type": "object"
+    },
+    "ConfiguredHookFailurePolicy": {
+      "enum": [
+        "continue",
+        "block"
+      ],
+      "type": "string"
     },
     "ConfiguredHookHandler": {
       "oneOf": [
         {
-          "type": "object",
-          "required": [
-            "async",
-            "command",
-            "type"
-          ],
           "properties": {
+            "additionalContextLimit": {
+              "description": "Approximate token threshold for spilling this hook's `additionalContext` to disk. `null` uses 2,500 tokens; `0` disables spilling for this hook. The threshold is evaluated against the original context; a spilled preview also includes recovery metadata.",
+              "format": "uint",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "async": {
               "type": "boolean"
             },
@@ -249,6 +759,16 @@
                 "null"
               ]
             },
+            "onFailure": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ConfiguredHookFailurePolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "statusMessage": {
               "type": [
                 "string",
@@ -256,68 +776,132 @@
               ]
             },
             "timeoutSec": {
+              "format": "uint64",
+              "minimum": 0.0,
               "type": [
                 "integer",
                 "null"
-              ],
-              "format": "uint64",
-              "minimum": 0.0
+              ]
             },
             "type": {
-              "type": "string",
               "enum": [
                 "command"
               ],
-              "title": "CommandConfiguredHookHandlerType"
+              "title": "CommandConfiguredHookHandlerType",
+              "type": "string"
             }
           },
-          "title": "CommandConfiguredHookHandler"
-        },
-        {
-          "type": "object",
           "required": [
+            "async",
+            "command",
             "type"
           ],
+          "title": "CommandConfiguredHookHandler",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "additionalContextLimit": {
+              "description": "Approximate token threshold for spilling plaintext `additionalContext` to disk. Defaults to 2,500. For MCP hooks, `0` and values above 10,000 trigger a warning and use 10,000. Command hooks can disable spilling with `0` or set a higher threshold. The MCP ceiling mirrors the current default tool-output budget and may change in the future. Encrypted hook output has a separate byte limit.",
+              "format": "uint",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "input": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "onFailure": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ConfiguredHookFailurePolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "server": {
+              "type": "string"
+            },
+            "statusMessage": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeoutSec": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "tool": {
+              "type": "string"
+            },
+            "type": {
+              "enum": [
+                "mcp_tool"
+              ],
+              "title": "McpToolConfiguredHookHandlerType",
+              "type": "string"
+            }
+          },
+          "required": [
+            "input",
+            "server",
+            "tool",
+            "type"
+          ],
+          "title": "McpToolConfiguredHookHandler",
+          "type": "object"
+        },
+        {
           "properties": {
             "type": {
-              "type": "string",
               "enum": [
                 "prompt"
               ],
-              "title": "PromptConfiguredHookHandlerType"
+              "title": "PromptConfiguredHookHandlerType",
+              "type": "string"
             }
           },
-          "title": "PromptConfiguredHookHandler"
-        },
-        {
-          "type": "object",
           "required": [
             "type"
           ],
+          "title": "PromptConfiguredHookHandler",
+          "type": "object"
+        },
+        {
           "properties": {
             "type": {
-              "type": "string",
               "enum": [
                 "agent"
               ],
-              "title": "AgentConfiguredHookHandlerType"
+              "title": "AgentConfiguredHookHandlerType",
+              "type": "string"
             }
           },
-          "title": "AgentConfiguredHookHandler"
+          "required": [
+            "type"
+          ],
+          "title": "AgentConfiguredHookHandler",
+          "type": "object"
         }
       ]
     },
     "ConfiguredHookMatcherGroup": {
-      "type": "object",
-      "required": [
-        "hooks"
-      ],
       "properties": {
         "hooks": {
-          "type": "array",
           "items": {
             "$ref": "#/definitions/ConfiguredHookHandler"
-          }
+          },
+          "type": "array"
         },
         "matcher": {
           "type": [
@@ -325,82 +909,133 @@
             "null"
           ]
         }
-      }
+      },
+      "required": [
+        "hooks"
+      ],
+      "type": "object"
+    },
+    "FeedbackRequirements": {
+      "properties": {
+        "enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ForcedLoginMethod": {
+      "enum": [
+        "chatgpt",
+        "api"
+      ],
+      "type": "string"
+    },
+    "InAppBrowserRequirements": {
+      "properties": {
+        "allowExternalBrowserSettingsImport": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "LegacyAppPathString": {
+      "type": "string"
     },
     "ManagedHooksRequirements": {
-      "type": "object",
-      "required": [
-        "PermissionRequest",
-        "PostCompact",
-        "PostToolUse",
-        "PreCompact",
-        "PreToolUse",
-        "SessionStart",
-        "Stop",
-        "SubagentStart",
-        "SubagentStop",
-        "UserPromptSubmit"
-      ],
       "properties": {
-        "PermissionRequest": {
-          "type": "array",
+        "Interrupt": {
+          "default": [],
           "items": {
             "$ref": "#/definitions/ConfiguredHookMatcherGroup"
-          }
+          },
+          "type": "array"
+        },
+        "PermissionRequest": {
+          "items": {
+            "$ref": "#/definitions/ConfiguredHookMatcherGroup"
+          },
+          "type": "array"
         },
         "PostCompact": {
-          "type": "array",
           "items": {
             "$ref": "#/definitions/ConfiguredHookMatcherGroup"
-          }
+          },
+          "type": "array"
+        },
+        "PostModelRequest": {
+          "default": [],
+          "items": {
+            "$ref": "#/definitions/ConfiguredHookMatcherGroup"
+          },
+          "type": "array"
         },
         "PostToolUse": {
-          "type": "array",
           "items": {
             "$ref": "#/definitions/ConfiguredHookMatcherGroup"
-          }
+          },
+          "type": "array"
         },
         "PreCompact": {
-          "type": "array",
           "items": {
             "$ref": "#/definitions/ConfiguredHookMatcherGroup"
-          }
+          },
+          "type": "array"
+        },
+        "PreModelRequest": {
+          "default": [],
+          "items": {
+            "$ref": "#/definitions/ConfiguredHookMatcherGroup"
+          },
+          "type": "array"
         },
         "PreToolUse": {
-          "type": "array",
           "items": {
             "$ref": "#/definitions/ConfiguredHookMatcherGroup"
-          }
+          },
+          "type": "array"
+        },
+        "SessionEnd": {
+          "default": [],
+          "items": {
+            "$ref": "#/definitions/ConfiguredHookMatcherGroup"
+          },
+          "type": "array"
         },
         "SessionStart": {
-          "type": "array",
           "items": {
             "$ref": "#/definitions/ConfiguredHookMatcherGroup"
-          }
+          },
+          "type": "array"
         },
         "Stop": {
-          "type": "array",
           "items": {
             "$ref": "#/definitions/ConfiguredHookMatcherGroup"
-          }
+          },
+          "type": "array"
         },
         "SubagentStart": {
-          "type": "array",
           "items": {
             "$ref": "#/definitions/ConfiguredHookMatcherGroup"
-          }
+          },
+          "type": "array"
         },
         "SubagentStop": {
-          "type": "array",
           "items": {
             "$ref": "#/definitions/ConfiguredHookMatcherGroup"
-          }
+          },
+          "type": "array"
         },
         "UserPromptSubmit": {
-          "type": "array",
           "items": {
             "$ref": "#/definitions/ConfiguredHookMatcherGroup"
-          }
+          },
+          "type": "array"
         },
         "managedDir": {
           "type": [
@@ -414,10 +1049,22 @@
             "null"
           ]
         }
-      }
+      },
+      "required": [
+        "PermissionRequest",
+        "PostCompact",
+        "PostToolUse",
+        "PreCompact",
+        "PreToolUse",
+        "SessionStart",
+        "Stop",
+        "SubagentStart",
+        "SubagentStop",
+        "UserPromptSubmit"
+      ],
+      "type": "object"
     },
     "ModelsRequirements": {
-      "type": "object",
       "properties": {
         "newThread": {
           "anyOf": [
@@ -429,17 +1076,17 @@
             }
           ]
         }
-      }
+      },
+      "type": "object"
     },
     "NetworkDomainPermission": {
-      "type": "string",
       "enum": [
         "allow",
         "deny"
-      ]
+      ],
+      "type": "string"
     },
     "NetworkRequirements": {
-      "type": "object",
       "properties": {
         "allowLocalBinding": {
           "type": [
@@ -449,13 +1096,13 @@
         },
         "allowUnixSockets": {
           "description": "Legacy compatibility view derived from `unix_sockets`.",
+          "items": {
+            "type": "string"
+          },
           "type": [
             "array",
             "null"
-          ],
-          "items": {
-            "type": "string"
-          }
+          ]
         },
         "allowUpstreamProxy": {
           "type": [
@@ -465,13 +1112,13 @@
         },
         "allowedDomains": {
           "description": "Legacy compatibility view derived from `domains`.",
+          "items": {
+            "type": "string"
+          },
           "type": [
             "array",
             "null"
-          ],
-          "items": {
-            "type": "string"
-          }
+          ]
         },
         "dangerouslyAllowAllUnixSockets": {
           "type": [
@@ -487,23 +1134,23 @@
         },
         "deniedDomains": {
           "description": "Legacy compatibility view derived from `domains`.",
+          "items": {
+            "type": "string"
+          },
           "type": [
             "array",
             "null"
-          ],
-          "items": {
-            "type": "string"
-          }
+          ]
         },
         "domains": {
-          "description": "Canonical network permission map for `experimental_network`.",
+          "additionalProperties": {
+            "$ref": "#/definitions/NetworkDomainPermission"
+          },
+          "description": "Canonical managed network permission map.",
           "type": [
             "object",
             "null"
-          ],
-          "additionalProperties": {
-            "$ref": "#/definitions/NetworkDomainPermission"
-          }
+          ]
         },
         "enabled": {
           "type": [
@@ -512,12 +1159,12 @@
           ]
         },
         "httpPort": {
+          "format": "uint16",
+          "minimum": 0.0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint16",
-          "minimum": 0.0
+          ]
         },
         "managedAllowedDomainsOnly": {
           "description": "When true, only managed allowlist entries are respected while managed network enforcement is active.",
@@ -526,35 +1173,45 @@
             "null"
           ]
         },
+        "reviewDomains": {
+          "description": "Host patterns routed to network approval before ordinary allow rules.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "socksPort": {
+          "format": "uint16",
+          "minimum": 0.0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint16",
-          "minimum": 0.0
+          ]
         },
         "unixSockets": {
-          "description": "Canonical unix socket permission map for `experimental_network`.",
+          "additionalProperties": {
+            "$ref": "#/definitions/NetworkUnixSocketPermission"
+          },
+          "description": "Canonical managed unix socket permission map.",
           "type": [
             "object",
             "null"
-          ],
-          "additionalProperties": {
-            "$ref": "#/definitions/NetworkUnixSocketPermission"
-          }
+          ]
         }
-      }
+      },
+      "type": "object"
     },
     "NetworkUnixSocketPermission": {
-      "type": "string",
       "enum": [
         "allow",
         "deny"
-      ]
+      ],
+      "type": "string"
     },
     "NewThreadModelDefaults": {
-      "type": "object",
       "properties": {
         "model": {
           "type": [
@@ -578,42 +1235,335 @@
             "null"
           ]
         }
-      }
+      },
+      "type": "object"
+    },
+    "OtelExporter": {
+      "oneOf": [
+        {
+          "enum": [
+            "none",
+            "statsig"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Binary OTLP/HTTP to the managed inference gateway using its saved OAuth login.",
+          "enum": [
+            "gateway"
+          ],
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "otlp-http": {
+              "properties": {
+                "endpoint": {
+                  "type": "string"
+                },
+                "headers": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "Header names are retained; values are redacted by the server.",
+                  "type": "object"
+                },
+                "protocol": {
+                  "$ref": "#/definitions/OtelHttpProtocol"
+                },
+                "tls": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/OtelTlsConfig"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "endpoint",
+                "headers",
+                "protocol"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "otlp-http"
+          ],
+          "title": "OtlpHttpOtelExporter",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "otlp-grpc": {
+              "properties": {
+                "endpoint": {
+                  "type": "string"
+                },
+                "headers": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "Header names are retained; values are redacted by the server.",
+                  "type": "object"
+                },
+                "tls": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/OtelTlsConfig"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "endpoint",
+                "headers"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "otlp-grpc"
+          ],
+          "title": "OtlpGrpcOtelExporter",
+          "type": "object"
+        }
+      ]
+    },
+    "OtelHttpProtocol": {
+      "enum": [
+        "binary",
+        "json"
+      ],
+      "type": "string"
+    },
+    "OtelRequirements": {
+      "properties": {
+        "environment": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exporter": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/OtelExporter"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "headers_helper": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "headers_helper_refresh_interval_ms": {
+          "format": "uint64",
+          "minimum": 1.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "log_agent_responses": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "log_guardian_assessments": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "log_sse_deltas": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "log_user_prompt": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "metrics_exporter": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/OtelExporter"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "span_attributes": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "tool_result": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/OtelToolResultLogConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "trace_exporter": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/OtelExporter"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tracestate": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "OtelTlsConfig": {
+      "properties": {
+        "ca-certificate": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "client-certificate": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "client-private-key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "OtelToolResultLogConfig": {
+      "properties": {
+        "max_bytes": {
+          "format": "uint",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_bytes"
+      ],
+      "type": "object"
     },
     "ReasoningEffort": {
       "description": "A non-empty reasoning effort value advertised by the model.",
-      "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "type": "string"
+    },
+    "RequestHeader": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
     },
     "ResidencyRequirement": {
-      "type": "string",
       "enum": [
         "us"
-      ]
+      ],
+      "type": "string"
     },
     "SandboxMode": {
-      "type": "string",
       "enum": [
         "read-only",
         "workspace-write",
         "danger-full-access"
-      ]
+      ],
+      "type": "string"
     },
     "WebSearchMode": {
-      "type": "string",
       "enum": [
         "disabled",
         "cached",
         "indexed",
         "live"
-      ]
+      ],
+      "type": "string"
     },
-    "WindowsSandboxSetupMode": {
-      "type": "string",
+    "WindowsSandboxImplementation": {
       "enum": [
         "elevated",
-        "unelevated"
+        "unelevated",
+        "mxc"
+      ],
+      "type": "string"
+    }
+  },
+  "properties": {
+    "requirements": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/ConfigRequirements"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Null if no requirements are configured (e.g. no requirements.toml/MDM entries)."
+    },
+    "supportsIndependentSpeedModes": {
+      "default": null,
+      "description": "Whether Fast and Ultra Fast requirements are enforced independently. Older servers omit this field and use Fast mode as a shared speed gate.",
+      "type": [
+        "boolean",
+        "null"
       ]
     }
-  }
+  },
+  "title": "ConfigRequirementsReadResponse",
+  "type": "object"
 }

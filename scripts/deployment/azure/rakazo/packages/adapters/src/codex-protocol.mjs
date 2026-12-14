@@ -235,7 +235,7 @@ export class CodexProtocolRuntime {
     try {
       preparation = request.nativeControl ? await request.nativeControl.prepare(digestNative({
         model:request.model.id,provider:request.model.provider,acceptsImages,
-        instructions:request.sessionInstructions ?? request.instructions,tools:request.tools,guidance:TASK_EXECUTION_GUIDANCE,protocol:'0.144.5',boundary:'stable-instructions-v2'})) : null;
+        instructions:request.sessionInstructions ?? request.instructions,tools:request.tools,guidance:TASK_EXECUTION_GUIDANCE,protocol:'0.177.3',boundary:'stable-instructions-v2'})) : null;
       readonly = request.nativeWorker === true || preparation?.mode === 'plan' || ['review','fork'].includes(preparation?.action);
       const currentImages = request.currentTurnImages ?? [];
       // Only a compatible resumed thread already has its image history.
@@ -263,12 +263,12 @@ export class CodexProtocolRuntime {
     const pending = new Map(); let sequence = 0, threadId, turnId, completed = false, lastUsage;
     let finalizedPause=false;
     const toolCalls = new Set(), registeredTools = new Map(); let pause = false;
-    const seenSteering = new Set(), unacknowledgedSteering = new Set(), steeringRequests = new Map();
+    const seenSteering = new Set(), unacknowledgedSteering = new Set();
     let nativeTools, nativeInstructions, models, skills, finalText='', reviewText='', compacting=false, forked=false, watching=false;
     const messagePhases=new Map();
     let steeringPending, steeringPoll, steeringTimer, steeringFailure, closing = false;
-    const send = async (method, params) => {
-      const id = ++sequence; pending.set(id, method); await session.send({ id, method, params }); return id;
+    const send = async (method, params, steeringId) => {
+      const id = ++sequence; pending.set(id, { method, steeringId }); await session.send({ id, method, params });
     };
     const usageEvent = () => ({ type: "usage", provider: "codex-foundry", model: request.model.id,
       callId: `${request.runId}:codex${preparation?':'+threadId:''}${request.nativeWorker?':helper:'+preparation.sessionKey:''}`,
@@ -339,8 +339,9 @@ export class CodexProtocolRuntime {
         if (context.signal?.aborted) return;
         if (Buffer.byteLength(JSON.stringify(message)) > MAX_FRAME_BYTES) throw new Error("Codex frame exceeds cap");
         if (message.id !== undefined && !message.method) {
-          const method = pending.get(message.id);
-          if (!method) throw new Error("Unmatched Codex response");
+          const call = pending.get(message.id);
+          if (!call) throw new Error("Unmatched Codex response");
+          const { method, steeringId } = call;
           pending.delete(message.id);
           if(method==='fs/watch'){
             await request.nativeControl.observe('watch',{watching:!message.error,...(message.error?{reason:'Native file watching unavailable'}:{})});
@@ -348,16 +349,11 @@ export class CodexProtocolRuntime {
           }
           if (method === "turn/steer") {
             if (!message.error && message.result?.turnId === turnId) {
-              unacknowledgedSteering.delete(steeringRequests.get(message.id));
+              unacknowledgedSteering.delete(steeringId);
             } else if (!message.error) throw new Error("Steering acknowledged a different turn");
             continue;
           }
-          if (message.error) {
-            if (method === "turn/steer" && (completed || pause || closing)) continue;
-            throw new Error(`Codex ${method} failed`);
-          }
-          if (method === "turn/steer" && message.result?.turnId !== turnId)
-            throw new Error("Steering acknowledged a different turn");
+          if (message.error) throw new Error(`Codex ${method} failed`);
           if (method === "initialize") {
             await session.send({ method: "initialized", params: {} });
             if (new Set(request.tools.map((t) => t.name)).size !== request.tools.length)
@@ -422,8 +418,7 @@ export class CodexProtocolRuntime {
                   if (seenSteering.has(m.id)) continue;
                   seenSteering.add(m.id);
                   if (typeof m.text !== "string" || Buffer.byteLength(m.text) > 32000 || m.images?.length) continue;
-                  const id = await send("turn/steer", { threadId, expectedTurnId: turnId, input: [{ type: "text", text: m.text }] });
-                  steeringRequests.set(id, m.id);
+                  await send("turn/steer", { threadId, expectedTurnId: turnId, input: [{ type: "text", text: m.text }] }, m.id);
                 }
               } catch (error) { if (!completed && !pause && !closing) steeringFailure = error; }
               finally { steeringPending = false; }
@@ -438,7 +433,7 @@ export class CodexProtocolRuntime {
         // publish read-only lifecycle metadata before its RPC response binds the ID.
         const notification = message.id === undefined;
         if (notification && p.threadId === null && ['mcpServer/startupStatus/updated', 'mcpServer/oauthLogin/completed'].includes(message.method)) continue;
-        const resuming = [...pending.values()].includes('thread/resume') ? preparation?.previous?.threadId : undefined;
+        const resuming = [...pending.values()].some(({method})=>method==='thread/resume') ? preparation?.previous?.threadId : undefined;
         if (notification && !threadId && typeof resuming === 'string' && p.threadId === resuming
             && ['thread/status/changed', 'warning', 'mcpServer/startupStatus/updated'].includes(message.method)) continue;
         if (p.threadId !== undefined && p.threadId !== threadId) throw new Error("Cross-thread Codex event");
@@ -524,8 +519,15 @@ export class CodexProtocolRuntime {
               status: result.success ? "completed" : "failed", durationMs: Math.max(0, Date.now() - started) } } };
           }
           // The dynamic-tool wire schema uses contentItems, not model output text.
+          if (context.signal?.aborted) return;
           if (result.content) { result.contentItems = result.content; delete result.content; }
-          await session.send({ id: message.id, result: boundedToolResult(result, tool.name, executionId) });
+          const wireResult = boundedToolResult(result, tool.name, executionId);
+          try {
+            await session.send({ id: message.id, result: wireResult });
+          } catch {
+            if (context.signal?.aborted) return;
+            throw new Error("ROST_TOOL_DELIVERY_UNKNOWN: Rakazo could not confirm delivery of a tool result. Check existing work before continuing. No automatic retry was made.");
+          }
           if (pause) return;
         } else if (message.method === "item/tool/requestUserInput" && message.id !== undefined) {
           if (!turnId || p.threadId !== threadId || p.turnId !== turnId) throw new Error("Unbound native question");
@@ -539,7 +541,7 @@ export class CodexProtocolRuntime {
         } else if (message.method === "turn/started") {
           const started = p.turn?.id;
           if (typeof started !== "string" || (turnId && turnId !== started)
-              || (!turnId && !compacting && ![...pending.values()].some(m=>m==='turn/start'||m==='review/start'))) throw new Error("Unsolicited Codex turn");
+              || (!turnId && !compacting && ![...pending.values()].some(({method})=>method==='turn/start'||method==='review/start'))) throw new Error("Unsolicited Codex turn");
           turnId = started;
         } else if (message.method === "item/agentMessage/delta") {
           if (!turnId || p.threadId !== threadId || p.turnId !== turnId) throw new Error("Unbound Codex text event");

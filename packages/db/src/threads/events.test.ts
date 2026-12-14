@@ -121,7 +121,11 @@ describe("finalizeRun", () => {
         attempt: { updateMany: vi.fn(async () => ({ count: 1 })) },
         task: { updateMany: vi.fn(async () => ({ count: 1 })) },
         thread: { update: vi.fn(async () => ({ nextEventSeq: 1 })) },
-        event: { create: createEvent, deleteMany: vi.fn(async () => ({ count: 0 })) },
+        event: {
+          create: createEvent,
+          findMany: vi.fn(async () => []),
+          deleteMany: vi.fn(async () => ({ count: 0 })),
+        },
         secret: { deleteMany: vi.fn(async () => ({ count: 0 })) },
         steeringMessage: {
           deleteMany: vi.fn(async () => ({ count: 0 })),
@@ -269,6 +273,7 @@ describe("finalizeRun", () => {
       secret: { deleteMany: vi.fn(async () => ({ count: 0 })) },
       event: {
         create: vi.fn(async () => ({ threadId: "thread-1", seq: 0 })),
+        findMany: vi.fn(async () => []),
         deleteMany: vi.fn(async () => ({ count: 0 })),
       },
       steeringMessage: {
@@ -316,6 +321,7 @@ describe("finalizeRun", () => {
       thread: { update: vi.fn(async () => ({ nextEventSeq: 1 })) },
       event: {
         create: vi.fn(async () => ({ threadId: "thread-1", seq: 0 })),
+        findMany: vi.fn(async () => []),
         deleteMany: vi.fn(async () => ({ count: 0 })),
       },
       secret: { deleteMany: vi.fn(async () => ({ count: 0 })) },
@@ -384,6 +390,7 @@ describe("finalizeRun", () => {
       thread: { update: vi.fn(async () => ({ nextEventSeq: 1 })) },
       event: {
         create: vi.fn(async () => ({ threadId: "thread-1", seq: 0 })),
+        findMany: vi.fn(async () => []),
         deleteMany: vi.fn(async () => ({ count: 0 })),
       },
       secret: { deleteMany: vi.fn(async () => ({ count: 0 })) },
@@ -464,6 +471,7 @@ describe("finalizeRun", () => {
       thread: { update: vi.fn(async () => ({ nextEventSeq: 1 })) },
       event: {
         create: vi.fn(async () => ({ threadId: "thread-1", seq: 0 })),
+        findMany: vi.fn(async () => []),
         deleteMany: vi.fn(async () => ({ count: 0 })),
       },
       secret: { deleteMany: vi.fn(async () => ({ count: 0 })) },
@@ -5116,7 +5124,7 @@ describe("claimSteering", () => {
           findUniqueOrThrow: vi.fn().mockResolvedValue({ nextMessageSeq: 7 }),
           update: vi.fn().mockResolvedValue({ nextEventSeq: 1 }),
         },
-        event: { create: vi.fn() },
+        event: { create: vi.fn(), findMany: vi.fn(async () => []) },
         messagingIdentity: {
           findMany: vi.fn().mockResolvedValue([{ provider: "telegram", address: "+15550001" }]),
         },
@@ -5159,7 +5167,7 @@ describe("claimSteering", () => {
         findUniqueOrThrow: vi.fn().mockResolvedValue({ nextMessageSeq: 7 }),
         update: vi.fn().mockResolvedValue({ nextEventSeq: 1 }),
       },
-      event: { create: vi.fn() },
+      event: { create: vi.fn(), findMany: vi.fn(async () => []) },
       steeringMessage: {
         findMany: vi.fn().mockResolvedValue([
           {
@@ -5278,6 +5286,7 @@ describe("claimSteering", () => {
       const tx = {
         $queryRaw: vi.fn(),
         run: { findFirst: vi.fn().mockResolvedValue({ id: "run-routine", trigger }) },
+        event: { findMany: vi.fn(async () => []) },
         steeringMessage: {
           findMany: vi.fn().mockResolvedValue([]),
           updateMany: vi.fn(),
@@ -5319,6 +5328,7 @@ describe("claimSteering", () => {
           })),
         },
         steeringMessage: { findMany: vi.fn(async () => []), updateMany: vi.fn() },
+        event: { findMany: vi.fn(async () => []) },
       };
       const prisma = {
         $transaction: async (action: (client: typeof tx) => unknown) => action(tx),
@@ -5358,6 +5368,7 @@ describe("claimSteering", () => {
         findMany: vi.fn().mockResolvedValue([]),
         updateMany: vi.fn(),
       },
+      event: { findMany: vi.fn(async () => []) },
     };
     const prisma = {
       $transaction: vi.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
@@ -5866,10 +5877,20 @@ describe("held instruction answers", () => {
 });
 
 describe("discardAnsweredSteering", () => {
-  function client(reply: { seq: number } | null, payloads: unknown[] = []) {
+  function client(
+    reply: { seq: number } | null,
+    payloads: unknown[] = [],
+    dispatched: unknown[] = [],
+  ) {
     return {
       message: { findFirst: vi.fn().mockResolvedValue(reply) },
-      event: { findMany: vi.fn().mockResolvedValue(payloads.map((payload) => ({ payload }))) },
+      event: {
+        findMany: vi.fn(async ({ where }: { where: { type: string } }) =>
+          (where.type === "run.steering.dispatched" ? dispatched : payloads).map((payload) => ({
+            payload,
+          })),
+        ),
+      },
       steeringMessage: { deleteMany: vi.fn() },
     };
   }
@@ -5887,11 +5908,22 @@ describe("discardAnsweredSteering", () => {
         }),
       }),
     );
-    expect(tx.event.findMany).not.toHaveBeenCalled();
+    expect(tx.event.findMany).toHaveBeenCalledExactlyOnceWith({
+      where: { threadId: "thread-1", runId: "run-1", type: "run.steering.dispatched" },
+      select: { payload: true },
+    });
     expect(tx.steeringMessage.deleteMany).not.toHaveBeenCalled();
     tx.message.findFirst.mockResolvedValue({ seq: 8 });
     await discardAnsweredSteering(tx as never, { threadId: "thread-1", runId: "run-1" });
     expect(tx.steeringMessage.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("retires a dispatched steering row even if an interrupted run never wrote a reply", async () => {
+    const tx = client(null, [], [{ steeringId: "possibly-delivered" }, { steeringId: 1 }, null]);
+    await discardAnsweredSteering(tx as never, { threadId: "thread-1", runId: "run-1" });
+    expect(tx.steeringMessage.deleteMany).toHaveBeenCalledExactlyOnceWith({
+      where: { runId: "run-1", claimedAt: { not: null }, id: { in: ["possibly-delivered"] } },
+    });
   });
 
   it("only discards claims ordered before a reply, including the next sequence", async () => {

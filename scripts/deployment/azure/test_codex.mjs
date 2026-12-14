@@ -9,6 +9,7 @@ import { CodexProtocolRuntime, issueCapability, questionEvent, usageFromCodex, T
   runtimeFailure, runtimeConfig, statusFromCodex, boundedToolResult } from "./rakazo/packages/adapters/src/codex-protocol.mjs";
 import { openComputerRuntime } from "./rakazo/packages/adapters/src/codex-transport.mjs";
 import { SessionQueue, mountCodexSessions } from "./rakazo/infra/sandboxes/supervisor/src/codex-sessions.mjs";
+import { mountCodexSessions as mountSourceSessions } from "../../../infra/sandboxes/supervisor/src/codex-sessions.mjs";
 import { canonicalToolPaths } from "./rakazo/packages/adapters/src/bot-path-contract.mjs";
 
 const options = { key: "x".repeat(64), models: ["deployment"], baseUrl: "http://rost-inference:8080/v1" };
@@ -670,29 +671,325 @@ test("input frame cap is explicit, enforced before sending, and distinct from a 
   await assert.rejects(s.send({ id: 3 }), /session is closed/);
 });
 
-function supervisorFixture(wait = Promise.resolve(), role = "manager", native = false) {
-  const routes = new Map(), executions = [];
+for (const clean of [false, true]) test(`archive transport rejects queued requests after ${clean ? "clean EOF" : "error"}`, async () => {
+  const calls = [];
+  const session = await openComputerRuntime("http://supervisor", "private",
+    { kind: "docker", id: "computer", botId: "bot" }, { runtime: "codex", runId: "run" }, scope, async (url, init) => {
+      calls.push(init.method);
+      if (init.method === "POST") return Response.json({ id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" });
+      if (init.method === "DELETE") return Response.json({ closed: true });
+      const after = Number(new URL(url).searchParams.get("after"));
+      return Response.json({ error: !clean, inputClosed: clean, closed: after === 1, events: [{ sequence: after + 1,
+        message: after === 0 ? { method: "item/agentMessage/delta" } : { id: 40, method: "item/tool/call" } }] });
+    });
+  const seen = [];
+  await assert.rejects(async () => {
+    for await (const message of session.messages) {
+      seen.push(message.method);
+      await assert.rejects(session.send({ method: "turn/steer" }), /ROST_NATIVE_INTERRUPTED/);
+    }
+  }, /ROST_NATIVE_INTERRUPTED/);
+  assert.deepEqual(seen, ["item/agentMessage/delta"]);
+  await session.close();
+  assert.deepEqual(calls, ["POST", "GET", "GET", "DELETE"]);
+});
+
+function supervisorFixture(wait = Promise.resolve(), role = "manager", native = false, mount = mountCodexSessions, hooks = {}) {
+  const routes = new Map(), executions = [], starts = [], streams = new Map();
   const app = Object.fromEntries(["get", "post", "delete"].map((method) => [method,
     (path, handler) => { routes.set(`${method} ${path}`, handler); }]));
   const stream = new PassThrough();
+  let attempts = 0;
   const docker = { getContainer: () => ({ inspect: async () => ({ Id: "gateway",
       Config: { Labels: { "rost.inference-gateway": "true" } }, NetworkSettings: { Networks: {} } }) }),
     getNetwork: () => ({ connect: async () => {} }),
-    modem: { demuxStream: (_stream, output) => { stream.output = output; } } };
-  const sessions = mountCodexSessions(app, { docker, env: { CODEX_INFERENCE_BASE_URL: options.baseUrl,
+    modem: { demuxStream: (attached, output) => { attached.output = output; } } };
+  const sessions = mount(app, { docker, env: { CODEX_INFERENCE_BASE_URL: options.baseUrl,
     CODEX_DEPLOYMENTS: "deployment", CODEX_GATEWAY_CONTAINER: "gateway", ...(native?{ROST_AGENT_NATIVE:'1'}:{}) },
-    managedContainer: async () => { await wait; return {
-      container: { exec: async (spec) => { executions.push(spec); return { start: async () => stream }; } },
+    managedContainer: async () => { const attempt = ++attempts; await wait; await hooks.lookup?.(attempt); return {
+      container: { exec: async (spec) => {
+        executions.push(spec);
+        await hooks.exec?.(attempt);
+        return { start: async () => {
+          starts.push(attempt);
+          const attached = attempt === 1 ? stream : new PassThrough();
+          streams.set(attempt, attached);
+          await hooks.start?.(attempt);
+          return attached;
+        } };
+      } },
       info: { Config: { Labels: { "rost.role": role } }, State: { Running: true }, NetworkSettings: { Networks: {} } } }; } });
-  const context = (patch = {}) => ({ req: { param: (key) => ({ id: "computer", session: [...sessions.keys()][0] }[key]),
+  const context = (patch = {}) => ({ req: { param: (key) => ({ id: "computer", session: patch.session ?? [...sessions.keys()][0] }[key]),
     header: (key) => ({ "x-rakazo-bot-id": "bot", "x-rakazo-space-id": "space", "x-rakazo-user-id": "user",
-      "x-rakazo-run-id": "run", ...patch.headers }[key]), query: () => "0",
+      "x-rakazo-run-id": "run", ...patch.headers }[key]), query: () => String(patch.after ?? 0),
     json: async () => patch.body ?? { runtime: "codex", runId: "run", model: "deployment", inferenceBaseUrl: options.baseUrl, capability: "scoped-token" } },
     json: (body, status = 200) => ({ body, status }) });
   const root = "/computers/:id/agent-sessions";
-  return { routes, sessions, executions, stream, context, start: (c) => routes.get(`post ${root}`)(c),
+  return { routes, sessions, executions, starts, streams, stream, context, start: (c) => routes.get(`post ${root}`)(c),
     close: (c) => routes.get(`delete ${root}/:session`)(c), poll: (c) => routes.get(`get ${root}/:session`)(c),
     send: (c) => routes.get(`post ${root}/:session`)(c) };
+}
+
+const nativeScopeKey = createHash('sha256').update(JSON.stringify({botId:'bot',kind:'native_session',spaceId:'space',userId:'user'})).digest('hex');
+const nativeSessionBody = lane => ({runtime:'codex',runId:'run',model:'deployment',inferenceBaseUrl:options.baseUrl,capability:'scoped-token',native:{version:1,key:nativeScopeKey,lane}});
+const initialize = { id: 0, method: "initialize", params: { clientInfo: { name: "fixture", version: "1" } } };
+
+for (const [name, mount] of [["source", mountSourceSessions], ["archive", mountCodexSessions]]) {
+  for (const invalid of [false, true]) {
+    test(`${name} supervisor handles split Codex UTF-8 correctly (invalid: ${invalid})`, async () => {
+      const f = supervisorFixture(Promise.resolve(), "manager", false, mount);
+      const c = f.context();
+      assert.equal((await f.start(c)).status, 200);
+      const progress = { method: "item/agentMessage/delta", params: { delta: "fixture" } };
+      const call = { id: 42, method: "item/tool/call", params: { arguments: { city: "\u53f0\u5317" } } };
+      const frame = Buffer.from(JSON.stringify(call) + "\r\n");
+      const split = frame.indexOf(Buffer.from("\u53f0")) + 1;
+      if (invalid) frame[split] = 0xff;
+      try {
+        f.stream.output.write(JSON.stringify(progress) + "\n");
+        f.stream.output.write(frame.subarray(0, split));
+        f.stream.output.write(frame.subarray(split));
+        f.stream.output.write(JSON.stringify(terminal) + "\n");
+        const batch = f.poll(c).body;
+        assert.equal(batch.error, invalid);
+        assert.equal(batch.inputClosed, invalid);
+        assert.deepEqual(batch.events.map((event) => event.message), invalid ? [progress] : [progress, call, terminal]);
+      } finally { f.close(c); }
+    });
+  }
+  for (const invalid of ["oversized", "non-object", "truncated UTF-8"]) {
+    test(`${name} supervisor rejects ${invalid} Codex frames without publishing them`, async () => {
+      const f = supervisorFixture(Promise.resolve(), "manager", false, mount);
+      const c = f.context();
+      assert.equal((await f.start(c)).status, 200);
+      const progress = { method: "item/agentMessage/delta", params: { delta: "fixture" } };
+      try {
+        f.stream.output.write(JSON.stringify(progress) + "\n");
+        if (invalid === "oversized") {
+          f.stream.output.write(" ".repeat(1024 * 1024 - 1));
+          f.stream.output.write(JSON.stringify(terminal) + "\n");
+        } else if (invalid === "non-object") {
+          f.stream.output.write("[]\n" + JSON.stringify(terminal) + "\n");
+        } else {
+          f.stream.output.write(Buffer.from([0xe5, 0x8f]));
+          f.stream.emit("end");
+        }
+        const batch = f.poll(c).body;
+        assert.equal(batch.error, true);
+        assert.equal(batch.inputClosed, true);
+        assert.deepEqual(batch.events, [{ sequence: 1, message: progress }]);
+      } finally { f.close(c); }
+    });
+  }
+  for (const [event, expectedStatus] of [["timeout", 504], ["close", 502], ["error", 502], ["drain", 200]]) {
+    test(`${name} supervisor distinguishes an attempted backpressured write on ${event}`, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const f = supervisorFixture(Promise.resolve(), "manager", false, mount);
+      const c = f.context();
+      assert.equal((await f.start(c)).status, 200);
+      const normalWrite = f.stream.write.bind(f.stream);
+      const signals = ["drain", "close", "error"];
+      const before = signals.map((signal) => f.stream.listenerCount(signal));
+      const { promise: wrote, resolve: observedWrite } = Promise.withResolvers();
+      const frame = { id: 42, result: { success: true, contentItems: [{ type: "inputText", text: "fixture" }] } };
+      let writes = 0;
+      f.stream.write = (data) => { writes++; normalWrite(data); observedWrite(); return false; };
+      const posting = f.send(f.context({ body: frame }));
+      let result;
+      void posting.then((reply) => { result = reply; });
+      try {
+        await wrote;
+        assert.deepEqual(JSON.parse(f.stream.read().toString()), frame);
+        if (event === "timeout") t.mock.timers.tick(5000);
+        else if (event === "error") f.stream.emit("error", new Error("private fixture socket error"));
+        else f.stream.emit(event);
+        await new Promise(setImmediate);
+        assert.equal(result?.status, expectedStatus);
+        if (event !== "drain") assert.match(result.body.error, /delivery could not be confirmed/i);
+        assert.deepEqual(signals.map((signal) => f.stream.listenerCount(signal)), before);
+        assert.equal((await f.send(f.context({ body: { method: "unsupported/fixture" } }))).status, 400);
+        assert.equal(writes, 1);
+      } finally {
+        t.mock.timers.tick(5000);
+        await posting;
+        f.close(c);
+      }
+    });
+  }
+  test(`${name} supervisor reaps a session whose open response was lost`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const f = supervisorFixture(Promise.resolve(), "manager", false, mount);
+    const c = f.context();
+    const requests = [];
+    await assert.rejects(openComputerRuntime("http://supervisor", "fixture",
+      { kind: "docker", id: "computer", botId: "bot" },
+      { runtime: "codex", runId: "run", model: "deployment", inferenceBaseUrl: options.baseUrl, capability: "fixture" },
+      scope, async (_url, init) => {
+        requests.push(init.method);
+        assert.equal(init.method, "POST");
+        assert.equal((await f.start(f.context({ body: JSON.parse(init.body) }))).status, 200);
+        throw new TypeError("fixture lost the open response after supervisor attachment");
+      }), /fixture lost the open response/);
+    const [unclaimed] = f.sessions.keys();
+    try {
+      assert.deepEqual(requests, ["POST"]);
+      t.mock.timers.tick(29_999);
+      assert.equal((await f.start(c)).status, 400);
+      assert.equal(f.poll(c).status, 200);
+      assert.equal((await f.send(f.context({ body: initialize, headers: { "x-rakazo-run-id": "foreign-run" } }))).status, 400);
+      const actualInput = f.stream.read();
+      assert.equal(actualInput, null);
+      t.mock.timers.tick(1);
+      assert.equal(f.sessions.size, 0);
+      assert.equal(f.stream.destroyed, true);
+      assert.equal((await f.send(f.context({ body: initialize, session: unclaimed }))).status, 400);
+      assert.deepEqual(f.starts, [1]); // Expiry never starts a replacement by itself.
+      assert.equal((await f.start(c)).status, 200);
+      assert.deepEqual(f.starts, [1, 2]);
+    } finally {
+      for (const session of f.sessions.keys()) f.close(f.context({ session }));
+    }
+  });
+  test(`${name} supervisor keeps an initialized session within its original lifetime`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const f = supervisorFixture(Promise.resolve(), "manager", false, mount);
+    const c = f.context();
+    assert.equal((await f.start(c)).status, 200);
+    try {
+      t.mock.timers.tick(20_000);
+      assert.equal((await f.send(f.context({ body: initialize }))).status, 200);
+      assert.deepEqual(JSON.parse(f.stream.read().toString()), initialize);
+      t.mock.timers.tick(10_000);
+      assert.equal(f.sessions.size, 1);
+      assert.equal(f.stream.destroyed, false);
+      t.mock.timers.tick(30 * 60_000 - 30_000);
+      assert.equal(f.sessions.size, 0);
+      assert.equal(f.stream.destroyed, true);
+      assert.deepEqual(f.starts, [1]);
+    } finally {
+      for (const session of f.sessions.keys()) f.close(f.context({ session }));
+    }
+  });
+  test(`${name} supervisor expires an unclaimed helper without closing its initialized parent`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const f = supervisorFixture(Promise.resolve(), "manager", true, mount);
+    const { body: parent } = await f.start(f.context({ body: nativeSessionBody("main") }));
+    try {
+      assert.equal((await f.send(f.context({ session: parent.id, body: initialize }))).status, 200);
+      assert.equal((await f.start(f.context({ body: nativeSessionBody("helper") }))).status, 200);
+      t.mock.timers.tick(30_000);
+      assert.deepEqual([...f.sessions.keys()], [parent.id]);
+      assert.equal(f.streams.get(2).destroyed, true);
+      assert.equal(f.stream.destroyed, false);
+      assert.equal(f.poll(f.context({ session: parent.id })).status, 200);
+    } finally {
+      for (const session of f.sessions.keys()) f.close(f.context({ session }));
+    }
+  });
+  test(`${name} supervisor reports input closed on every batch after EOF without discarding notifications`, async () => {
+    const f = supervisorFixture(Promise.resolve(), "manager", false, mount);
+    const c = f.context(); await f.start(c);
+    try {
+      f.stream.output.write('{"method":"item/agentMessage/delta"}\n'.repeat(128) + JSON.stringify(terminal) + '\n');
+      f.stream.emit("end");
+      const first = f.poll(c).body;
+      const last = f.poll(f.context({ after: 128 })).body;
+      assert.deepEqual([first.closed, first.error, first.inputClosed, first.events.length], [false, false, true, 128]);
+      assert.deepEqual([last.closed, last.error, last.inputClosed, last.events.length], [true, false, true, 1]);
+      assert.deepEqual(last.events[0], { sequence: 129, message: terminal });
+      assert.equal((await f.send(f.context({ body: { id: 1, method: "turn/steer" } }))).status, 400);
+    } finally { f.close(c); }
+  });
+  test(`${name} supervisor detects a socket close without end or error`, async () => {
+    const f = supervisorFixture(Promise.resolve(), "manager", false, mount);
+    const c = f.context(); await f.start(c);
+    try {
+      f.stream.output.write(JSON.stringify(terminal) + '\n');
+      f.stream.emit("close");
+      const batch = f.poll(c).body;
+      assert.deepEqual([batch.closed, batch.error, batch.inputClosed], [true, true, true]);
+      assert.deepEqual(batch.events, [{ sequence: 1, message: terminal }]);
+    } finally { f.close(c); }
+  });
+  test(`${name} supervisor keeps the creation lock when another request is rejected`, async () => {
+    let release;
+    const wait = new Promise((resolve) => { release = resolve; });
+    const f = supervisorFixture(wait, "manager", false, mount);
+    const first = f.start(f.context());
+    try {
+      const competing = (runId) => f.start(f.context({ headers: { "x-rakazo-run-id": runId },
+        body: { runtime: "codex", runId, model: "deployment", inferenceBaseUrl: options.baseUrl,
+          capability: "fixture-token" } }));
+      assert.equal((await competing("second")).status, 400);
+      const third = competing("third");
+      release();
+      assert.deepEqual((await Promise.all([first, third])).map((result) => result.status), [200, 400]);
+      assert.equal(f.executions.length, 1);
+    } finally {
+      release();
+      await first;
+      for (const [session, record] of f.sessions) {
+        f.close(f.context({ session, headers: { "x-rakazo-run-id": JSON.parse(record.identity).at(-1) } }));
+      }
+    }
+  });
+  for (const stage of ["lookup", "exec", "start"]) {
+    test(`${name} supervisor does not publish an in-flight helper after its parent closes during ${stage}`, { timeout: 5000 }, async () => {
+      const { promise: waiting, resolve: reached } = Promise.withResolvers();
+      const { promise: resume, resolve: release } = Promise.withResolvers();
+      const f = supervisorFixture(Promise.resolve(), "manager", true, mount, {
+        [stage]: async (attempt) => { if (attempt === 2) { reached(); await resume; } },
+      });
+      const main = f.context({ body: nativeSessionBody("main") });
+      const child = f.context({ body: nativeSessionBody("helper") });
+      const parent = await f.start(main);
+      assert.equal(parent.status, 200);
+      const starting = f.start(child);
+      try {
+        await Promise.race([waiting, starting.then(() => assert.fail("helper did not reach the gated stage"))]);
+        assert.equal(f.close(f.context({ session: parent.body.id })).status, 200);
+        // Reusing the same scope does not transfer custody of the earlier helper.
+        const successor = await f.start(main);
+        assert.equal(successor.status, 200);
+        release();
+        assert.equal((await starting).status, 400);
+        assert.deepEqual([...f.sessions.keys()], [successor.body.id]);
+        assert.equal(f.executions.length, stage === "lookup" ? 2 : 3);
+        assert.equal(f.starts.includes(2), stage === "start");
+        if (stage === "start") assert.equal(f.streams.get(2).destroyed, true);
+        assert.equal(f.streams.get(3).destroyed, false);
+        // The current parent can still own a new helper, and closing it reaps that helper.
+        assert.equal((await f.start(child)).status, 200);
+        assert.equal(f.close(f.context({ session: successor.body.id })).status, 200);
+        assert.equal(f.sessions.size, 0);
+        assert.equal(f.streams.get(4).destroyed, true);
+      } finally {
+        release();
+        await starting;
+        for (const session of f.sessions.keys()) f.close(f.context({ session }));
+      }
+    });
+  }
+  test(`${name} supervisor ignores a retired parent's later socket error for the successor's helper`, async () => {
+    const f = supervisorFixture(Promise.resolve(), "manager", true, mount);
+    const main = f.context({ body: nativeSessionBody("main") });
+    const child = f.context({ body: nativeSessionBody("helper") });
+    try {
+      const original = await f.start(main);
+      assert.equal(original.status, 200);
+      assert.equal(f.close(f.context({ session: original.body.id })).status, 200);
+      const successor = await f.start(main);
+      const helper = await f.start(child);
+      assert.equal(helper.status, 200);
+      f.stream.emit("error", new Error("delayed error from the original parent's stream"));
+      assert.equal(f.poll(f.context({ session: helper.body.id })).status, 200);
+      assert.equal(f.streams.get(3).destroyed, false);
+      assert.equal(f.close(f.context({ session: successor.body.id })).status, 200);
+      assert.equal(f.streams.get(3).destroyed, true);
+    } finally {
+      for (const session of f.sessions.keys()) f.close(f.context({ session }));
+    }
+  });
 }
 test("supervisor owns a fixed non-root command and rejects cross-principal polling", async () => {
   const f = supervisorFixture(); const c = f.context();
@@ -736,8 +1033,7 @@ test("runtime creation is fenced and cleanup failures release ownership", async 
   await assert.rejects(collect(runtime, f.request)); assert.equal(runtime.active.size, 0);
 });
 test('native lanes require exact private scope and a live parent; closing it reaps helpers',async()=>{
-  const key=createHash('sha256').update(JSON.stringify({botId:'bot',kind:'native_session',spaceId:'space',userId:'user'})).digest('hex');
-  const body=lane=>({runtime:'codex',runId:'run',model:'deployment',inferenceBaseUrl:options.baseUrl,capability:'scoped-token',native:{version:1,key,lane}});
+  const body=nativeSessionBody;
   const f=supervisorFixture(Promise.resolve(),'manager',true);
   assert.equal((await f.start(f.context({body:body('helper')}))).status,400);
   assert.equal((await f.start(f.context({body:body('main')}))).status,200);

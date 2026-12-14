@@ -11,23 +11,34 @@ const sessionArg = args.indexOf("--session-id");
 const sessionId = sessionArg < 0 ? undefined : args[sessionArg + 1];
 const foreignSession = "00000000-0000-4000-8000-000000000001";
 let promptId;
-const out = (event) =>
-  process.stdout.write(`${JSON.stringify({ session_id: sessionId, ...event })}\n`);
-const stream = (event) =>
-  out({
-    type: "stream_event",
-    parent_tool_use_id: null,
-    event,
-    ...(scenario === "tool-interrupted-reply" && event.type === "message_start"
-      ? { resume_reason: "interrupted_turn" }
-      : {}),
-    ...(scenario === "wrong-prompt-stream" && event.type === "message_start"
-      ? { user_message_uuid: foreignSession }
-      : {}),
-    ...(scenario === "foreign-tool-stream" && event.type === "content_block_start"
-      ? { session_id: foreignSession }
-      : {}),
+let resultIndex = 0;
+const out = (event, ending = "\n") => {
+  const line = JSON.stringify({
+    session_id: sessionId,
+    ...(event.type === "result" ? { result_index: resultIndex++ } : {}),
+    ...event,
   });
+  if (scenario === "tool-envelope-duplicate-key" && event.type === "assistant")
+    return process.stdout.write(
+      `{"session_id":"PRIVATE_STREAM_DIAGNOSTIC",${line.slice(1)}${ending}`,
+    );
+  return process.stdout.write(`${line}${ending}`);
+};
+const streamRecord = (event) => ({
+  type: "stream_event",
+  parent_tool_use_id: null,
+  event,
+  ...(scenario === "tool-interrupted-reply" && event.type === "message_start"
+    ? { resume_reason: "interrupted_turn" }
+    : {}),
+  ...(scenario === "wrong-prompt-stream" && event.type === "message_start"
+    ? { user_message_uuid: foreignSession }
+    : {}),
+  ...(scenario === "foreign-tool-stream" && event.type === "content_block_start"
+    ? { session_id: foreignSession }
+    : {}),
+});
+const stream = (event) => out(streamRecord(event));
 
 /** Prints a subcommand's output and exits once it is flushed. */
 const reply = (text, code = 0) => process.stdout.write(text, () => process.exit(code));
@@ -73,17 +84,6 @@ async function inventory() {
 /** Answers one stream-json request the way the CLI would, by scenario. */
 async function chat() {
   writeFileSync(`${recordPath}.spawned`, "");
-  // Like the CLI, keeps each session in its config dir, when the test gives it a temporary one.
-  const folder = join(process.env.CLAUDE_CONFIG_DIR ?? "", "projects", "-rakazo");
-  if (process.env.CLAUDE_CONFIG_DIR?.startsWith(tmpdir())) {
-    mkdirSync(folder, { recursive: true });
-    // Each reply below is saved after an entry of the CLI's own, where a resume continues.
-    const entries = [1, 2].map((n) => ({ uuid: `reply-${n}`, parentUuid: `before-reply-${n}` }));
-    writeFileSync(
-      join(folder, `${sessionId}.jsonl`),
-      entries.map((entry) => JSON.stringify(entry)).join("\n"),
-    );
-  }
   if (scenario === "slow-reply") await new Promise((resolve) => setTimeout(resolve, 300));
   const tools = await inventory();
   const names = tools.tools.map((tool) => `mcp__rakazo__${tool.name}`);
@@ -131,6 +131,10 @@ async function chat() {
       "unrelated-missing-anchor",
       "missing-anchor-after-inference",
       "unowned-missing-anchor",
+      "missing-session-with-usage",
+      "missing-session-without-duration",
+      "missing-session-policy-denial",
+      "missing-unrelated-target",
     ].includes(scenario) &&
     args.includes("--resume")
   ) {
@@ -149,12 +153,28 @@ async function chat() {
       subtype: "error_during_execution",
       is_error: true,
       num_turns: 0,
-      duration_api_ms: scenario === "missing-anchor-after-inference" ? 8 : 0,
+      duration_api_ms:
+        scenario === "missing-anchor-after-inference"
+          ? 8
+          : scenario === "missing-session-without-duration"
+            ? undefined
+            : 0,
+      total_cost_usd: 0,
+      usage: { input_tokens: scenario === "missing-session-with-usage" ? 3 : 0, output_tokens: 0 },
+      modelUsage: {},
+      startup_failure_reason:
+        scenario === "missing-session-policy-denial"
+          ? "provider_not_allowed"
+          : scenario === "missing-unrelated-target"
+            ? "resume_target_not_found"
+            : undefined,
       ...(scenario === "unowned-missing-anchor" ? { session_id: undefined } : {}),
       errors: [
-        scenario.includes("anchor")
-          ? `No message found with message.uuid of: ${scenario === "unrelated-missing-anchor" ? foreignSession : args[args.indexOf("--resume-session-at") + 1]}`
-          : "No conversation found with that session ID",
+        scenario === "missing-unrelated-target"
+          ? `No conversation found with session ID: ${foreignSession}`
+          : scenario.includes("anchor")
+            ? `No message found with message.uuid of: ${scenario === "unrelated-missing-anchor" ? foreignSession : args[args.indexOf("--resume-session-at") + 1]}`
+            : "No conversation found with that session ID",
       ],
     });
     return;
@@ -172,13 +192,41 @@ async function chat() {
     if (frame.type === "user" && frame.shouldQuery === false) {
       out({
         type: "result",
-        subtype: "success",
+        subtype: scenario === "replay-error-subtype" ? "error_during_execution" : "success",
         is_error: false,
         num_turns: scenario === "no-replay" ? 1 : 0,
+        result: "",
+        duration_api_ms: 0,
+        total_cost_usd: 0,
+        usage: { input_tokens: scenario === "replay-billed" ? 5 : 0, output_tokens: 0 },
+        modelUsage: {},
+        ...(scenario === "replay-duplicate-result" ? { result_index: 0 } : {}),
       });
+    } else if (frame.type === "user" && frame.uuid) {
+      writeFileSync(`${recordPath}.live-prompt`, "");
     }
   }
   promptId = frames.at(-1)?.uuid;
+  // Claude Code can insert a prompt snapshot between the live user frame and the assistant.
+  if (process.env.CLAUDE_CONFIG_DIR?.startsWith(tmpdir()) && promptId) {
+    const folder = join(process.env.CLAUDE_CONFIG_DIR, "projects", "-rakazo");
+    mkdirSync(folder, { recursive: true });
+    const entries = [{ type: "user", uuid: promptId, parentUuid: null }];
+    if (scenario === "tool-with-foreign-anchor")
+      entries.unshift({ type: "user", uuid: "different-prompt", parentUuid: null });
+    for (const n of [1, 2]) {
+      const anchor = { type: "attachment", uuid: `before-reply-${n}`, parentUuid: promptId };
+      if (scenario !== "tool-with-missing-anchor") entries.push(anchor);
+      if (scenario === "tool-with-duplicate-anchor") entries.push(anchor);
+      if (scenario === "tool-with-foreign-anchor") anchor.parentUuid = "different-prompt";
+      entries.push({ type: "assistant", uuid: `reply-${n}`, parentUuid: anchor.uuid });
+    }
+    const transcript = entries.map((entry) => JSON.stringify({ ...entry, sessionId })).join("\n");
+    writeFileSync(
+      join(folder, `${sessionId}.jsonl`),
+      scenario === "tool-with-partial-reply" ? transcript : `${transcript}\n`,
+    );
+  }
   const system = readFileSync(args[args.indexOf("--system-prompt-file") + 1], "utf8");
   writeFileSync(
     recordPath,
@@ -235,6 +283,12 @@ async function chat() {
     case "result-aborted-streaming":
     case "result-hook-stopped":
     case "result-mismatched-stop":
+    case "text-envelope-missing":
+    case "text-envelope-extra":
+    case "text-envelope-wrong-message":
+    case "content-before-message-start":
+    case "content-after-message-stop":
+    case "future-stream-event":
     case "lost-session":
     case "missing-session-after-api-retry":
     case "missing-anchor":
@@ -242,6 +296,10 @@ async function chat() {
     case "unrelated-missing-anchor":
     case "missing-anchor-after-inference":
     case "unowned-missing-anchor":
+    case "missing-session-with-usage":
+    case "missing-session-without-duration":
+    case "missing-session-policy-denial":
+    case "missing-unrelated-target":
     case "rate-limit-on-resume":
     case "context-limit":
     case "text-limit":
@@ -254,6 +312,7 @@ async function chat() {
     case "agent-id-assistant-error":
     case "foreign-result":
     case "api-retry-reply":
+    case "versioned-reply":
     case "conversation-reset":
     case "model-refusal-no-fallback":
     case "transcript-writes-lost":
@@ -261,6 +320,9 @@ async function chat() {
     case "config-writes-lost":
     case "replayed-shutdown":
     case "owned-prompt-reply":
+    case "replay-billed":
+    case "replay-duplicate-result":
+    case "replay-error-subtype":
     case "reply": {
       const seeded = scenario.startsWith("seeded-text");
       if (scenario === "api-retry-reply") {
@@ -277,11 +339,19 @@ async function chat() {
           message: { role: "assistant", content: [{ type: "text", text: "PRIVATE_NESTED_ERROR" }] },
         });
       }
+      if (scenario === "content-before-message-start") {
+        stream({
+          type: "content_block_start",
+          index: 21,
+          content_block: { type: "text", text: "Wrong turn" },
+        });
+        stream({ type: "content_block_stop", index: 21 });
+      }
       stream({
         type: "message_start",
         message: {
           id: "msg_1",
-          model: scenario === "api-retry-reply" ? "claude-sonnet-5-20261101" : "claude-sonnet-5",
+          model: scenario === "versioned-reply" ? "claude-sonnet-5-20261101" : "claude-sonnet-5",
           usage,
         },
       });
@@ -337,7 +407,29 @@ async function chat() {
         usage: { output_tokens: 7 },
       });
       stream({ type: "message_stop" });
-      out({ type: "assistant", uuid: "reply-1", message: { role: "assistant", content: [] } });
+      if (scenario === "content-after-message-stop") {
+        stream({
+          type: "content_block_start",
+          index: 22,
+          content_block: { type: "text", text: "Wrong turn" },
+        });
+      }
+      if (scenario === "future-stream-event") stream({ type: "fixture_future_notice" });
+      const textBlock = { type: "text", text: seeded ? "Prefix: Hello there" : "Hello there" };
+      out({
+        type: "assistant",
+        uuid: "reply-1",
+        message: {
+          id: scenario === "text-envelope-wrong-message" ? "msg_other" : "msg_1",
+          role: "assistant",
+          content:
+            scenario === "text-envelope-missing"
+              ? []
+              : scenario === "text-envelope-extra"
+                ? [textBlock, textBlock]
+                : [textBlock],
+        },
+      });
       if (scenario === "conversation-reset") {
         out({ type: "conversation_reset", new_conversation_id: foreignSession, trigger: "clear" });
       }
@@ -386,6 +478,10 @@ async function chat() {
     case "wrong-prefix":
     case "bare-tool":
     case "incomplete-tool":
+    case "invalid-utf8-tool":
+    case "split-utf8-tool":
+    case "oversized-tool-frame":
+    case "unterminated-tool-terminal":
     case "cut-tool":
     case "malformed-tool":
     case "tool-late-error":
@@ -393,13 +489,34 @@ async function chat() {
     case "tool-result-deferred":
     case "tool-result-api-error":
     case "tool-result-unverified":
+    case "tool-result-index-gap":
+    case "tool-envelope-different-input":
+    case "tool-envelope-missing-call":
+    case "tool-envelope-wrong-message":
+    case "tool-envelope-extra-call":
+    case "tool-envelope-duplicate-key":
+    case "tool-args-nested-duplicate":
+    case "tool-args-lone-surrogate":
+    case "tool-args-nonfinite":
+    case "tool-args-distinct-scopes":
     case "tool-result-multiple-replies":
     case "tool-stream-error":
+    case "tool-late-api-retry":
     case "tool-conflicting-terminal":
     case "duplicate-tool-id":
     case "duplicate-block-index":
     case "missing-tool-id":
     case "seeded-tool":
+    case "tool-closed-block-delta":
+    case "tool-orphan-delta":
+    case "tool-wrong-delta-type":
+    case "tool-duplicate-block-stop":
+    case "tool-with-unclosed-unknown-block":
+    case "tool-with-unknown-block":
+    case "tool-with-missing-anchor":
+    case "tool-with-duplicate-anchor":
+    case "tool-with-foreign-anchor":
+    case "tool-with-partial-reply":
     case "foreign-tool-stream":
     case "tool-aborted":
     case "model-fallback":
@@ -429,6 +546,19 @@ async function chat() {
           ...(scenario === "foreign-model-fallback" ? { session_id: foreignSession } : {}),
         });
       }
+      const wireToolName =
+        {
+          "unoffered-tool": "mcp__rakazo__feedback",
+          "wrong-prefix": "mcp__other__lookup",
+          "bare-tool": "lookup",
+        }[scenario] ?? "mcp__rakazo__lookup";
+      const injectedJson = {
+        "tool-args-nested-duplicate": '{"city":"Taipei","nested":[{"city":"A","c\\u0069ty":"B"}]}',
+        "tool-args-lone-surrogate": '{"city":"\\ud800"}',
+        "tool-args-nonfinite": '{"city":"Taipei","limit":1e999}',
+        "tool-args-distinct-scopes":
+          '{"city":"Taipei","other":{"city":"Osaka"},"note":"\\ud83d\\ude00"}',
+      }[scenario];
       stream({ type: "message_start", message: { id: "msg_2", usage } });
       stream({
         type: "content_block_start",
@@ -436,22 +566,42 @@ async function chat() {
         content_block: {
           type: "tool_use",
           id: scenario === "missing-tool-id" ? undefined : "toolu_1",
-          name:
-            {
-              "unoffered-tool": "mcp__rakazo__feedback",
-              "wrong-prefix": "mcp__other__lookup",
-              "bare-tool": "lookup",
-            }[scenario] ?? "mcp__rakazo__lookup",
+          name: wireToolName,
           input: scenario === "seeded-tool" ? { city: "Taipei" } : {},
         },
       });
-      if (scenario !== "seeded-tool") {
+      if (injectedJson) {
+        stream({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "input_json_delta", partial_json: injectedJson },
+        });
+      } else if (scenario !== "seeded-tool") {
         stream({
           type: "content_block_delta",
           index: 0,
           delta: { type: "input_json_delta", partial_json: '{"city":' },
         });
-        if (scenario !== "cut-tool" && scenario !== "malformed-tool") {
+        if (scenario === "oversized-tool-frame") {
+          process.stdout.write(`{"type":"stream_event","fixture":"${"x".repeat(4 * 1024 * 1024)}`);
+          lingerAfter(800);
+          return;
+        }
+        if (scenario === "invalid-utf8-tool" || scenario === "split-utf8-tool") {
+          const delta = streamRecord({
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "input_json_delta", partial_json: '"\u53f0\u5317"}' },
+          });
+          const bytes = Buffer.from(`${JSON.stringify({ session_id: sessionId, ...delta })}\r\n`);
+          const offset = bytes.indexOf(Buffer.from("\u53f0"));
+          if (scenario === "invalid-utf8-tool") bytes[offset + 1] = 0xff;
+          await new Promise((resolve) =>
+            process.stdout.write(bytes.subarray(0, offset + 1), resolve),
+          );
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          process.stdout.write(bytes.subarray(offset + 1));
+        } else if (scenario !== "cut-tool" && scenario !== "malformed-tool") {
           stream({
             type: "content_block_delta",
             index: 0,
@@ -459,8 +609,34 @@ async function chat() {
           });
         }
       }
+      if (scenario === "tool-wrong-delta-type") {
+        stream({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: "not tool JSON" },
+        });
+      }
       if (!["incomplete-tool", "duplicate-block-index"].includes(scenario))
         stream({ type: "content_block_stop", index: 0 });
+      if (scenario === "tool-closed-block-delta" || scenario === "tool-orphan-delta") {
+        stream({
+          type: "content_block_delta",
+          index: scenario === "tool-closed-block-delta" ? 0 : 11,
+          delta: { type: "input_json_delta", partial_json: '{"city":"elsewhere"}' },
+        });
+      }
+      if (scenario === "tool-duplicate-block-stop")
+        stream({ type: "content_block_stop", index: 0 });
+      if (["tool-with-unknown-block", "tool-with-unclosed-unknown-block"].includes(scenario)) {
+        stream({
+          type: "content_block_start",
+          index: 1,
+          content_block: { type: "fixture_opaque_block" },
+        });
+        stream({ type: "content_block_delta", index: 1, delta: { type: "fixture_future_delta" } });
+        if (scenario === "tool-with-unknown-block")
+          stream({ type: "content_block_stop", index: 1 });
+      }
       if (["duplicate-tool-id", "duplicate-block-index"].includes(scenario)) {
         const index = scenario === "duplicate-tool-id" ? 1 : 0;
         stream({
@@ -498,11 +674,47 @@ async function chat() {
         stream({ type: "message_delta", delta: { stop_reason: "end_turn" } });
       }
       if (scenario !== "tool-aborted") stream({ type: "message_stop" });
+      if (scenario === "tool-late-api-retry") {
+        out({ type: "system", subtype: "api_retry", attempt: 1, error_status: 529 });
+      }
       out({
         type: "assistant",
         uuid: "reply-2",
         ...(scenario === "tool-aborted" ? { aborted: true } : {}),
-        message: { role: "assistant", content: [] },
+        message: {
+          id: scenario === "tool-envelope-wrong-message" ? "other-message" : "msg_2",
+          role: "assistant",
+          content:
+            scenario === "tool-envelope-missing-call"
+              ? []
+              : [
+                  {
+                    type: "tool_use",
+                    id: "toolu_1",
+                    name: wireToolName,
+                    input: injectedJson
+                      ? JSON.parse(injectedJson)
+                      : {
+                          city:
+                            scenario === "tool-envelope-different-input"
+                              ? "Tokyo"
+                              : scenario === "split-utf8-tool"
+                                ? "\u53f0\u5317"
+                                : "Taipei",
+                        },
+                  },
+                  ...(scenario === "tool-envelope-extra-call"
+                    ? [
+                        {
+                          type: "tool_use",
+                          id: "toolu_extra",
+                          name: "mcp__rakazo__lookup",
+                          input: {},
+                        },
+                      ]
+                    : []),
+                ],
+        },
       });
       if (scenario === "tool-worker-shutdown") {
         out({ type: "system", subtype: "worker_shutting_down", reason: "host_exit" });
@@ -519,54 +731,61 @@ async function chat() {
       if (scenario === "tool-result-multiple-replies")
         stream({ type: "message_start", message: { id: "second-provider-reply", usage } });
       // The CLI refuses to run the tool and stops at its turn limit.
-      out({
-        type: "result",
-        subtype: scenario === "tool-late-error" ? "success" : "error_max_turns",
-        is_error: true,
-        num_turns: 1,
-        ...(scenario === "tool-interrupted-result" ? { resume_reason: "interrupted_turn" } : {}),
-        ...(scenario === "wrong-prompt-result" ? { user_message_uuid: foreignSession } : {}),
-        ...(scenario === "merged-prompt-result"
-          ? { user_message_uuid: promptId, user_message_uuids: [foreignSession, promptId] }
-          : {}),
-        ...(scenario === "notification-result"
-          ? { origin: { kind: "task-notification", subkind: "scheduled-trigger" } }
-          : {}),
-        ...(scenario === "tool-late-error" ? { result: "API Error: 503 final result failed" } : {}),
-        ...(scenario === "tool-result-aborted" ? { terminal_reason: "aborted_tools" } : {}),
-        ...(scenario === "tool-result-deferred"
-          ? {
-              subtype: "success",
-              is_error: false,
-              terminal_reason: "tool_deferred",
-              stop_reason: "tool_deferred",
-              deferred_tool_use: {
-                id: "toolu_1",
-                name: "mcp__rakazo__lookup",
-                input: { city: "PRIVATE_CITY" },
-              },
-            }
-          : {}),
-        ...(scenario === "tool-result-api-error"
-          ? { terminal_reason: "api_error", api_error_status: 503 }
-          : {}),
-        ...(scenario === "tool-result-unverified"
-          ? {
-              subtype: "success",
-              is_error: false,
-              terminal_reason: "completed",
-              stop_reason: "tool_use",
-            }
-          : {}),
-        ...(scenario === "tool"
-          ? {
-              num_turns: 2,
-              terminal_reason: "max_turns",
-              stop_reason: "tool_use",
-              api_error_status: null,
-            }
-          : {}),
-      });
+      out(
+        {
+          type: "result",
+          subtype: scenario === "tool-late-error" ? "success" : "error_max_turns",
+          is_error: true,
+          num_turns: 1,
+          ...(scenario === "tool-interrupted-result" ? { resume_reason: "interrupted_turn" } : {}),
+          ...(scenario === "wrong-prompt-result" ? { user_message_uuid: foreignSession } : {}),
+          ...(scenario === "merged-prompt-result"
+            ? { user_message_uuid: promptId, user_message_uuids: [foreignSession, promptId] }
+            : {}),
+          ...(scenario === "notification-result"
+            ? { origin: { kind: "task-notification", subkind: "scheduled-trigger" } }
+            : {}),
+          ...(scenario === "tool-late-error"
+            ? { result: "API Error: 503 final result failed" }
+            : {}),
+          ...(scenario === "tool-result-aborted" ? { terminal_reason: "aborted_tools" } : {}),
+          ...(scenario === "tool-result-deferred"
+            ? {
+                subtype: "success",
+                is_error: false,
+                terminal_reason: "tool_deferred",
+                stop_reason: "tool_deferred",
+                deferred_tool_use: {
+                  id: "toolu_1",
+                  name: "mcp__rakazo__lookup",
+                  input: { city: "PRIVATE_CITY" },
+                },
+              }
+            : {}),
+          ...(scenario === "tool-result-api-error"
+            ? { terminal_reason: "api_error", api_error_status: 503 }
+            : {}),
+          ...(scenario === "tool-result-unverified"
+            ? {
+                subtype: "success",
+                is_error: false,
+                terminal_reason: "completed",
+                stop_reason: "tool_use",
+              }
+            : {}),
+          ...(scenario === "tool-result-index-gap" ? { result_index: 1 } : {}),
+          ...(scenario === "tool"
+            ? {
+                num_turns: 2,
+                terminal_reason: "max_turns",
+                stop_reason: "tool_use",
+                api_error_status: null,
+              }
+            : {}),
+        },
+        scenario === "unterminated-tool-terminal" ? "" : "\n",
+      );
+      if (scenario === "unterminated-tool-terminal") return;
       // A CLI that kept going would run the tool or ask the model again.
       lingerAfter(800);
       break;

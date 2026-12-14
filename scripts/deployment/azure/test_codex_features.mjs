@@ -11,7 +11,7 @@ function fixture(messages, overrides = {}) {
   const session = { send: async (m) => { sent.push(m); }, close: async () => { closed++; }, messages: { async *[Symbol.asyncIterator]() { yield* messages; } } };
   return { sent, session, closed: () => closed, request: { runId: "r", botId: "b", model: { id: "approved" }, history: [], prompt: "Explicit request", instructions: "Private owner", tools: [], openRuntimeSession: async () => session, ...overrides } };
 }
-async function collect(f, settings = options) { const result = []; for await (const e of new CodexProtocolRuntime(settings).run(f.request, scope)) result.push(e); return result; }
+async function collect(f, settings = options, context = scope) { const result = []; for await (const e of new CodexProtocolRuntime(settings).run(f.request, context)) result.push(e); return result; }
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 test("image intake requires explicit approved modalities and exact bounded bytes", () => {
   assert.throws(() => codexImages([{ mimeType: "image/png", data: png }]), /ROST_IMAGE_ROUTE_UNAVAILABLE/);
@@ -47,6 +47,41 @@ test("helper failure is visible and is never retried or labelled completed", asy
   const result = await collect(f); assert.equal(calls, 1); assert.equal(result.filter((e) => e.type === "subagent" && e.status === "completed").length, 0);
   assert.equal(JSON.stringify(result).includes("private upstream"), false);
 });
+const readCall = (id) => ({ id, method: "item/tool/call", params: {
+  threadId: "t", turnId: "v", callId: `call-${id}`, tool: "rakazo__workspace_read",
+  arguments: { path: "workspace/synthetic.txt" },
+} });
+const readTool = { name: "workspace_read", description: "Read", inputSchema: {} };
+test("the archive adapter does not post a tool result after cancellation", async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const f = fixture([...prefix, readCall(90), readCall(91), terminal], {
+    tools: [readTool],
+    executeTool: async () => { calls++; controller.abort(); return { content: "result" }; },
+  });
+  const events = await collect(f, options, { ...scope, signal: controller.signal });
+  assert.equal(calls, 1);
+  assert.equal(events.some((event) => event.type === "done"), false);
+  assert.equal(f.sent.some((message) => message.id === 90 || message.id === 91), false);
+});
+test("the archive adapter reports unknown delivery without replaying a tool", async () => {
+  let calls = 0;
+  const f = fixture([...prefix, readCall(90), readCall(91), terminal], {
+    tools: [readTool],
+    executeTool: async () => { calls++; return { content: "result" }; },
+  });
+  const send = f.session.send;
+  f.session.send = async (message) => {
+    await send(message);
+    if (message.id === 90) throw new TypeError("synthetic lost transport acknowledgement");
+  };
+  await assert.rejects(collect(f), (error) =>
+    /^ROST_TOOL_DELIVERY_UNKNOWN:/.test(error.message) && !error.message.includes("synthetic"));
+  assert.equal(calls, 1);
+  assert.equal(f.sent.filter((message) => message.id === 90).length, 1);
+  assert.equal(f.sent.some((message) => message.id === 91), false);
+  assert.equal(f.closed(), 1);
+});
 test("native questions become a durable form pause before any dependent work", async () => {
   const f = fixture([...prefix, { id: 11, method: "item/tool/requestUserInput", params: { threadId: "t", turnId: "v", questions: [{ id: "q", question: "Which preference?", options: [{ label: "Keep" }, { label: "Review" }] }] } }, terminal]);
   const events = await collect(f); assert.equal(events.at(-1).type, "ask"); assert.equal(events.at(-1).form.fields[0].type, "choice");
@@ -58,6 +93,35 @@ test("live steering is scoped, deduplicated and does not restart a turn or solve
   await collect(f);
   const steering = f.sent.filter((m) => m.method === "turn/steer"); assert.equal(steering.length, 1); assert.equal(steering[0].params.expectedTurnId, "v");
   assert.equal(f.sent.filter((m) => m.method === "turn/start").length, 1); assert.equal(f.sent.some((m) => /command|process|solve/.test(m.method ?? "")), false);
+});
+test("the pinned overlay does not defer steering acknowledged before the send completes", { timeout: 5000 }, async () => {
+  const sent = Promise.withResolvers();
+  const flushed = Promise.withResolvers();
+  const deferred = [];
+  const f = fixture([], { deferSteering: async (ids) => deferred.push(...ids),
+    claimSteering: async () => [{ id: "steer-1", text: "Only this month" }] });
+  const send = f.session.send;
+  f.session.send = async (message) => {
+    await send(message);
+    if (message.method === "turn/steer") {
+      sent.resolve(message.id);
+      await flushed.promise;
+    }
+  };
+  f.session.messages = { async *[Symbol.asyncIterator]() {
+    yield* prefix;
+    yield { id: await sent.promise, result: { turnId: "v" } };
+    yield terminal;
+  } };
+  try {
+    for await (const event of new CodexProtocolRuntime(options).run(f.request, scope)) {
+      if (event.type === "done") flushed.resolve();
+    }
+    assert.deepEqual(deferred, []);
+    assert.equal(f.sent.filter((message) => message.method === "turn/start").length, 1);
+  } finally {
+    flushed.resolve();
+  }
 });
 test("late steering is returned to the ordinary continuation without a late send", async () => {
   const deferred = [];

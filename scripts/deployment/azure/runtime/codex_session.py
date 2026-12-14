@@ -17,7 +17,7 @@ import time
 import stat
 import tomllib
 
-CODEX_VERSION = "0.144.5"
+CODEX_VERSION = "0.177.3"
 
 
 def stop_owned_group(process):
@@ -53,6 +53,7 @@ def command(environment, home):
         "model_providers.rost_foundry.request_max_retries": 0,
         "model_providers.rost_foundry.stream_max_retries": 0,
         "features.multi_agent": False,
+        "features.unbounded_connection_retries": False,
     }
     if capability.count('.') == 1:
         payload = capability.split('.', 1)[0]
@@ -74,7 +75,7 @@ def command(environment, home):
         # All useful operations go through authenticated dynamic tools. Native
         # shell/browser/app surfaces must not bypass Plan/helper enforcement.
         config.update({'features.shell_tool': False, 'features.unified_exec': False,
-                       'tools.view_image': False, 'features.goals': False,
+                       'features.view_image': False, 'features.goals': False,
                        'features.hooks': False, 'features.shell_snapshot': False,
                        'features.skill_mcp_dependency_install': False,
                        'features.code_mode_host': False, 'features.code_mode': False,

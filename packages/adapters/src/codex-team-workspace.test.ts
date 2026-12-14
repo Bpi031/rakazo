@@ -11,7 +11,15 @@ import { FakeSandboxProvider } from "./providers/computer/fake/fake-sandbox.js";
 const params = (frame?: Record<string, unknown>) =>
   z.record(z.string(), z.unknown()).parse(frame?.params);
 
-function protocolSession() {
+function protocolSession(
+  steering?: {
+    flushed: Promise<void>;
+    accepted: boolean;
+    lostPost?: "accepted" | "rejected" | "missing" | "wrong-turn";
+    terminalFirst?: boolean;
+  },
+  toolDelivery?: "matched" | "mismatched" | "cleanup-only" | "silent" | "next-tool",
+) {
   const queue: Record<string, unknown>[] = [];
   let wake: (() => void) | undefined;
   let closed = false;
@@ -22,11 +30,97 @@ function protocolSession() {
   };
   const send = vi.fn<RuntimeSession["send"]>(async (frame) => {
     if (!frame.id) return;
+    if (toolDelivery && !frame.method && frame.id === 90) {
+      const result = z
+        .object({ success: z.boolean(), contentItems: z.array(z.unknown()) })
+        .parse(frame.result);
+      push({
+        method: "serverRequest/resolved",
+        params: { threadId: "native-thread", requestId: 90 },
+      });
+      if (toolDelivery === "matched" || toolDelivery === "mismatched") {
+        push({
+          method: "item/completed",
+          params: {
+            threadId: "native-thread",
+            turnId: "native-turn",
+            item: {
+              type: "dynamicToolCall",
+              id: "tool-delivery",
+              tool: "rakazo__workspace_read",
+              status: "completed",
+              ...result,
+              ...(toolDelivery === "mismatched" ? { contentItems: [] } : {}),
+            },
+          },
+        });
+      }
+      if (toolDelivery === "next-tool") {
+        push({
+          id: 91,
+          method: "item/tool/call",
+          params: {
+            threadId: "native-thread",
+            turnId: "native-turn",
+            callId: "unconfirmed-next-tool",
+            tool: "rakazo__workspace_read",
+            arguments: { path: "workspace/another.txt" },
+          },
+        });
+      }
+      if (toolDelivery !== "silent")
+        push({
+          method: "turn/completed",
+          params: { threadId: "native-thread", turn: { id: "native-turn", status: "completed" } },
+        });
+      throw new TypeError("synthetic lost HTTP acknowledgement");
+    }
     let result: Record<string, unknown> = {};
     if (frame.method === "thread/start") result = { thread: { id: "native-thread" } };
     if (frame.method === "turn/start") result = { turn: { id: "native-turn" } };
     if (frame.method === "model/list" || frame.method === "skills/list") result = { data: [] };
-    push({ id: frame.id, result });
+    if (frame.method === "turn/steer" && steering?.lostPost) {
+      const outcome = steering.lostPost;
+      const finish = () =>
+        push({
+          method: "turn/completed",
+          params: { threadId: "native-thread", turn: { id: "native-turn", status: "completed" } },
+        });
+      if (steering.terminalFirst) {
+        finish();
+        push({ id: 92, result: { turnId: "native-turn" } });
+        push({
+          id: 91,
+          method: "item/tool/call",
+          params: {
+            threadId: "native-thread",
+            turnId: "native-turn",
+            callId: "late-tool",
+            tool: "rakazo__workspace_read",
+            arguments: { path: "workspace/synthetic.txt" },
+          },
+        });
+      }
+      setTimeout(() => {
+        if (outcome === "rejected") {
+          push({ id: frame.id, error: { code: -32602, message: "No active turn" } });
+        } else if (outcome !== "missing") {
+          push({
+            id: frame.id,
+            result: { turnId: outcome === "accepted" ? "native-turn" : "other-turn" },
+          });
+        }
+        if (!steering.terminalFirst) finish();
+      }, 25);
+      throw new TypeError("synthetic lost steering acknowledgement");
+    }
+    if (frame.method === "turn/steer") {
+      push(
+        steering?.accepted
+          ? { id: frame.id, result: { turnId: "native-turn" } }
+          : { id: frame.id, error: { code: -32602, message: "No active turn" } },
+      );
+    } else push({ id: frame.id, result });
     if (frame.method === "fs/watch") {
       const watch = z.object({ watchId: z.string(), path: z.string() }).parse(params(frame));
       push({
@@ -37,7 +131,19 @@ function protocolSession() {
         },
       });
     }
-    if (frame.method === "turn/start") {
+    if (frame.method === "turn/start" && toolDelivery) {
+      push({
+        id: 90,
+        method: "item/tool/call",
+        params: {
+          threadId: "native-thread",
+          turnId: "native-turn",
+          callId: "tool-delivery",
+          tool: "rakazo__workspace_read",
+          arguments: { path: "workspace/synthetic.txt" },
+        },
+      });
+    } else if ((frame.method === "turn/start" && !steering) || frame.method === "turn/steer") {
       push({
         method: "item/completed",
         params: {
@@ -51,6 +157,7 @@ function protocolSession() {
         params: { threadId: "native-thread", turn: { id: "native-turn", status: "completed" } },
       });
     }
+    if (frame.method === "turn/steer") await steering?.flushed;
   });
   const close = vi.fn(async () => {
     closed = true;
@@ -59,6 +166,7 @@ function protocolSession() {
   return {
     send,
     close,
+    push,
     messages: (async function* () {
       while (!closed) {
         if (!queue.length) {
@@ -123,7 +231,7 @@ it.each([
       baseUrl: "http://inference.invalid",
       modalities: withImages ? { test: ["text", "image"] } : {},
     });
-    const image = {
+    const image: NonNullable<AgentRunRequest["currentTurnImages"]>[number] = {
       name: "fixture.png",
       mimeType: "image/png",
       data: Buffer.from(
@@ -189,6 +297,346 @@ it.each([
       expect(changed).toEqual(["bots/a/valid.py", "shared/valid.py"]);
     }
     expect(session.close).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([true, false])(
+  "reconciles a steering reply before send finishes (accepted=%s)",
+  async (accepted) => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const flush = deferred<void>();
+    const setup = deferred<void>();
+    const session = protocolSession({ flushed: flush.promise, accepted });
+    const originalSend = session.send.getMockImplementation()!;
+    session.send.mockImplementation(async (frame) => {
+      await originalSend(frame);
+      if (frame.method === "turn/start") setup.resolve();
+    });
+    const deferSteering = vi.fn(async (_ids: string[]) => {});
+    const runtime = new CodexProtocolRuntime({
+      models: ["test"],
+      key: "k".repeat(32),
+      baseUrl: "http://inference.invalid",
+    });
+    const run = (async () => {
+      for await (const event of runtime.run(
+        {
+          runId: "run",
+          botId: "a",
+          threadId: "chat",
+          model: { id: "test", provider: "codex-foundry" },
+          prompt: "hello",
+          instructions: "test",
+          history: [],
+          tools: [],
+          openRuntimeSession: async () => session,
+          claimSteering: async () => [
+            { id: "message-1", messageId: "chat-message-1", text: "Only this month" },
+          ],
+          protectSteering: async () => true,
+          deferSteering,
+        },
+        {
+          operationId: "run",
+          traceId: "run",
+          runId: "run",
+          botId: "a",
+          userId: "u",
+          spaceId: "s",
+          signal: controller.signal,
+        },
+      )) {
+        if (event.type === "done") flush.resolve();
+      }
+    })();
+    try {
+      await setup.promise;
+      await vi.advanceTimersByTimeAsync(750);
+      await run;
+      expect(session.send.mock.calls.filter(([frame]) => frame.method === "turn/steer")).toEqual([
+        [
+          expect.objectContaining({
+            params: {
+              threadId: "native-thread",
+              expectedTurnId: "native-turn",
+              input: [{ type: "text", text: "Only this month" }],
+            },
+          }),
+        ],
+      ]);
+      if (accepted) expect(deferSteering).not.toHaveBeenCalled();
+      else expect(deferSteering).toHaveBeenCalledExactlyOnceWith(["message-1"]);
+    } finally {
+      controller.abort();
+      flush.resolve();
+      vi.useRealTimers();
+      await run.catch(() => {});
+    }
+  },
+);
+
+it.each([
+  ["accepted", false],
+  ["rejected", false],
+  ["missing", false],
+  ["wrong-turn", false],
+  ["accepted", true],
+  ["rejected", true],
+  ["missing", true],
+  ["wrong-turn", true],
+] as const)(
+  "requires an exact steering acknowledgement after a lost HTTP reply (%s, terminal first: %s)",
+  async (lostPost, terminalFirst) => {
+    vi.useFakeTimers();
+    const setup = deferred<void>();
+    const session = protocolSession({
+      flushed: Promise.resolve(),
+      accepted: true,
+      lostPost,
+      terminalFirst,
+    });
+    const original = session.send.getMockImplementation()!;
+    const ordering: string[] = [];
+    const protectSteering = vi.fn(async (_id: string) => {
+      ordering.push("persist");
+      return true;
+    });
+    session.send.mockImplementation(async (frame) => {
+      if (frame.method === "turn/steer") ordering.push("post");
+      await original(frame);
+      if (frame.method === "turn/start") setup.resolve();
+    });
+    const deferSteering = vi.fn(async (_ids: string[]) => {});
+    const executeTool = vi.fn(async () => ({ content: "must not run" }));
+    const controller = new AbortController();
+    const runtime = new CodexProtocolRuntime({
+      models: ["test"],
+      key: "k".repeat(32),
+      baseUrl: "http://inference.invalid",
+    });
+    const events: AgentRuntimeEvent[] = [];
+    const run = (async () => {
+      for await (const event of runtime.run(
+        {
+          runId: "run",
+          botId: "a",
+          threadId: "chat",
+          model: { id: "test", provider: "codex-foundry" },
+          prompt: "hello",
+          instructions: "test",
+          history: [],
+          tools: [],
+          openRuntimeSession: async () => session,
+          claimSteering: async () => [
+            { id: "message-1", messageId: "chat-message-1", text: "Only this month" },
+          ],
+          protectSteering,
+          deferSteering,
+          executeTool,
+        },
+        {
+          operationId: "run",
+          traceId: "run",
+          runId: "run",
+          botId: "a",
+          userId: "u",
+          spaceId: "s",
+          signal: controller.signal,
+        },
+      ))
+        events.push(event);
+    })().catch((error: unknown) => error);
+    try {
+      await setup.promise;
+      await vi.advanceTimersByTimeAsync(800);
+      if (lostPost === "missing") {
+        expect(session.close).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(session.close).toHaveBeenCalledTimes(1);
+      }
+      const result = await run;
+      if (lostPost === "accepted" || lostPost === "rejected") {
+        expect(result).toBeUndefined();
+        expect(events.at(-1)?.type).toBe("done");
+      } else {
+        expect(result).toMatchObject({
+          message: expect.stringContaining("ROST_STEERING_DELIVERY_UNKNOWN"),
+        });
+        expect(events.some((event) => event.type === "done")).toBe(false);
+      }
+      expect(protectSteering).toHaveBeenCalledExactlyOnceWith("message-1");
+      expect(ordering).toEqual(["persist", "post"]);
+      expect(executeTool).not.toHaveBeenCalled();
+      expect(session.send.mock.calls.some(([frame]) => frame.id === 91)).toBe(false);
+      expect(
+        session.send.mock.calls.filter(([frame]) => frame.method === "turn/steer"),
+      ).toHaveLength(1);
+      if (lostPost === "rejected")
+        expect(deferSteering).toHaveBeenCalledExactlyOnceWith(["message-1"]);
+      else expect(deferSteering).not.toHaveBeenCalled();
+    } finally {
+      controller.abort();
+      vi.useRealTimers();
+      await run;
+    }
+  },
+);
+
+it.each(["matched", "mismatched", "cleanup-only", "silent", "next-tool"] as const)(
+  "does not replay a completed tool after an ambiguous POST (%s)",
+  async (delivery) => {
+    const session = protocolSession(undefined, delivery);
+    const signal = new AbortController();
+    const executeTool = vi.fn(async () => ({ content: "synthetic completed result" }));
+    const runtime = new CodexProtocolRuntime({
+      models: ["test"],
+      key: "k".repeat(32),
+      baseUrl: "http://inference.invalid",
+    });
+    const events: AgentRuntimeEvent[] = [];
+    vi.useFakeTimers();
+    const run = (async () => {
+      for await (const event of runtime.run(
+        {
+          runId: "run",
+          botId: "a",
+          threadId: "chat",
+          model: { id: "test", provider: "codex-foundry" },
+          prompt: "hello",
+          instructions: "test",
+          history: [],
+          tools: [{ name: "workspace_read", description: "Read", inputSchema: {} }],
+          executeTool,
+          openRuntimeSession: async () => session,
+        },
+        {
+          operationId: "run",
+          traceId: "run",
+          runId: "run",
+          botId: "a",
+          userId: "u",
+          spaceId: "s",
+          signal: signal.signal,
+        },
+      ))
+        events.push(event);
+    })().catch((error: unknown) => error);
+    try {
+      await vi.advanceTimersByTimeAsync(11000);
+      if (delivery === "matched") {
+        expect(await run).toBeUndefined();
+        expect(events.at(-1)?.type).toBe("done");
+      } else {
+        expect(await run).toMatchObject({
+          message: expect.stringContaining("ROST_TOOL_DELIVERY_UNKNOWN"),
+        });
+        expect(events.some((event) => event.type === "done")).toBe(false);
+      }
+      expect(executeTool).toHaveBeenCalledOnce();
+      expect(session.send.mock.calls.filter(([frame]) => frame.id === 90)).toHaveLength(1);
+      expect(session.send.mock.calls.some(([frame]) => frame.id === 91)).toBe(false);
+      expect(session.close).toHaveBeenCalledOnce();
+    } finally {
+      signal.abort();
+      vi.useRealTimers();
+      await run;
+    }
+  },
+);
+
+it.each(["posting", "reconciling"] as const)(
+  "does not claim steering while %s a tool result, and resumes after acknowledgement",
+  async (phase) => {
+    vi.useFakeTimers();
+    const unblock = deferred<void>();
+    const session = protocolSession(undefined, "silent");
+    const original = session.send.getMockImplementation()!;
+    session.send.mockImplementation(async (frame) => {
+      if (frame.id === 90 && phase === "posting") await unblock.promise;
+      await original(frame);
+    });
+    const claimSteering = vi.fn(async () => [
+      { id: "message-1", messageId: "chat-message-1", text: "Only this month" },
+    ]);
+    const protectSteering = vi.fn(async () => true);
+    const controller = new AbortController();
+    const executeTool = vi.fn(async () => ({ content: "fixture result" }));
+    const runtime = new CodexProtocolRuntime({
+      models: ["test"],
+      key: "k".repeat(32),
+      baseUrl: "http://inference.invalid",
+    });
+    const run = (async () => {
+      for await (const _ of runtime.run(
+        {
+          runId: "run",
+          botId: "a",
+          threadId: "chat",
+          model: { id: "test", provider: "codex-foundry" },
+          prompt: "fixture",
+          instructions: "test",
+          history: [],
+          tools: [{ name: "workspace_read", description: "Read", inputSchema: {} }],
+          executeTool,
+          openRuntimeSession: async () => session,
+          claimSteering,
+          protectSteering,
+          deferSteering: async () => {},
+        },
+        {
+          operationId: "run",
+          traceId: "run",
+          runId: "run",
+          botId: "a",
+          userId: "u",
+          spaceId: "s",
+          signal: controller.signal,
+        },
+      )) {
+        /* Consume events so the tool result is sent. */
+      }
+    })().catch((error: unknown) => error);
+    try {
+      await vi.advanceTimersByTimeAsync(800);
+      expect(executeTool).toHaveBeenCalledOnce();
+      expect(session.send.mock.calls.filter(([frame]) => frame.id === 90)).toHaveLength(1);
+      expect(claimSteering).not.toHaveBeenCalled();
+      expect(protectSteering).not.toHaveBeenCalled();
+      expect(session.send.mock.calls.some(([frame]) => frame.method === "turn/steer")).toBe(false);
+      unblock.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      const posted = session.send.mock.calls.find(([frame]) => frame.id === 90)?.[0];
+      const result = z
+        .object({ success: z.boolean(), contentItems: z.array(z.unknown()) })
+        .parse(posted?.result);
+      session.push({
+        method: "item/completed",
+        params: {
+          threadId: "native-thread",
+          turnId: "native-turn",
+          item: {
+            type: "dynamicToolCall",
+            id: "tool-delivery",
+            tool: "rakazo__workspace_read",
+            status: "completed",
+            ...result,
+          },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(800);
+      expect(claimSteering).toHaveBeenCalledOnce();
+      expect(protectSteering).toHaveBeenCalledExactlyOnceWith("message-1");
+      expect(
+        session.send.mock.calls.filter(([frame]) => frame.method === "turn/steer"),
+      ).toHaveLength(1);
+      expect(await run).toBeUndefined();
+    } finally {
+      controller.abort();
+      unblock.resolve();
+      await run;
+      vi.useRealTimers();
+    }
   },
 );
 

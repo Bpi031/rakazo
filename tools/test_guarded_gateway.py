@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import ssl
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -193,6 +194,66 @@ class GuardedGatewayTests(unittest.TestCase):
         self.assertEqual(self.terminal(request)["outcome"], "completed")
         self.assertEqual(self.ledger.view(self.scope, ["candidate"])["models"][0]["outputReserved"], 3)
 
+    def test_wire_error_before_response_id_is_a_sanitized_http_failure(self):
+        request = self.post()
+        with io.BytesIO(fixture.sse_event("error", 0, code="rate_limit_exceeded",
+                                          message="PRIVATE_PROVIDER_DETAILS", param=None)) as wire:
+            wire.headers = {"Content-Type": "text/event-stream"}
+            self.fake_upstream(request, wire)
+        self.assertEqual(request.statuses, [429])
+        self.assertEqual(json.loads(request.wfile.getvalue())["error"]["code"], "INFERENCE_COOLDOWN")
+        self.assertNotIn(b"PRIVATE_PROVIDER_DETAILS", request.wfile.getvalue())
+        terminal = self.terminal(request)
+        self.assertEqual((terminal["outcome"], terminal["toolPublication"]), ("failed", "none"))
+        self.assertTrue(terminal["dispatchAttempted"])
+        usage = self.ledger.view(self.scope, ["candidate"])["models"][0]
+        self.assertEqual((usage["outputReserved"], usage["knownUsageCalls"]), (gateway.MAX_OUTPUT, 0))
+
+    def test_disconnect_during_tool_publication_keeps_verified_usage_not_success(self):
+        request = self.post()
+        call, events = fixture.call_events(0, name="rakazo__read_fixture")
+        events = [("response.created", {"response": fixture.response("in_progress")}), *events,
+                  ("response.completed", {"response": fixture.response("completed", [call],
+                    usage={"input_tokens": 5, "output_tokens": 3, "total_tokens": 8})})]
+
+        class DisconnectOnTool(io.BytesIO):
+            def write(self, data):
+                if b'"type":"function_call"' in data and b'"type":"response.output_item.added"' in data:
+                    raise BrokenPipeError("fixture lost client during publication")
+                return super().write(data)
+
+        request.wfile = DisconnectOnTool()
+        with io.BytesIO(fixture.encode(events)) as wire:
+            wire.headers = {"Content-Type": "text/event-stream"}
+            self.fake_upstream(request, wire)
+        self.assertEqual(request.statuses, [200])
+        self.assertNotIn(b"response.completed", request.wfile.getvalue())
+        receipt = self.terminal(request)
+        self.assertEqual(receipt["outcome"], "outcome_unknown")
+        self.assertEqual(receipt["toolPublication"], "possible")
+        self.assertEqual(receipt["error"]["code"], "INFERENCE_DELIVERY_UNKNOWN")
+        usage = self.ledger.view(self.scope, ["candidate"])["models"][0]
+        self.assertEqual((usage["calls"], usage["knownUsageCalls"], usage["outputReserved"],
+                          usage["inputTokens"], usage["outputTokens"]), (1, 1, 3, 5, 3))
+
+    def test_wire_error_after_held_tool_is_a_sanitized_failure_for_the_same_response(self):
+        request = self.post()
+        _, tools = fixture.call_events(0, name="rakazo__read_fixture")
+        prefix = [("response.created", {"response": fixture.response("in_progress")}), *tools]
+        wire_mem = fixture.encode(prefix + [("error", {"code": "server_error", "message": "PRIVATE_PROVIDER_DETAILS"})])
+        with io.BytesIO(wire_mem) as wire:
+            wire.headers = {"Content-Type": "text/event-stream"}
+            self.fake_upstream(request, wire)
+        self.assertEqual(request.statuses, [200])
+        body = request.wfile.getvalue()
+        self.assertNotIn(b"function_call", body)
+        self.assertNotIn(b"PRIVATE_PROVIDER_DETAILS", body)
+        events = [json.loads(payload) for _, payload in gateway.captured_sse_events(body)]
+        self.assertEqual([entry["type"] for entry in events], ["response.created", "response.failed"])
+        self.assertEqual(events[0]["response"]["id"], events[1]["response"]["id"])
+        self.assertEqual(events[1]["response"]["error"]["code"], "INFERENCE_UNAVAILABLE")
+        self.assertEqual(self.terminal(request)["toolPublication"], "none")
+
     def test_late_invalid_reply_closes_sent_headers_with_no_tools_or_usage(self):
         request = self.post()
         text, prefix = fixture.message_events(0)
@@ -211,6 +272,132 @@ class GuardedGatewayTests(unittest.TestCase):
         self.assertEqual(self.terminal(request)["outcome"], "outcome_unknown")
         usage = self.ledger.view(self.scope, ["candidate"])["models"][0]
         self.assertEqual((usage["outputReserved"], usage["knownUsageCalls"]), (gateway.MAX_OUTPUT, 0))
+
+    def test_non_utf8_terminal_does_not_publish_tools_or_settle_usage(self):
+        request = self.post()
+        call, events = fixture.call_events(0, name="rakazo__read_fixture")
+        head = fixture.encode([("response.created", {"response": fixture.response("in_progress")}), *events])
+        terminal = fixture.sse_event("response.completed", 5, response=fixture.response("completed", [call],
+            usage={"input_tokens": 9, "output_tokens": 4, "total_tokens": 13}))
+        with io.BytesIO(head + fixture.wrong_encoding(terminal, "utf-16le")) as wire:
+            wire.headers = {"Content-Type": "text/event-stream"}
+            self.fake_upstream(request, wire)
+        self.assertEqual(request.statuses, [200])
+        body = request.wfile.getvalue()
+        self.assertIn(b"response.created", body)
+        self.assertNotIn(b"function_call", body)
+        self.assertNotIn(b"response.completed", body)
+        receipt = self.terminal(request)
+        self.assertEqual((receipt["outcome"], receipt["toolPublication"]), ("outcome_unknown", "none"))
+        self.assertEqual(receipt["error"]["code"], "INFERENCE_TERMINAL_MISSING_OR_INVALID")
+        usage = self.ledger.view(self.scope, ["candidate"])["models"][0]
+        self.assertEqual((usage["outputReserved"], usage["knownUsageCalls"]), (gateway.MAX_OUTPUT, 0))
+
+    def test_interrupted_post_terminal_event_does_not_publish_tools_or_settle_usage(self):
+        request = self.post()
+        call, frames = fixture.call_events(0, name="rakazo__read_fixture")
+        terminal = fixture.response("completed", [call], usage={
+            "input_tokens": 9, "output_tokens": 4, "total_tokens": 13})
+        events = [("response.created", {"response": fixture.response("in_progress")}), *frames,
+                  ("response.completed", {"response": terminal})]
+        payload = fixture.encode(events) + b"event: response.failed\r\n"
+        with io.BytesIO(payload) as wire:
+            wire.headers = {"Content-Type": "text/event-stream"}
+            self.fake_upstream(request, wire)
+        self.assertEqual(request.statuses, [200])
+        body = request.wfile.getvalue()
+        self.assertIn(b"response.created", body)
+        self.assertNotIn(b"function_call", body)
+        self.assertNotIn(b"response.completed", body)
+        receipt = self.terminal(request)
+        self.assertEqual((receipt["outcome"], receipt["toolPublication"]), ("outcome_unknown", "none"))
+        self.assertEqual(receipt["error"]["code"], "INFERENCE_TERMINAL_MISSING_OR_INVALID")
+        usage = self.ledger.view(self.scope, ["candidate"])["models"][0]
+        self.assertEqual((usage["outputReserved"], usage["knownUsageCalls"]), (gateway.MAX_OUTPUT, 0))
+
+    def test_interrupted_http_after_complete_sse_keeps_the_outcome_unknown(self):
+        self.assert_interrupted_body(gateway.IncompleteRead(b"fixture-private-partial"),
+                                     {"Transfer-Encoding": "chunked"})
+
+    def test_abrupt_tls_close_after_complete_sse_keeps_the_outcome_unknown(self):
+        self.assert_interrupted_body(ssl.SSLEOFError("fixture-private-partial"), {"Connection": "close"})
+
+    def assert_interrupted_body(self, error, headers):
+        request = self.post()
+        call, frames = fixture.call_events(0, name="rakazo__read_fixture")
+        terminal = fixture.response("completed", [call], usage={
+            "input_tokens": 9, "output_tokens": 4, "total_tokens": 13})
+        events = [("response.created", {"response": fixture.response("in_progress")}), *frames,
+                  ("response.completed", {"response": terminal})]
+        with io.BytesIO() as wire:
+            wire.headers = {"Content-Type": "text/event-stream", **headers}
+            chunks = iter([fixture.encode(events)])
+            def read(_length):
+                chunk = next(chunks, None)
+                if chunk is None: raise error
+                return chunk
+            wire.read1 = read
+            self.fake_upstream(request, wire)
+        self.assertEqual(request.statuses, [200])
+        body = request.wfile.getvalue()
+        self.assertIn(b"response.created", body)
+        self.assertNotIn(b"function_call", body)
+        self.assertNotIn(b"response.completed", body)
+        self.assertNotIn(b"fixture-private-partial", body)
+        receipt = self.terminal(request)
+        self.assertEqual((receipt["outcome"], receipt["toolPublication"]), ("outcome_unknown", "none"))
+        self.assertEqual(receipt["error"], {"source": "protocol", "stage": "provider_read",
+                         "code": "INFERENCE_TERMINAL_MISSING_OR_INVALID"})
+        usage = self.ledger.view(self.scope, ["candidate"])["models"][0]
+        self.assertEqual((usage["outputReserved"], usage["knownUsageCalls"]), (gateway.MAX_OUTPUT, 0))
+
+    def test_conflicting_completion_metadata_does_not_publish_tools_or_settle_usage(self):
+        call, frames = fixture.call_events(0, name="rakazo__read_fixture")
+        opening = [("response.created", {"response": fixture.response("in_progress")}), *frames]
+        for i, detail in enumerate(({"incomplete_details": {"reason": "max_output_tokens"}},
+                                   {"incomplete_details": {"reason": "content_filter"}}, {"error": {}}), start=1):
+            with self.subTest(detail=detail):
+                request = self.post()
+                terminal = {**fixture.response("completed", [call], usage={
+                    "input_tokens": 9, "output_tokens": 4, "total_tokens": 13}), **detail}
+                with io.BytesIO(fixture.encode([*opening, ("response.completed", {"response": terminal})])) as wire:
+                    wire.headers = {"Content-Type": "text/event-stream"}
+                    self.fake_upstream(request, wire)
+                self.assertEqual(request.statuses, [200])
+                body = request.wfile.getvalue()
+                self.assertIn(b"response.created", body)
+                self.assertNotIn(b"function_call", body)
+                self.assertNotIn(b"response.completed", body)
+                receipt = self.terminal(request)
+                self.assertEqual((receipt["outcome"], receipt["toolPublication"]), ("outcome_unknown", "none"))
+                self.assertEqual(receipt["error"]["code"], "INFERENCE_TERMINAL_MISSING_OR_INVALID")
+                usage = self.ledger.view(self.scope, ["candidate"])["models"][0]
+                self.assertEqual((usage["calls"], usage["outputReserved"], usage["knownUsageCalls"]),
+                                 (i, gateway.MAX_OUTPUT * i, 0))
+
+    def test_completed_refusal_is_reported_without_private_text_or_false_success(self):
+        request = self.post()
+        refusal, frames = fixture.message_events(0, "PRIVATE_REFUSAL", "refusal")
+        terminal = fixture.response("completed", [refusal],
+            usage={"input_tokens": 9, "output_tokens": 4, "total_tokens": 13})
+        events = [("response.created", {"response": fixture.response("in_progress")}), *frames,
+                  ("response.completed", {"response": terminal})]
+        with io.BytesIO(fixture.encode(events)) as wire:
+            wire.headers = {"Content-Type": "text/event-stream"}
+            self.fake_upstream(request, wire)
+        self.assertEqual(request.statuses, [200])
+        body = request.wfile.getvalue()
+        self.assertNotIn(b"PRIVATE_REFUSAL", body)
+        self.assertNotIn(b"response.completed", body)
+        frames = [json.loads(payload) for _, payload in gateway.captured_sse_events(body)]
+        self.assertEqual(frames[-1]["type"], "response.failed")
+        self.assertEqual(frames[-1]["response"]["id"], frames[0]["response"]["id"])
+        self.assertEqual(frames[-1]["response"]["error"]["code"], "INFERENCE_RESPONSE_FILTERED")
+        receipt = self.terminal(request)
+        self.assertEqual((receipt["outcome"], receipt["toolPublication"]), ("incomplete", "none"))
+        self.assertEqual(receipt["error"]["code"], "INFERENCE_RESPONSE_FILTERED")
+        usage = self.ledger.view(self.scope, ["candidate"])["models"][0]
+        self.assertEqual((usage["calls"], usage["outputReserved"], usage["knownUsageCalls"]), (1, 4, 1))
 
     def test_continuation_receipt_restores_after_restart_only_on_exact_scope_and_mode(self):
         raw = {"id": "rs_x", "type": "reasoning", "encrypted_content": "provider-encrypted-fixture",

@@ -9,7 +9,8 @@ export async function openComputerRuntime(base, token, computer, request, contex
     "x-rakazo-bot-id": computer.botId, "x-rakazo-space-id": context.spaceId,
     "x-rakazo-user-id": context.userId, "x-rakazo-run-id": request.runId };
   const root = `${base.replace(/\/$/, "")}/computers/${encodeURIComponent(computer.id)}/agent-sessions`;
-  let closed = false, poll = false;
+  let closed = false, poll = false, inputEnded = false;
+  const inputClosed = () => new Error("ROST_NATIVE_INTERRUPTED: The computer stopped accepting agent input.");
   const call = async (url, method, body, signal = context.signal) => {
     const response = await fetcher(url, { method, headers, redirect: "error", signal: AbortSignal.any([
       ...(signal ? [signal] : []), AbortSignal.timeout(15000)]),
@@ -31,6 +32,7 @@ export async function openComputerRuntime(base, token, computer, request, contex
   return {
     async send(message) {
       if (closed) throw new Error("Computer runtime input session is closed");
+      if (inputEnded) throw inputClosed();
       const bytes = Buffer.byteLength(JSON.stringify(message));
       if (bytes > MAX_FRAME_BYTES / 2) throw new Error(`ROST_RUNTIME_INPUT_FRAME_LIMIT: ${bytes} bytes exceeds ${MAX_FRAME_BYTES / 2}. Use bounded tool summaries/pages; inspect owned job state before retrying. No automatic numerical retry occurred.`);
       await call(url, "POST", message);
@@ -41,13 +43,21 @@ export async function openComputerRuntime(base, token, computer, request, contex
         let cursor = 0;
         while (!closed) {
           const result = await call(`${url}?after=${cursor}`, "GET");
+          if (closed) return;
+          context.signal?.throwIfAborted();
           if (!Array.isArray(result.events) || result.events.length > 128) throw new Error("Invalid runtime event batch");
+          inputEnded ||= result.inputClosed === true || result.closed === true || result.error === true;
           for (const event of result.events) {
+            if (closed) return;
+            context.signal?.throwIfAborted();
             if (event.sequence !== cursor + 1 || !event.message || typeof event.message !== "object") throw new Error("Runtime event sequence drift");
+            if (inputEnded && event.message.id !== undefined && event.message.method !== undefined) throw inputClosed();
             cursor = event.sequence; yield event.message;
           }
-          if (result.error) throw new Error("Computer runtime failed");
-          if (result.closed) return;
+          if (result.closed || (inputEnded && !result.events.length)) {
+            if (result.error) throw new Error("Computer runtime failed");
+            return;
+          }
           if (!result.events.length) await sleep(100, undefined, { signal: context.signal });
         }
       },

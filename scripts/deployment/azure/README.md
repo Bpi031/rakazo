@@ -368,8 +368,13 @@ are operator ceilings, not claims of maximum scheduling performance.
 ## Pins And Build Inputs
 
 - Rakazo commit `6191ad23ac2760687bb74ba23da9af9b276fc20e` plus reviewed patch.
-- Codex CLI `0.144.5`; selected experimental app-server schemas are retained in
-  `protocol/`. Do not update it independently of the protocol tests.
+- Codex CLI `0.177.3`; selected experimental app-server schemas are retained in
+  `protocol/`. Update the computer build, wrapper, and native session protocol
+  together. A gateway-only refresh keeps the prior computer and protocol pin.
+- The separate, single-user Claude Code adapter was checked locally with
+  `2.1.346`. It still uses the operator's `PATH`; it is not installed in the
+  shared images. To rerun the offline wire test, set `RAKAZO_TEST_CLAUDE` to the
+  exact local executable and run `pnpm exec vitest run provider.native.test.ts`.
 - Gurobi `13.0.3`; the wheel's native core must hash-match the provided AMD64
   installer. The bundled wheel demo license is removed, not used as a fallback.
 - Exact Rust lockfiles and Linux AMD64 Python wheel hashes are retained.

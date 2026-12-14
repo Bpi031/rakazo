@@ -3,7 +3,7 @@ ARG NODE_IMAGE=node@sha256:0e5f906573693feaa1e21057ebdcfdb5bd5021f050b2dc7c9dece
 ARG ROST_IMAGE=rost-gurobi:0.1.7-dev.2-azure
 ARG COMPUTER_IMAGE=rost-rakazo-base:6191ad23
 FROM ${NODE_IMAGE} AS codex-builder
-RUN npm install --global --prefix /opt/codex @openai/codex@0.144.5 \
+RUN npm install --global --prefix /opt/codex @openai/codex@0.177.3 \
     && /opt/codex/bin/codex --version \
     && /opt/codex/bin/codex app-server generate-json-schema --experimental --out /opt/codex/protocol
 FROM ${ROST_IMAGE} AS rost-runtime

@@ -31,11 +31,11 @@ def gateway_sources():
 
 
 def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarded_fixture=False, loopback_proxy=False,
-          proxy_factory=None, gateway_port=0):
+          proxy_factory=None, gateway_port=0, wire_error_checks=False):
     if guarded_fixture and server_compaction_fixture:
         raise ValueError('the initial guarded fixture does not qualify compaction')
-    if (loopback_proxy or proxy_factory) and not guarded_fixture:
-        raise ValueError('the proxy fixture requires guarded streaming')
+    if (loopback_proxy or proxy_factory or wire_error_checks) and not guarded_fixture:
+        raise ValueError('proxy and wire-error fixtures require guarded streaming')
     if loopback_proxy and proxy_factory:
         raise ValueError('select exactly one fixture proxy')
     if gateway_port and proxy_factory is None:
@@ -49,6 +49,8 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
     private_item={'id':'rs_offline','type':'reasoning','summary':[],
                   'encrypted_content':'offline-private-provider-fixture'}
     gateway_handler=gateway.handler({}, '', None)
+    rejected_tool_replies = ('guarded_invalid', 'wire_error_late', 'wire_utf16', 'wire_surrogate',
+                             'wire_conflicting_terminal', 'wire_truncated_tail', 'wire_truncated_chunk')
 
     def guarded_events(response):
         yield 'response.created', {'response': {**response, 'status': 'in_progress', 'output': []}}
@@ -61,9 +63,11 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
             if item['type']=='message':
                 for part_index,part in enumerate(item['content']):
                     position['content_index']=part_index
-                    yield 'response.content_part.added', {**position,'part':{**part,'text':''}}
-                    yield 'response.output_text.delta', {**position,'delta':part['text']}
-                    yield 'response.output_text.done', {**position,'text':part['text']}
+                    kind = part['type']
+                    key = 'refusal' if kind == 'refusal' else 'text'
+                    yield 'response.content_part.added', {**position,'part':{**part,key:''}}
+                    yield f'response.{kind}.delta', {**position,'delta':part[key]}
+                    yield f'response.{kind}.done', {**position,key:part[key]}
                     yield 'response.content_part.done', {**position,'part':part}
             elif item['type']=='function_call':
                 yield 'response.function_call_arguments.delta', {**position,'delta':item['arguments']}
@@ -78,6 +82,7 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
             size=int(self.headers.get('Content-Length','0'))
             if not 0<size<2*1024**2 or len(requests)>=(14 if guarded_fixture else 13):self.send_error(400);return
             scope={'model':'offline-native','nativeLane':'plan'}
+            raw={}
             try:
                 raw=json.loads(self.rfile.read(size))
                 if guarded_fixture:
@@ -90,6 +95,12 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
                     checked=gateway.checked_request(raw,scope,output_cap=gateway.MAX_ROUTE_OUTPUT)
                     body,allowed=gateway.native_tools(checked,scope)
             except ValueError as error:
+                if isinstance(raw, dict) and isinstance(raw.get('tools'), list):
+                    requests.append({'rejected_tool_catalog': [
+                        [tool.get('type'), tool.get('name'), [child.get('name')
+                         for child in (tool.get('tools') or []) if isinstance(child, dict)]]
+                        for tool in raw.get('tools', []) if isinstance(tool, dict)
+                    ]})
                 self.send_error(400,str(error));return
             names=[]
             for tool in body.get('tools',[]):
@@ -109,7 +120,12 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
                 for item in body.get('input',[]) if isinstance(item,dict)
             ):
                 self.send_error(400,'Codex did not replay the opaque compaction fixture');return
-            if rejection and rejection!='guarded_invalid':
+            if rejection == 'wire_error_early':
+                from gateway.responses import sse_event
+                self.send_response(200);self.send_header('content-type','text/event-stream');self.end_headers()
+                self.wfile.write(sse_event('error', 0, code='deadline_exceeded', message='private upstream fixture'))
+                return
+            if rejection and rejection not in (*rejected_tool_replies, 'wire_refusal'):
                 if guarded_fixture:self.send_error(504);return
                 if rejection in ('output_limit','response_body_limit'):self.error(422,response_reason=rejection)
                 else:gateway_handler.upstream_error(self,rejection)
@@ -122,6 +138,8 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
                 self.send_error(400,'Missing restored private reasoning');return
             receipt={'schema':'rakazo/completion/v1','kind':'answer','outcome':'complete','message':'Offline reviewed answer','deliverables':[],'evidence':[]}
             item={'id':'msg_'+str(len(requests)),'type':'message','role':'assistant','status':'completed','content':[{'type':'output_text','text':json.dumps(receipt),'annotations':[]}]}
+            if rejection == 'wire_refusal':
+                item['content'] = [{'type': 'refusal', 'refusal': 'private refusal fixture'}]
             if len(requests)==1:
                 item={'id':'call_read','type':'function_call','name':'rakazo__workspace_read','call_id':'read_fixture','arguments':json.dumps({'path':'workspace/a.md'}),'status':'completed'}
             output=[compaction,item] if server_compaction_fixture and len(requests)==1 else [item]
@@ -129,19 +147,39 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
                 output[:0]=[{'id':'msg_before_tool','type':'message','role':'assistant','phase':'commentary',
                             'status':'completed','content':[{'type':'output_text','text':early_text,'annotations':[]}]},
                             private_item]
-            if rejection=='guarded_invalid':
+            if rejection in rejected_tool_replies:
                 output.append({'id':'call_never','type':'function_call','name':'rakazo__workspace_read',
                      'call_id':'never_dispatch_fixture','arguments':'{"path":"workspace/a.md"}','status':'completed'})
+                if rejection == 'wire_surrogate':
+                    output[-1]['arguments'] = r'{"path":"workspace/\ud800.md"}'
             response={'id':'resp_'+str(len(requests)),'object':'response','created_at':1,'status':'completed','model':'offline-native','output':output,'usage':{'input_tokens':10,'output_tokens':3,'total_tokens':13,'input_tokens_details':{'cached_tokens':0},'output_tokens_details':{'reasoning_tokens':0}}}
             if guarded_fixture:
                 from gateway.responses import sse_event
-                self.send_response(200);self.send_header('content-type','text/event-stream');self.end_headers()
+                chunked = rejection == 'wire_truncated_chunk' or (wire_error_checks and len(requests) == 1)
+                if chunked: self.protocol_version = 'HTTP/1.1'
+                self.send_response(200);self.send_header('content-type','text/event-stream')
+                if chunked: self.send_header('Transfer-Encoding', 'chunked')
+                self.end_headers()
                 for seq,(kind,fields) in enumerate(guarded_events(response)):
+                    if rejection == 'wire_error_late' and kind == 'response.completed':
+                        self.wfile.write(sse_event('error', seq, code='server_error', message='private upstream fixture'))
+                        break
                     if rejection=='guarded_invalid' and kind=='response.completed':
                         fields={'response':{**response,'output':[*output[:-1],{**output[-1],'arguments':'{}'}]}}
-                    self.wfile.write(sse_event(kind,seq,**fields));self.wfile.flush()
+                    if rejection == 'wire_conflicting_terminal' and kind == 'response.completed':
+                        fields = {'response': {**response, 'incomplete_details': {'reason': 'max_output_tokens'}}}
+                    frame = sse_event(kind,seq,**fields)
+                    if rejection == 'wire_utf16' and kind == 'response.completed':
+                        header, separator, payload = frame.partition(b'data: ')
+                        frame = header + separator + payload.rstrip(b'\n').decode('utf-8').encode('utf-16le') + b'\n\n'
+                    if chunked: frame = f'{len(frame):x}\r\n'.encode() + frame + b'\r\n'
+                    self.wfile.write(frame);self.wfile.flush()
                     if fields.get('delta')==early_text and not listened.wait(timeout=10):
                         raise TimeoutError('Codex did not emit the early text before the fixture terminal')
+                if rejection == 'wire_truncated_tail':
+                    self.wfile.write(b'event: response.failed\r\n')
+                if chunked:
+                    self.wfile.write(b'0\r\n' if rejection == 'wire_truncated_chunk' else b'0\r\n\r\n')
                 return
             gateway.native_output(response,allowed)
             framed=gateway.completed_response_stream(response)
@@ -154,7 +192,8 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
         def __init__(self,home,cwd):
             config={'model':client_model,'model_provider':'fixture','model_providers.fixture.name':'Offline fixture','model_providers.fixture.base_url':f'http://127.0.0.1:{client_port}/v1','model_providers.fixture.env_key':'OFFLINE_KEY','model_providers.fixture.wire_api':'responses','model_providers.fixture.request_max_retries':0,'model_providers.fixture.stream_max_retries':0,'web_search':'disabled','history.persistence':'none','analytics.enabled':False,'feedback.enabled':False,'otel.metrics_exporter':'none','otel.trace_exporter':'none','otel.exporter':'none'}
             for name in ['shell_tool','unified_exec','code_mode_host','code_mode','multi_agent','apps','plugins','browser_use','computer_use','image_generation','in_app_browser','hooks','shell_snapshot','skill_mcp_dependency_install']:config['features.'+name]=False
-            config.update({'tools.view_image':False,'features.goals':False})
+            config.update({'tools.view_image':False,'features.view_image':False,'features.goals':False,
+                           'features.unbounded_connection_retries':False})
             argv=[str(binary)]
             for k,v in config.items():argv.extend(['-c',k+'='+json.dumps(v)])
             self.p=subprocess.Popen([*argv,'app-server','--listen','stdio://'],cwd=cwd,env={'PATH':os.environ['PATH'],'HOME':str(home),'CODEX_HOME':str(home),'OFFLINE_KEY':client_key},stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)
@@ -178,22 +217,37 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
                 while b'\n' in self.buffer:
                     line,_,rest=self.buffer.partition(b'\n');self.buffer[:]=rest;self.queue.append(json.loads(line))
             raise TimeoutError('Native protocol deadline')
-        def rpc(self,method,params):
+        def rpc(self,method,params,*,expect_error=False):
             self.seq+=1;expected=self.seq;self.send({'id':expected,'method':method,'params':params})
             while True:
                 value=self.event()
-                if value.get('id')==expected:
+                if value.get('id')==expected and 'method' not in value:
+                    if expect_error:
+                        error=value.get('error')
+                        assert 'result' not in value and isinstance(error,dict) and type(error.get('code')) is int
+                        return error
                     if 'error' in value:raise ValueError('Native method rejected: '+method+' '+str(value['error'].get('code')))
                     return value['result']
         def complete(self, *, expect_gateway_code=None):
             called=False
+            confirmed=False
             while True:
                 e=self.event()
                 if e.get('method')=='item/tool/call':
                     assert not expect_gateway_code, 'Rejected model reply dispatched a tool'
                     assert not called and e['params']['tool']=='rakazo__workspace_read';called=True
-                    self.send({'id':e['id'],'result':{'success':True,'contentItems':[{'type':'inputText','text':'Fixture read-only content'}]}})
+                    call=e['params']
+                    result={'success':True,'contentItems':[{'type':'inputText','text':'Fixture read-only content'}]}
+                    self.send({'id':e['id'],'result':result})
                     continue
+                params=e.get('params') or {}
+                item=params.get('item') or {}
+                if called and e.get('method')=='item/completed' and item.get('type')=='dynamicToolCall':
+                    assert not confirmed and item.get('id')==call['callId'] and item.get('tool')==call['tool']
+                    assert (params.get('threadId'),params.get('turnId'))==(call['threadId'],call['turnId'])
+                    assert item.get('status')=='completed' and item.get('error') is None
+                    assert all(item.get(key)==value for key,value in result.items())
+                    confirmed=True
                 if e.get('method')=='turn/completed':
                     if expect_gateway_code:
                         turn=e['params']['turn']; error=turn.get('error') or {}
@@ -202,6 +256,7 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
                                    for key in ('message','additionalDetails')), error
                         return turn['id'],called
                     assert e['params']['turn']['status']=='completed',{'native_error':e['params']['turn'].get('error'),'catalogs':requests}
+                    assert not called or confirmed, 'Codex did not echo the completed tool result'
                     return e['params']['turn']['id'],called
                 if e.get('id') is not None:raise ValueError('Unexpected native server request: '+str(e.get('method'))+' '+str(e.get('error')))
         def close(self):
@@ -288,6 +343,11 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
             c.rpc('turn/start',{'threadId':thread,'input':[{'type':'text','text':'Read the fixture with workspace_read and return a JSON completion receipt.'}],
                                 **({} if guarded_fixture else {'outputSchema':{'type':'object'}})})
             turn,called=c.complete();assert called
+            count=len(requests)
+            error=c.rpc('turn/steer',{'threadId':thread,'expectedTurnId':turn,
+                        'input':[{'type':'text','text':'Add input to the already completed turn.'}]},expect_error=True)
+            assert 'no active turn' in error.get('message','').lower(), error
+            assert len(requests)==count, 'Rejected steering dispatched a model request'
             if guarded_fixture:assert listened.is_set()
         finally:c.close()
         c=Client(home,workspace)
@@ -302,8 +362,18 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
                 c.rpc('turn/start',{'threadId':thread,'input':[{'type':'text','text':'Use the same reviewed history.'}]})
                 _,called=c.complete();assert not called and len(requests)==3
                 assert 'rakazo__workspace_read' in requests[-1]['tools'], 'Resume lost scoped tools'
-                for rejection,code in (('timeout','INFERENCE_MODEL_WAIT_EXPIRED'),
-                                       ('guarded_invalid','stream closed before response.completed')):
+                rejections = [('timeout','INFERENCE_MODEL_WAIT_EXPIRED'),
+                              ('guarded_invalid','stream closed before response.completed')]
+                if wire_error_checks:
+                    rejections.extend([('wire_error_early','INFERENCE_MODEL_WAIT_EXPIRED'),
+                                       ('wire_error_late','INFERENCE_UNAVAILABLE'),
+                                       ('wire_utf16','stream closed before response.completed'),
+                                       ('wire_surrogate','stream closed before response.completed'),
+                                       ('wire_conflicting_terminal','stream closed before response.completed'),
+                                       ('wire_truncated_tail','stream closed before response.completed'),
+                                       ('wire_truncated_chunk','stream closed before response.completed'),
+                                       ('wire_refusal','INFERENCE_RESPONSE_FILTERED')])
+                for rejection,code in rejections:
                     count=len(requests)
                     c.rpc('turn/start',{'threadId':thread,'input':[{'type':'text','text':'Exercise a rejected reply.'}]})
                     _,called=c.complete(expect_gateway_code=code)
@@ -315,6 +385,12 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
                         'guarded_early_text_before_terminal':listened.is_set(),
                         'guarded_rejection_no_tool_or_retry':True,'scoped_tool_call':True,
                         'resume_new_process':True,'gateway_errors_reported_no_retry':True,
+                        'late_steering_rejection_without_model_request':True,
+                        'guarded_unicode_faults_rejected':wire_error_checks,
+                        'guarded_conflicting_terminal_rejected':wire_error_checks,
+                        'guarded_truncated_tail_rejected':wire_error_checks,
+                        'guarded_truncated_chunk_rejected':wire_error_checks,
+                        'guarded_refusal_reported':wire_error_checks,
                         'guarded_loopback_proxy':loopback_proxy,'guarded_injected_proxy_fixture':proxy_factory is not None}
             c.rpc('turn/start',{'threadId':thread,'input':[{'type':'text','text':'Return an answer using the same registered private tools.'}],'outputSchema':{'type':'object'}});c.complete()
             assert 'rakazo__workspace_read' in requests[-1]['tools'],'Resume lost scoped tools'
@@ -345,7 +421,7 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
                 assert len(requests)==count+1, f'Codex retried a rejected request: {code}'
         finally:c.close()
         assert not any('unsafe_tools' in r for r in requests)
-        return {'status':'passed','native_cli':True,'version':version,'skill_sha256':skill_sha256,'source_first_skill_discovered':source_first,'resume_new_process':True,'fork':True,'fork_tool_inheritance':'rakazo__workspace_read' in fork_tools,'fork_execution_enabled':False,'compaction':True,'server_compaction_replay':server_compaction_fixture,'review':True,'watch':True,'scoped_tool_call':True,'output_limit_reported_no_retry':True,'gateway_errors_reported_no_retry':True,'provider_requests':len(requests),'live_provider':False,'solver_started':False,'license_read':False,'tool_catalogs':requests,'guarded_early_text_before_terminal':guarded_fixture and listened.is_set(),'guarded_rejection_no_tool_or_retry':guarded_fixture,'guarded_loopback_proxy':loopback_proxy,'guarded_injected_proxy_fixture':proxy_factory is not None}
+        return {'status':'passed','native_cli':True,'version':version,'skill_sha256':skill_sha256,'source_first_skill_discovered':source_first,'resume_new_process':True,'fork':True,'fork_tool_inheritance':'rakazo__workspace_read' in fork_tools,'fork_execution_enabled':False,'compaction':True,'server_compaction_replay':server_compaction_fixture,'review':True,'watch':True,'scoped_tool_call':True,'output_limit_reported_no_retry':True,'gateway_errors_reported_no_retry':True,'late_steering_rejection_without_model_request':True,'provider_requests':len(requests),'live_provider':False,'solver_started':False,'license_read':False,'tool_catalogs':requests,'guarded_early_text_before_terminal':guarded_fixture and listened.is_set(),'guarded_rejection_no_tool_or_retry':guarded_fixture,'guarded_loopback_proxy':loopback_proxy,'guarded_injected_proxy_fixture':proxy_factory is not None}
     finally:server.shutdown();server.server_close();worker.join(timeout=5)
 
 if __name__=='__main__':
@@ -353,6 +429,8 @@ if __name__=='__main__':
     p.add_argument('--source-first',action='store_true')
     p.add_argument('--server-compaction-fixture',action='store_true')
     p.add_argument('--guarded-fixture',action='store_true')
+    p.add_argument('--wire-error-checks',action='store_true')
     p.add_argument('--loopback-proxy',action='store_true');args=p.parse_args()
     print(json.dumps(smoke(args.codex,source_first=args.source_first,server_compaction_fixture=args.server_compaction_fixture,
-                           guarded_fixture=args.guarded_fixture,loopback_proxy=args.loopback_proxy),indent=2))
+                           guarded_fixture=args.guarded_fixture,loopback_proxy=args.loopback_proxy,
+                           wire_error_checks=args.wire_error_checks),indent=2))

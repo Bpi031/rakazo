@@ -1,14 +1,13 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "DynamicToolCallParams",
-  "type": "object",
-  "required": [
-    "arguments",
-    "callId",
-    "threadId",
-    "tool",
-    "turnId"
-  ],
+  "definitions": {
+    "DynamicToolResultFormat": {
+      "enum": [
+        "structuredContent"
+      ],
+      "type": "string"
+    }
+  },
   "properties": {
     "arguments": true,
     "callId": {
@@ -20,6 +19,17 @@
         "null"
       ]
     },
+    "supportedResultFormat": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/DynamicToolResultFormat"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional response format supported by the runtime serving this call."
+    },
     "threadId": {
       "type": "string"
     },
@@ -29,5 +39,14 @@
     "turnId": {
       "type": "string"
     }
-  }
+  },
+  "required": [
+    "arguments",
+    "callId",
+    "threadId",
+    "tool",
+    "turnId"
+  ],
+  "title": "DynamicToolCallParams",
+  "type": "object"
 }

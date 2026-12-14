@@ -7,7 +7,7 @@ export function boundedCapabilities(
   skills: unknown,
   requirements: unknown,
 ): {
-  protocol: "0.144.5";
+  protocol: "0.177.3";
   models: { id: string; efforts: string[]; inputModalities: ("text" | "image")[] }[];
   skills: { name: string; description: string; enabled: boolean }[];
   requirementsPresent: boolean;

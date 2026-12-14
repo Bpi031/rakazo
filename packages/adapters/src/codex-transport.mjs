@@ -1,9 +1,9 @@
 import { abortableDelay, deadlineSignal } from "@rakazo/core";
-import { MAX_FRAME_BYTES } from "./codex-protocol-wire.mjs";
+import { gatewayStatusReader } from "./codex-gateway-status.mjs";
+import { MAX_FRAME_BYTES, runtimeFailure } from "./codex-protocol-wire.mjs";
 import { modelStreamIdleTimeoutMs } from "./runtime/pi/pi-runtime-limits.js";
 
 export const managedModelPhase = Symbol("managed-model-phase");
-const modelPhases = new Set(["queued", "waiting_provider", "checking_reply"]);
 const modelWaitMaxMs = 380_000;
 const drainMs = 10_000;
 
@@ -14,20 +14,13 @@ class SessionHttpError extends Error {
   }
 }
 
-function gatewayStatusUrl(base) {
-  if (typeof base !== "string" || base !== process.env.CODEX_INFERENCE_BASE_URL) return;
-  const url = URL.parse(base);
-  if (
-    !url ||
-    !["https:", "http:"].includes(url.protocol) ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    url.pathname.replace(/\/$/, "") !== "/v1"
-  )
-    return;
-  return new URL("/v1/status", url);
+export function runtimePostMayHaveArrived(error) {
+  return (
+    error instanceof TypeError ||
+    error instanceof SyntaxError ||
+    error?.name === "TimeoutError" ||
+    (error instanceof SessionHttpError && [408, 502, 503, 504].includes(error.status))
+  );
 }
 
 async function readJson(response, limit) {
@@ -83,8 +76,11 @@ export async function openComputerRuntime(
   const activeSignal = context.signal
     ? AbortSignal.any([context.signal, stop.signal])
     : stop.signal;
-  let closed = false,
-    poll = false;
+  let closed = false;
+  let poll = false;
+  let inputEnded = false;
+  const inputClosed = () =>
+    new Error("ROST_NATIVE_INTERRUPTED: The computer stopped accepting agent input.");
   const call = async (url, method, body, signal = activeSignal) => {
     const response = await fetcher(url, {
       method,
@@ -104,39 +100,26 @@ export async function openComputerRuntime(
     throw new Error("Invalid computer session identity");
   const url = `${root}/${started.id}`;
   const idleMs = modelStreamIdleTimeoutMs();
-  let statusUrl = gatewayStatusUrl(request.inferenceBaseUrl);
-  const readStatus = async () => {
-    if (!statusUrl) return;
-    try {
-      const response = await fetcher(statusUrl.href, {
-        method: "GET",
-        headers: { authorization: `Bearer ${request.capability}` },
-        redirect: "error",
-        signal: deadlineSignal(1500, activeSignal),
-      });
-      if (!response.ok) {
-        // Older gateways can be rolled back independently. No capability leaves the configured host.
-        if (response.status === 404) statusUrl = undefined;
-        await response.body?.cancel();
-        return;
-      }
-      const data = await readJson(response, 1024);
-      if (data?.phase === "idle") return data;
-      if (
-        modelPhases.has(data?.phase) &&
-        /^[a-f0-9-]{36}$/.test(data?.requestId ?? "") &&
-        Number.isInteger(data?.remainingMs) &&
-        data.remainingMs >= 0 &&
-        data.remainingMs <= modelWaitMaxMs
-      ) {
-        return data;
-      }
-    } catch {
-      // A failed status read supplies no evidence of active provider work.
-    }
+  let statusCutoff = 0;
+  const readStatus = gatewayStatusReader({
+    base: request.inferenceBaseUrl,
+    configuredBase: process.env.CODEX_INFERENCE_BASE_URL,
+    capability: request.capability,
+    fetcher,
+    readJson,
+    maxRemainingMs: modelWaitMaxMs,
+    deadline: () =>
+      deadlineSignal(Math.max(1, Math.ceil(statusCutoff - performance.now())), activeSignal),
+  });
+  const unknownDelivery = () =>
+    new Error("ROST_NATIVE_INTERRUPTED: Model reply delivery could not be verified.");
+  const statusFailure = (status) => {
+    if (status?.phase === "unknown") return unknownDelivery();
+    if (status?.phase !== "terminal" || status.outcome === "completed") return;
+    return status.code ? runtimeFailure({ code: status.code }) : unknownDelivery();
   };
   // Arm only while reading; the caller may be executing a tool between events.
-  const waitForBatch = async function* (cursor) {
+  const drainBatch = async function* (cursor) {
     const start = performance.now();
     let deadline = idleMs ? start + idleMs : Infinity;
     let nextStatusAt = start + Math.min(8000, idleMs ? idleMs / 2 : 8000);
@@ -148,7 +131,11 @@ export async function openComputerRuntime(
     let phase;
     let failures = 0;
     let settling = false;
+    let receiptUnknown = false;
+    let terminalFailure;
     const expired = () =>
+      terminalFailure ??
+      (receiptUnknown ? unknownDelivery() : undefined) ??
       new Error(
         modelDeadline !== undefined && !settling
           ? "ROST_RUNTIME_MODEL_WAIT_EXPIRED: The inference gateway did not finish within its request deadline."
@@ -190,21 +177,60 @@ export async function openComputerRuntime(
         clearTimeout(timer);
       }
       if (closed) return;
+      activeSignal.throwIfAborted();
       failures = 0;
       if (!Array.isArray(result?.events) || result.events.length > 128)
         throw new Error("Invalid runtime event batch");
-      if (result.events.length || result.error || result.closed) return result;
+      inputEnded ||= result.inputClosed === true || result.closed === true || result.error === true;
+      for (const event of result.events) {
+        if (closed) return;
+        activeSignal.throwIfAborted();
+        if (event.sequence !== cursor + 1 || !event.message || typeof event.message !== "object")
+          throw new Error("Runtime event sequence drift");
+        // Buffered notifications can prove completion. A queued server request
+        // still needs a live computer before it can cause any new work.
+        if (inputEnded && event.message.id !== undefined && event.message.method !== undefined)
+          throw inputClosed();
+        cursor = event.sequence;
+        yield event.message;
+      }
+      if (closed) return;
+      if (result.closed || (inputEnded && !result.events.length)) {
+        if (terminalFailure) throw terminalFailure;
+        // A native terminal frame takes precedence if the consumer already stopped.
+        if (readStatus && performance.now() < deadline) {
+          statusCutoff = Math.min(deadline, performance.now() + 1500);
+          const receipt = await readStatus({ terminalOnly: true });
+          if (closed) return;
+          activeSignal.throwIfAborted();
+          const failure = statusFailure(receipt);
+          if (failure) throw failure;
+        }
+        if (result.error) throw new Error("Computer runtime failed");
+        return;
+      }
+      if (result.events.length) return cursor;
 
-      if (statusUrl && performance.now() >= nextStatusAt) {
+      if (readStatus && performance.now() >= nextStatusAt) {
         const lookupStarted = performance.now();
+        statusCutoff = Math.min(deadline, lookupStarted + 1500);
         const status = await readStatus();
         if (closed) return;
         activeSignal.throwIfAborted();
+        if (performance.now() >= deadline) throw expired();
         nextStatusAt = performance.now() + 2500;
-        if (status?.phase === "idle" && modelDeadline !== undefined) {
+        if (status?.phase === "terminal") {
+          receiptUnknown = false;
+          settling = true;
+          deadline = Math.min(deadline, performance.now() + drainMs);
+          terminalFailure ??= statusFailure(status);
+        } else if (status?.phase === "unknown") {
+          receiptUnknown = true;
+        } else if (status?.phase === "idle" && modelDeadline !== undefined) {
           settling = true;
           deadline = Math.min(deadline, performance.now() + drainMs);
         } else if (status && status.phase !== "idle") {
+          receiptUnknown = false;
           if (status.requestId !== requestId && !observedRequests.has(status.requestId)) {
             observedRequests.add(status.requestId);
             requestId = status.requestId;
@@ -227,8 +253,12 @@ export async function openComputerRuntime(
     }
   };
   return {
+    retireManagedModelStatus() {
+      readStatus?.retire();
+    },
     async send(message) {
       if (closed) throw new Error("Computer runtime input session is closed");
+      if (inputEnded) throw inputClosed();
       const bytes = Buffer.byteLength(JSON.stringify(message));
       if (bytes > MAX_FRAME_BYTES / 2)
         throw new Error(
@@ -242,21 +272,9 @@ export async function openComputerRuntime(
         poll = true;
         let cursor = 0;
         while (!closed) {
-          const result = yield* waitForBatch(cursor);
-          if (!result || closed) return;
-          for (const event of result.events) {
-            if (closed) return;
-            if (
-              event.sequence !== cursor + 1 ||
-              !event.message ||
-              typeof event.message !== "object"
-            )
-              throw new Error("Runtime event sequence drift");
-            cursor = event.sequence;
-            yield event.message;
-          }
-          if (result.error) throw new Error("Computer runtime failed");
-          if (result.closed) return;
+          const next = yield* drainBatch(cursor);
+          if (next === undefined) return;
+          cursor = next;
         }
       },
     },

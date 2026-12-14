@@ -40,6 +40,64 @@ export interface ClaimedSteeringMessage {
   origin: "user" | "member" | "messaging" | "webhook" | "routine";
 }
 
+const STEERING_DISPATCHED = "run.steering.dispatched";
+
+async function protectedSteeringIds(
+  tx: Prisma.TransactionClient,
+  input: { threadId: string; runId: string },
+) {
+  const events = await tx.event.findMany({
+    where: { threadId: input.threadId, runId: input.runId, type: STEERING_DISPATCHED },
+    select: { payload: true },
+  });
+  return events.flatMap(({ payload }) => {
+    const id = (payload as { steeringId?: unknown } | null)?.steeringId;
+    return typeof id === "string" ? [id] : [];
+  });
+}
+
+export async function protectSteering(
+  prisma: PrismaClient,
+  input: Omit<ClaimSteeringInput, "seenIds"> & { id: string },
+): Promise<boolean> {
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM threads WHERE id = ${input.threadId} FOR UPDATE`;
+    const run = await tx.run.findFirst({
+      where: {
+        id: input.runId,
+        threadId: input.threadId,
+        botId: input.botId,
+        status: "running",
+        leaseOwner: input.leaseOwner,
+        leaseFence: input.leaseFence,
+      },
+      select: { spaceId: true, userId: true, branchId: true },
+    });
+    if (!run) return false;
+    const message = await tx.steeringMessage.findFirst({
+      where: {
+        id: input.id,
+        runId: input.runId,
+        botId: input.botId,
+        userId: run.userId,
+        claimedAt: { not: null },
+        message: { threadId: input.threadId, branchId: run.branchId },
+      },
+      select: { id: true },
+    });
+    if (!message || (await protectedSteeringIds(tx, input)).includes(message.id)) return false;
+    await appendEventInTransaction(tx, {
+      threadId: input.threadId,
+      spaceId: run.spaceId,
+      botId: input.botId,
+      runId: input.runId,
+      type: STEERING_DISPATCHED,
+      payload: { steeringId: message.id },
+    });
+    return true;
+  }, THREAD_LOCK_TRANSACTION_OPTIONS);
+}
+
 export async function deferSteering(
   prisma: PrismaClient,
   input: ClaimSteeringInput & { ids: string[] },
@@ -155,13 +213,14 @@ async function claimSteeringOnce(
       : channelId
         ? { runId: null, originTrigger: "messaging" }
         : { runId: null, originTrigger: null };
+    const seenIds = [...new Set([...input.seenIds, ...(await protectedSteeringIds(tx, input))])];
     const steering = await tx.steeringMessage.findMany({
       where: {
         botId: input.botId,
         // Only the run's own person's messages; anyone else's wait for a run of their own.
         userId: run.userId,
         ...(delegatedResult ? { originTrigger: messaging ? "messaging" : null } : {}),
-        id: input.seenIds.length ? { notIn: input.seenIds } : undefined,
+        id: seenIds.length ? { notIn: seenIds } : undefined,
         // A routine or webhook turn only takes steering addressed to it; pending user messages
         // wait for the conversational continuation that starts once it finishes.
         OR:
@@ -267,6 +326,7 @@ export async function discardAnsweredSteering(
   tx: Prisma.TransactionClient,
   input: { threadId: string; runId: string },
 ) {
+  const ids = new Set(await protectedSteeringIds(tx, input));
   const lastReply = await tx.message.findFirst({
     where: {
       threadId: input.threadId,
@@ -280,26 +340,31 @@ export async function discardAnsweredSteering(
     orderBy: { seq: "desc" },
     select: { seq: true },
   });
-  if (!lastReply) return;
-  const claims = await tx.event.findMany({
-    where: { threadId: input.threadId, runId: input.runId, type: "run.steering.claimed" },
-    select: { payload: true },
-  });
-  const answeredIds = new Set<string>();
+  const claims = lastReply
+    ? await tx.event.findMany({
+        where: { threadId: input.threadId, runId: input.runId, type: "run.steering.claimed" },
+        select: { payload: true },
+      })
+    : [];
   for (const claim of claims) {
     const payload = claim.payload as { steeringIds?: unknown; nextMessageSeq?: unknown } | null;
     if (!payload || !Array.isArray(payload.steeringIds)) continue;
     for (const id of payload.steeringIds) {
       if (typeof id !== "string") continue;
-      if (typeof payload.nextMessageSeq === "number" && payload.nextMessageSeq <= lastReply.seq) {
-        answeredIds.add(id);
+      if (
+        lastReply &&
+        typeof payload.nextMessageSeq === "number" &&
+        payload.nextMessageSeq <= lastReply.seq
+      ) {
+        ids.add(id);
       }
     }
   }
-  // Old runs without a durable claim watermark are deliberately replayed.
-  if (answeredIds.size === 0) return;
+  // Remove only pending delivery rows still bound to this run, not chat messages
+  // or a steering message explicitly deferred after a confirmed rejection.
+  if (ids.size === 0) return;
   await tx.steeringMessage.deleteMany({
-    where: { runId: input.runId, claimedAt: { not: null }, id: { in: [...answeredIds] } },
+    where: { runId: input.runId, claimedAt: { not: null }, id: { in: [...ids] } },
   });
 }
 

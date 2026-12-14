@@ -6,6 +6,7 @@ import {
   CheckpointConflictError,
   deferSteering,
   isDatabaseUnavailable,
+  protectSteering,
   recordUsage,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -276,6 +277,15 @@ async function modelTurnRequest(
                 tool: (name, args) => native.tool(nativeAttempt, name, args),
               }
             : undefined,
+          protectSteering: (id: string) =>
+            protectSteering(deps.prisma, {
+              threadId: thread.id,
+              botId: bot.id,
+              runId,
+              leaseOwner: workerId,
+              leaseFence: fence,
+              id,
+            }),
           deferSteering: (ids: string[]) =>
             deferSteering(deps.prisma, {
               threadId: thread.id,
