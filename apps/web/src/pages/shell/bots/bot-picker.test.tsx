@@ -92,12 +92,33 @@ it("matches the French New bot label without losing English aliases or bot searc
       });
 
     expect(row("create-new-bot")?.textContent).toBe("Nouveau bot");
+    expect(row("create-roster-bot")).toBeNull();
     for (const query of ["Nouveau bot", "  NOUVEAU ", "bot nouveau", "new bot", "bot new"]) {
       await search(query);
       expect(row("create-new-bot")?.textContent).toBe("Nouveau bot");
     }
     await act(async () => row("create-new-bot")!.click());
     expect(onCreateBot).toHaveBeenCalledOnce();
+
+    const createRoster = vi.fn();
+    await act(async () =>
+      root.render(
+        <BotCreatePicker
+          bots={bots}
+          onCreateBot={onCreateBot}
+          onCreateRosterBot={createRoster}
+          onImportAgent={onImportAgent}
+          onOpenBot={onOpenBot}
+          onCreateGroup={onCreateGroup}
+          onCreateSpace={onCreateSpace}
+        />,
+      ),
+    );
+    await search("roster");
+    expect(row("create-new-bot")).toBeNull();
+    expect(row("create-roster-bot")?.textContent).toBe("New Roster Bot");
+    await act(async () => row("create-roster-bot")!.click());
+    expect(createRoster).toHaveBeenCalledOnce();
 
     await search("import");
     expect(row("create-new-bot")).toBeNull();

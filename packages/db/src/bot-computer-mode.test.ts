@@ -245,14 +245,29 @@ it("honors an explicit managed Team selection without creating a checkpoint", as
   }
 });
 
-it("keeps the unspecified managed default Private", async () => {
+it("uses the configured dedicated default when the create request omits a mode", async () => {
   vi.stubEnv("TEAM_MANAGEMENT_ENABLED", "1");
+  vi.stubEnv("COMPUTER_DEFAULT_MODE", "dedicated");
   try {
     const f = fixture();
     const result = await f.repos.createBot(actor, newBot);
     expect(result.computerMode).toBe("dedicated");
     expect(f.target.computerId).toBe(f.ownComputer.id);
     expect(f.tx.checkpoint.create).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("uses a dedicated computer for a roster profile without changing the general default", async () => {
+  vi.stubEnv("COMPUTER_DEFAULT_MODE", "team");
+  try {
+    const general = fixture();
+    const ordinary = await general.repos.createBot(actor, newBot);
+    expect(ordinary).toMatchObject({ profile: "general", computerMode: "team" });
+    const roster = fixture();
+    const specialist = await roster.repos.createBot(actor, { ...newBot, profile: "roster" });
+    expect(specialist).toMatchObject({ profile: "roster", computerMode: "dedicated" });
   } finally {
     vi.unstubAllEnvs();
   }

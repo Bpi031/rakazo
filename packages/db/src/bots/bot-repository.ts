@@ -83,6 +83,7 @@ function mapBot(
     name: string;
     description: string;
     instructions: string;
+    profile?: string | null;
     color: string;
     avatarSet?: string;
     notifyOnFinish: boolean;
@@ -140,6 +141,7 @@ function mapBot(
     preview,
     status,
     runErrorId,
+    profile: bot.profile === "general" || bot.profile === "roster" ? bot.profile : null,
     computerMode: bot.computer ? parseComputerMode(bot.computer.scope) : "team",
     createdAt: bot.createdAt.toISOString(),
     updatedAt: updatedAt.toISOString(),
@@ -470,6 +472,7 @@ export function createRepos(
         avatarSetPinned?: boolean;
         avatarFamily?: number;
         parentBotId?: string | null;
+        profile?: "general" | "roster";
         computerMode?: ComputerMode;
         spawnKey?: string;
         modelProvider?: string | null;
@@ -510,7 +513,10 @@ export function createRepos(
           disabledBuiltinTools = parent.disabledBuiltinTools;
         }
       }
-      const computerMode = input.computerMode ?? resolveDefaultComputerMode();
+      const computerMode =
+        input.profile === "roster"
+          ? "dedicated"
+          : (input.computerMode ?? resolveDefaultComputerMode());
       const settings = await prisma.deploymentSettings.findUnique({ where: { id: "default" } });
       const kind = newComputerKind(
         process.env.SANDBOX_PROVIDER ?? "docker",
@@ -597,6 +603,7 @@ export function createRepos(
               avatarSetPinned: input.avatarSetPinned ?? avatarSet !== defaultSet,
               position: (positions._max.position ?? -1) + 1,
               parentBotId: input.parentBotId ?? null,
+              profile: input.profile ?? "general",
               computerId: computer.id,
               spawnKey,
               modelProvider,

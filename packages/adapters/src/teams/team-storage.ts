@@ -83,6 +83,22 @@ export async function managerComputerEligible(
   return operator?.role.split(",").some((role) => role.trim() === "owner") ?? false;
 }
 
+export async function canCreateRosterBot(
+  prisma: PrismaClient,
+  actor: { userId: string; spaceId: string },
+) {
+  try {
+    return await managerComputerEligible(
+      prisma,
+      await memberScope(prisma, actor.userId, actor.spaceId),
+      actor.userId,
+    );
+  } catch (error) {
+    if (error instanceof TeamMembershipError) return false;
+    throw error;
+  }
+}
+
 export async function prepareMemberHome(
   prisma: PrismaClient,
   homeKey: string,

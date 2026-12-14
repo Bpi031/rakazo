@@ -30,6 +30,7 @@ export function SidebarHeader({
   setNewSpaceOpen,
   openAgentImport,
   setCreateBotOpen,
+  rosterBotCreationAvailable,
 }: {
   mini?: boolean;
   createMenuOpen: boolean;
@@ -45,7 +46,8 @@ export function SidebarHeader({
   navigate: (path: string) => void;
   setNewSpaceOpen: (open: boolean) => void;
   openAgentImport: () => void;
-  setCreateBotOpen: (open: boolean) => void;
+  setCreateBotOpen: (open: boolean | "roster") => void;
+  rosterBotCreationAvailable?: boolean;
 }) {
   const { t } = useLingui();
   const hasWindowChrome = Boolean(desktopBridge());
@@ -152,6 +154,15 @@ export function SidebarHeader({
                   setMobileSidebarOpen(false);
                   setCreateBotOpen(true);
                 }}
+                onCreateRosterBot={
+                  rosterBotCreationAvailable
+                    ? () => {
+                        setCreateMenuOpen(false);
+                        setMobileSidebarOpen(false);
+                        setCreateBotOpen("roster");
+                      }
+                    : undefined
+                }
                 onImportAgent={() => {
                   setCreateMenuOpen(false);
                   setMobileSidebarOpen(false);

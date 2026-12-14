@@ -31,7 +31,7 @@ import type { AppEnv } from "../env.js";
 import { mountManagedServiceGuards } from "../managed-services.js";
 import { mountManagedUsage } from "../managed-usage.js";
 import { mountPriorityHttp } from "../policy-priorities-http.js";
-import { mountPolicyWorkflow } from "../policy-workflow-http.js";
+import { mountPolicyWorkflow, rosterRunDispatch } from "../policy-workflow-http.js";
 import { mountDisabledTeamHttp, mountTeamHttp } from "../team-http.js";
 import { mountTeamWorkflows } from "../team-workflows-http.js";
 import { mountWorkspaceInsights, WorkspaceInsights } from "../workspace-insights.js";
@@ -144,8 +144,10 @@ export function mountManagedRoutes(
       additionalWebOrigins: env.additionalWebOrigins,
       verifyPassword,
     });
+    const policyWorkflow = new PolicyWorkflow({ prisma, sandbox });
     mountPolicyWorkflow(app, {
-      service: new PolicyWorkflow({ prisma, sandbox }),
+      service: policyWorkflow,
+      requestRun: rosterRunDispatch(policyWorkflow, { prisma, events, jobs }),
       actor: sessionActor,
       webOrigin: env.webOrigin,
       additionalWebOrigins: env.additionalWebOrigins,

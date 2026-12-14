@@ -1,11 +1,12 @@
 import { Hono } from "hono";
 import { beforeEach, expect, it, vi } from "vitest";
-import { mountPolicyWorkflow } from "./policy-workflow-http.js";
+import { mountPolicyWorkflow, rosterRunDispatch } from "./policy-workflow-http.js";
 
 type Route = Parameters<typeof mountPolicyWorkflow>[1];
 let app: Hono;
 let service: { get: ReturnType<typeof vi.fn>; decide: ReturnType<typeof vi.fn> };
 let actor: ReturnType<typeof vi.fn<Route["actor"]>>;
+let requestRun: ReturnType<typeof vi.fn<NonNullable<Route["requestRun"]>>>;
 const identity = {
   userId: "u",
   spaceId: "s",
@@ -20,14 +21,20 @@ beforeEach(() => {
     decide: vi.fn(async () => ({ status: "approved" })),
   };
   actor = vi.fn<Route["actor"]>(async () => identity);
+  requestRun = vi.fn(async (_a, request) => ({
+    id: request.id,
+    requestId: request.requestId,
+    queued: true,
+  }));
   mountPolicyWorkflow(app, {
     service: service as unknown as Route["service"],
     actor,
+    requestRun,
     webOrigin: "https://test",
   });
 });
-const post = (data: unknown = input, headers: Record<string, string> = {}) =>
-  app.request("https://test/api/policy-workflow/decide", {
+const post = (data: unknown = input, headers: Record<string, string> = {}, route = "decide") =>
+  app.request("https://test/api/policy-workflow/" + route, {
     method: "POST",
     headers: {
       origin: "https://test",
@@ -37,6 +44,22 @@ const post = (data: unknown = input, headers: Record<string, string> = {}) =>
     },
     body: JSON.stringify(data),
   });
+it("accepts only a bounded, authenticated request to run an exact approval", async () => {
+  const run = {
+    id: input.id,
+    digest: input.digest,
+    botId: "bot",
+    minutes: 60,
+    requestId: "c15af216-c1f7-4900-a319-3409daa07891",
+  };
+  expect((await post(run, { origin: "https://other" }, "run")).status).toBe(403);
+  for (const minutes of [-1, 1.5, 1441])
+    expect((await post({ ...run, minutes }, {}, "run")).status).toBe(409);
+  expect(requestRun).not.toHaveBeenCalled();
+  expect((await post(run, {}, "run")).status).toBe(200);
+  expect(requestRun).toHaveBeenCalledWith(identity, run);
+  expect(service.decide).not.toHaveBeenCalled();
+});
 it("uses the signed-in manager session without password re-entry, never agent bearer", async () => {
   const invalidHeaders: Record<string, string>[] = [
     { origin: "https://evil" },
@@ -75,4 +98,59 @@ it("reads an authenticated review without applying it", async () => {
   expect(response.status).toBe(200);
   expect(response.headers.get("cache-control")).toBe("no-store");
   expect(service.decide).not.toHaveBeenCalled();
+});
+
+it("claims a fresh owned turn and never adds time to an active turn or watched solve", async () => {
+  type Deps = Parameters<typeof rosterRunDispatch>[1];
+  const prepareRosterRun = vi.fn(async () => ({
+    policy: "workspace/new.rost",
+    workingDirectory: "workspace",
+    computerId: "computer",
+  }));
+  const tx = {
+    run: { findFirst: vi.fn() },
+    routine: { findFirst: vi.fn() },
+  };
+  const params = { messageId: "message", runId: "run" };
+  const sendUserMessage = vi.fn<Deps["events"]["sendUserMessage"]>(async (send) => {
+    expect(send.clientNonce).toBe("roster-run:c15af216-c1f7-4900-a319-3409daa07891");
+    expect(send.prompt).toContain("600 seconds total");
+    expect(JSON.stringify(send.blocks)).not.toContain(input.id);
+    if (
+      !(await send.claim?.(tx as unknown as Parameters<NonNullable<typeof send.claim>>[0], params))
+    )
+      throw new Error("not claimed");
+    return { ...params, taskId: "task", seq: 1 };
+  });
+  const enqueue = vi.fn();
+  const dispatch = rosterRunDispatch(
+    { prepareRosterRun },
+    {
+      prisma: {
+        bot: { findFirstOrThrow: vi.fn(async () => ({ thread: { id: "thread" } })) },
+        taughtSkill: { findFirst: vi.fn(async () => null) },
+      } as unknown as Deps["prisma"],
+      events: { sendUserMessage },
+      jobs: { enqueue } as unknown as Deps["jobs"],
+    },
+  );
+  const run = {
+    id: input.id,
+    digest: input.digest,
+    botId: "bot",
+    minutes: 10,
+    requestId: "c15af216-c1f7-4900-a319-3409daa07891",
+  };
+  tx.run.findFirst.mockResolvedValueOnce(null);
+  await expect(dispatch(identity, run)).rejects.toThrow("not claimed");
+  tx.run.findFirst.mockResolvedValueOnce(params).mockResolvedValueOnce({ id: "other" });
+  await expect(dispatch(identity, run)).rejects.toThrow("not claimed");
+  tx.run.findFirst.mockResolvedValueOnce(params).mockResolvedValueOnce(null);
+  tx.routine.findFirst.mockResolvedValueOnce({ id: "active-watch" });
+  await expect(dispatch(identity, run)).rejects.toThrow("not claimed");
+  expect(enqueue).not.toHaveBeenCalled();
+  tx.run.findFirst.mockResolvedValueOnce(params).mockResolvedValueOnce(null);
+  tx.routine.findFirst.mockResolvedValueOnce(null);
+  await expect(dispatch(identity, run)).resolves.toMatchObject({ queued: true });
+  expect(enqueue).toHaveBeenCalledOnce();
 });

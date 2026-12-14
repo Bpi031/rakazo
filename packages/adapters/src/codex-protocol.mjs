@@ -5,7 +5,7 @@ import {
   isToolPauseResult,
   terminatingReplyText,
 } from "./approvals/approval-effect.js";
-import { BOT_PATH_GUIDANCE, botPathGuidance, canonicalToolPaths } from "./bot-path-contract.mjs";
+import { canonicalToolPaths } from "./bot-path-contract.mjs";
 import { codexImages, codexQuestion } from "./codex-inputs.mjs";
 import {
   boundedToolResult,
@@ -16,16 +16,16 @@ import {
   questionEvent,
   rpcFailure,
   runtimeFailure,
+  scopedTaskGuidance,
   statusFromCodex,
-  TASK_EXECUTION_GUIDANCE,
   toolWireName,
   toolWireSchema,
   usageFromCodex,
 } from "./codex-protocol-wire.mjs";
 import { managedModelPhase } from "./codex-transport.mjs";
 import { managedEffort } from "./managed-reasoning.mjs";
-import { MCP_IMAGE_OMITTED_TEXT_MODEL } from "./mcp/mcp-result-images.prompt.js";
 import { liftMcpResultImages } from "./mcp/mcp-result-images.js";
+import { MCP_IMAGE_OMITTED_TEXT_MODEL } from "./mcp/mcp-result-images.prompt.js";
 import { NativeAttemptLostError } from "./native-attempt.js";
 import { NativeFileObservationRejected } from "./native-control.js";
 import {
@@ -161,10 +161,7 @@ export class CodexProtocolRuntime {
             acceptsImages: allowsImages,
             instructions: request.sessionInstructions ?? request.instructions,
             tools: request.tools,
-            guidance: TASK_EXECUTION_GUIDANCE.replace(
-              BOT_PATH_GUIDANCE,
-              botPathGuidance(request.workspace),
-            ),
+            guidance: scopedTaskGuidance(request.tools, request.workspace),
             protocol: "0.144.5",
             boundary: "stable-instructions-v2",
           }),
@@ -183,10 +180,7 @@ export class CodexProtocolRuntime {
       if (context.signal.aborted) return;
       const workspace = preparation?.workspace ??
         request.workspace ?? { cwd: "/home/rakazo", roots: ["/home/rakazo/workspace"] };
-      const taskGuidance = TASK_EXECUTION_GUIDANCE.replace(
-        BOT_PATH_GUIDANCE,
-        botPathGuidance(workspace),
-      );
+      const taskGuidance = scopedTaskGuidance(request.tools, workspace);
       const teamWorkspace = workspace.cwd !== "/home/rakazo";
       const watchRoots = new Map(
         workspace.roots.map((root, index) => [

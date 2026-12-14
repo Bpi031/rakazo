@@ -28,13 +28,18 @@ export const MANAGED_TOOL_NAMES: ReadonlySet<string> = new Set(
   [...team, ...roster, ...workbenchTools, ...formTools, ...nativeReadTools].map(({ name }) => name),
 );
 
-export function managedTools(input: { runtime: string; direct: boolean; completion: boolean }) {
-  const { runtime, direct, completion } = input;
+export function managedTools(input: {
+  runtime: string;
+  roster: boolean;
+  direct: boolean;
+  completion: boolean;
+}) {
+  const { runtime, roster: rosterEnabled, direct, completion } = input;
   if (!direct && !completion) return [];
   const codex = runtime === "codex";
   return [
     ...(direct && teamMessagingEnabled() ? team : []),
-    ...(codex ? roster : []),
+    ...(codex && rosterEnabled ? roster : []),
     ...(codex && direct && workbenchEnabled() ? [...workbenchTools, ...formTools] : []),
     ...(codex && direct && workbenchEnabled() && nativeEnabled() ? nativeReadTools : []),
   ];

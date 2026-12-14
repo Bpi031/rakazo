@@ -114,6 +114,7 @@ export async function observeRostJob(deps: Deps, scope: Scope, out: string) {
     include: { computer: true, thread: true },
   });
   if (
+    bot.profile === "general" ||
     !bot.thread ||
     !deps.sandbox ||
     !bot.computer ||

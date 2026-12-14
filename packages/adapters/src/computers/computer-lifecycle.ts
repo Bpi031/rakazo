@@ -293,9 +293,17 @@ export async function provisionComputer(
     teamEnabled() || managed
       ? await memberScope(deps.prisma, existing.userId, existing.spaceId)
       : null;
-  const managerComputer = team
-    ? await managerComputerEligible(deps.prisma, team, existing.userId)
-    : false;
+  const managerComputer =
+    team &&
+    (await managerComputerEligible(deps.prisma, team, existing.userId)) &&
+    (!managed ||
+      (await deps.prisma.bot.count({
+        where: {
+          computerId: existing.id,
+          archivedAt: null,
+          OR: [{ profile: "roster" }, { profile: null }],
+        },
+      })) > 0);
   if (
     team &&
     (existing.userId !== context.userId ||

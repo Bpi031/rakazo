@@ -12,11 +12,11 @@ export function workspaceRelativeRoots(scope: string, botId: string) {
   return managedWorkspace(scope, botId).roots.map((root) => root.slice("/home/rakazo/".length));
 }
 
-export function managedWorkspaceInstruction(scope: string, botId: string) {
+export function managedWorkspaceInstruction(scope: string, botId: string, roster = true) {
   if (scope !== "team")
     return "This entire computer workspace is your private home. Relative file paths and shell working directories start at its root.";
   const workspace = managedWorkspace(scope, botId);
-  return `Your Team Bot working directory is ${workspace.cwd}. Relative shell paths start there. Use absolute /home/rakazo/shared/... for intentionally shared shell work. Rakazo file tools and rule policy/workingDirectory arguments use home-relative bots/${botId}/... or shared/... paths. rost-job-watch output paths are relative to your Bot directory by default; use shared/... for shared jobs. Work within your own Bot directory and shared/. Other bots' directories are separate working areas.`;
+  return `Your Team Bot working directory is ${workspace.cwd}. Relative shell paths start there. Use absolute /home/rakazo/shared/... for intentionally shared shell work. Rakazo file tools use home-relative bots/${botId}/... or shared/... paths.${roster ? " Rule policy/workingDirectory arguments use the same roots. rost-job-watch output paths are relative to your Bot directory by default; use shared/... for shared jobs." : ""} Work within your own Bot directory and shared/. Other bots' directories are separate working areas.`;
 }
 
 export function assertWorkspacePath(value: unknown, roots: readonly string[]) {

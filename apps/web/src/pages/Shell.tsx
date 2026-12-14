@@ -600,7 +600,7 @@ function SpaceShell({ sidebarScrollRef }: { sidebarScrollRef: Ref<HTMLDivElement
     const bot = await client.bots.create({ ...input, notifyOnFinish: true });
     openCreatedBot(bot);
     dialogs.setCreateBotOpen(false);
-    await composer.startFocusPrompt(bot.id, isFirstBot);
+    if (input.profile !== "roster") await composer.startFocusPrompt(bot.id, isFirstBot);
     await bestEffort("refresh bots after creating one", refreshBots());
   }
 
@@ -657,6 +657,7 @@ function SpaceShell({ sidebarScrollRef }: { sidebarScrollRef: Ref<HTMLDivElement
         navigate={navigate}
         setNewSpaceOpen={dialogs.setNewSpaceOpen}
         setCreateBotOpen={dialogs.setCreateBotOpen}
+        rosterBotCreationAvailable={me?.rosterBotCreationAvailable}
         chatMenu={chatMenu}
         roster={
           <SidebarRoster

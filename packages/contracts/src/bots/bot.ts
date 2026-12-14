@@ -31,7 +31,11 @@ export const InstructionVersionSchema = z.object({
   createdAt: z.string(),
 });
 
+export const BotProfileSchema = z.enum(["general", "roster"]);
+export type BotProfile = z.infer<typeof BotProfileSchema>;
+
 export const BotSchema = z.object({
+  profile: BotProfileSchema.nullable().optional(),
   meetingsEnabled: z.boolean().optional(),
   id: Id,
   spaceId: Id,
@@ -128,6 +132,7 @@ export const BOT_DESCRIPTION_MAX_LENGTH = 4000;
 export const BOT_INSTRUCTIONS_MAX_LENGTH = 20000;
 
 export const CreateBotInput = z.object({
+  profile: BotProfileSchema.optional(),
   /** Optional reserved identity so a creation preview uses the final bot seed. */
   id: z
     .string()

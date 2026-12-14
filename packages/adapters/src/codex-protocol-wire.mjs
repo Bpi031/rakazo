@@ -1,6 +1,11 @@
 import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { BOT_PATH_GUIDANCE } from "./bot-path-contract.mjs";
+import {
+  BOT_HOME,
+  BOT_PATH_GUIDANCE,
+  BOT_WORKSPACE,
+  botPathGuidance,
+} from "./bot-path-contract.mjs";
 import { managedModalities } from "./codex-inputs.mjs";
 import { managedReasoning } from "./managed-reasoning.mjs";
 
@@ -156,11 +161,21 @@ export const TASK_EXECUTION_GUIDANCE = `Task ownership
 Client-facing product identity is Rost. Keep statuses and limitations truthful; do not falsify certificates, conceal failures or misrepresent the backend when directly asked. Operator diagnostics and credentials remain private.
 The current_request is the task; history is context, not a new authorization. Own technical preparation through delivery using the installed Rost and office workflows. Routine checks need no additional chat sign-off; actual tool approval gates remain binding. Use the configured runtime without editing credentials or falling back to another solver.
 An explicit rerun duration already supplies the finite compute allowance for one attempt, shared across all stages. Inspect ownership first; a status request never launches another solve. Use rost job start --background for canonical models and one token-free completion watch; only completion, failure or required attention wakes the model. Preserve specialized reviewed stage semantics.
+Ask only for missing decisions. If approval and duration are both missing, offer the policy card with optional timing and wait; do not open a second time question while review is pending. A duration already supplied by the manager must not be asked again. For an unchanged approved revision with no time specified, ask only for the limit, or let the manager use Run again. If source facts or other decisions are missing, collect them together with ask_form when offered, otherwise ask_user; wait for all required answers before starting. Review-only requests must not start a solve or ask for time.
 Shell transport time is not solver time. On timeout or interruption inspect the existing handle/checkpoints; do not retry numerical work or infer infeasibility or absence of a candidate from a shell exit.
 Preserve confirmed business meaning, hard rules, priorities and source mappings; never manufacture contract approval. Ask about real missing decisions, protected policy changes or additional compute. Use ask_user/ask_form and wait quietly; never treat silence as consent. Chat choices are not protected approval receipts.
 Policy authority: honor the deployment review mode; reuse valid approval for an unchanged revision. Keep any protected contract or relaxation ledger intact. Report proven infeasibility separately from an inconclusive or failed run. Do not automatically repair or retry. Use the installed Rost commands, exact inputs and unused finite allowance; never invent consent, a minimum-cost proof or a new numerical allowance.
 Independently validate the exact candidate and decode/read back the saved workbooks. For each workbook use attach_file with expectedSha256 set to workbook_sha256 from its successful saved-file readback. Do not substitute a new hash without rechecking the workbook. Attach requested verified files before optional reports. Correctable path/report errors permit presentation repair, not a new solve, weaker checks or access expansion. Label drafts and unresolved quality honestly.
 ${BOT_PATH_GUIDANCE}`;
+
+export function scopedTaskGuidance(tools, workspace) {
+  const roster = tools.some(({ name }) => name === "policy_workflow");
+  return roster
+    ? TASK_EXECUTION_GUIDANCE.replace(BOT_PATH_GUIDANCE, botPathGuidance(workspace))
+    : `Task ownership
+The current_request is the task. Conversation history is context, not fresh authorization. Use the configured tools and respect their approval gates. Ask only for missing decisions, and verify saved files before offering them.
+Path contract: shell cwd is ${workspace?.cwd ?? BOT_HOME}. Keep file work inside the authorized roots: ${(workspace?.roots ?? [BOT_WORKSPACE]).join(", ")}.`;
+}
 
 export function toolWireName(name) {
   if (typeof name !== "string" || !name.trim() || Buffer.byteLength(name) > 512)

@@ -33,7 +33,7 @@ export function useShellDialogs() {
   const [renameSectionTarget, setRenameSectionTarget] = useState<SectionTarget | null>(null);
   const [deleteSectionTarget, setDeleteSectionTarget] = useState<SectionTarget | null>(null);
   const [newSpaceOpen, setNewSpaceOpen] = useState(false);
-  const [createBotOpen, setCreateBotOpen] = useState(false);
+  const [createBotOpen, setCreateBotOpen] = useState<boolean | "roster">(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   return {
     deleteTarget,
@@ -236,6 +236,7 @@ export function ShellDialogs({
       {createBotOpen ? (
         <CreateBotDialog
           avatarSet={botAvatarSet}
+          profile={createBotOpen === "roster" ? "roster" : "general"}
           defaultComputerMode={defaultComputerMode}
           onCancel={() => setCreateBotOpen(false)}
           onCreate={createBot}

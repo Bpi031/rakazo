@@ -2,6 +2,7 @@ import { ORPCError } from "@orpc/server";
 import type { SavedDeploymentModel } from "@rakazo/adapters";
 import {
   adminDeploymentModel,
+  canCreateRosterBot,
   deploymentModelRole,
   findConnectedModelCredential,
   hasHostedModelCredits,
@@ -92,6 +93,8 @@ export async function meDto(deps: RouterDeps, actor: Actor): Promise<Me> {
     ),
     computerHost: computerHostFor(setup.settings?.computerHost, sandboxProvider),
     computerDefaultMode: resolveDefaultComputerMode(),
+    rosterBotCreationAvailable:
+      deps.env.agentRuntime === "codex" && (await canCreateRosterBot(deps.prisma, actor)),
     canChooseHostComputer:
       Boolean(deps.env.desktopHostChoiceEnabled) &&
       sandboxKindCapabilities(sandboxProvider).offersHostComputer === true,

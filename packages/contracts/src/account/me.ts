@@ -1,8 +1,8 @@
 import * as z from "zod";
 import { BotSectionSchema, ListedBotSchema } from "../bots/bot.js";
 import { BotAvatarSetSchema } from "../bots/bot-avatar.js";
-import { ComputerModeSchema } from "../computers/computer.js";
 import { NavLinkSchema } from "../clients/nav-links.js";
+import { ComputerModeSchema } from "../computers/computer.js";
 import { Id } from "../ids.js";
 import { LabFeatureSchema } from "../labs.js";
 import { RoutineSchema } from "../routines/routine.js";
@@ -46,6 +46,7 @@ export const MeSchema = z.object({
   computerHost: z.enum(["docker", "this-mac"]).nullable(),
   /** The operator's default for newly created bots when they do not choose a mode. */
   computerDefaultMode: ComputerModeSchema.optional(),
+  rosterBotCreationAvailable: z.boolean().optional(),
   canChooseHostComputer: z.boolean(),
   sandboxProvider: z.string(),
   /** Whether Settings may choose where computers run. Absent from older servers. */

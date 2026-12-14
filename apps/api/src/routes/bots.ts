@@ -1,6 +1,7 @@
 import { ORPCError } from "@orpc/server";
 import {
   archiveBot,
+  canCreateRosterBot,
   carriedBotModelPin,
   defaultVaultItemTitle,
   forgetBotSecret,
@@ -349,12 +350,20 @@ export function botsRoutes(ctx: RouterContext) {
         return { ...found, meetingsEnabled: await deps.meetings?.visible(context.actor, found.id) };
       }),
       create: authed.bots.create.handler(async ({ context, input }) => {
+        if (
+          input.profile === "roster" &&
+          (deps.env.agentRuntime !== "codex" ||
+            !(await canCreateRosterBot(deps.prisma, context.actor)))
+        )
+          throw new ORPCError("FORBIDDEN", { message: "Roster Bot creation is not available." });
         // Older apps always send Original, which would pin every new bot to it.
         const { avatarSet: _ignored, ...request } = input;
         const bot = await repos.createBot(context.actor, request);
-        await enqueueBotIntroRun(deps, context.actor, bot).catch((error) => {
-          getLogger().error("bot intro run enqueue", error);
-        });
+        if (bot.profile !== "roster") {
+          await enqueueBotIntroRun(deps, context.actor, bot).catch((error) => {
+            getLogger().error("bot intro run enqueue", error);
+          });
+        }
         return bot;
       }),
       importPreview: authed.bots.importPreview.handler(async ({ context, input }) =>
@@ -385,10 +394,17 @@ export function botsRoutes(ctx: RouterContext) {
       ),
       duplicate: authed.bots.duplicate.handler(async ({ context, input }) => {
         const source = await repos.getBot(context.actor, input.botId);
+        if (
+          source.profile === "roster" &&
+          (deps.env.agentRuntime !== "codex" ||
+            !(await canCreateRosterBot(deps.prisma, context.actor)))
+        )
+          throw new ORPCError("FORBIDDEN", { message: "Roster Bot creation is not available." });
         const duplicate = await repos.createBot(context.actor, {
           name: duplicateBotName(source.name),
           description: source.description,
           instructions: source.instructions,
+          ...(source.profile === "roster" ? { profile: "roster" as const } : {}),
           notifyOnFinish: source.notifyOnFinish,
           dailyCheckIns: source.dailyCheckIns,
           color: source.color,

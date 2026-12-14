@@ -740,6 +740,7 @@ export async function selectRunTools(
   const builtins = [
     ...managedTools({
       runtime: deps.runtime.describe().id,
+      roster: bot.profile !== "general",
       direct:
         run.userId === bot.userId &&
         !conversationThread.groupId &&
@@ -963,7 +964,7 @@ export async function loadComputerInstructions(
     .join(" ");
   const workspaceInstruction =
     hold.deps.runtime.describe().id === "codex"
-      ? managedWorkspaceInstruction(computerMode, bot.id)
+      ? managedWorkspaceInstruction(computerMode, bot.id, bot.profile !== "general")
       : computerMode === "team"
         ? teamWorkspaceInstruction(bot.id)
         : PRIVATE_WORKSPACE_INSTRUCTION;

@@ -78,6 +78,7 @@ export function ShellSidebar({
   setNewSpaceOpen,
   openAgentImport,
   setCreateBotOpen,
+  rosterBotCreationAvailable,
   chatMenu,
   roster,
   archived,
@@ -109,7 +110,8 @@ export function ShellSidebar({
   navigate: (path: string) => void;
   setNewSpaceOpen: (open: boolean) => void;
   openAgentImport: () => void;
-  setCreateBotOpen: (open: boolean) => void;
+  setCreateBotOpen: (open: boolean | "roster") => void;
+  rosterBotCreationAvailable?: boolean;
   chatMenu: ChatMenuState;
   roster: ReactNode;
   archived: ReactNode;
@@ -198,6 +200,7 @@ export function ShellSidebar({
           setNewSpaceOpen={setNewSpaceOpen}
           openAgentImport={openAgentImport}
           setCreateBotOpen={setCreateBotOpen}
+          rosterBotCreationAvailable={rosterBotCreationAvailable}
         />
         {mini ||
         !(

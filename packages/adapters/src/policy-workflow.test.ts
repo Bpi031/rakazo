@@ -130,6 +130,29 @@ const sourceMessage: { threadId?: string; sourceMessageId?: string } = {
   threadId: "t",
   sourceMessageId: "m",
 };
+it("authorizes a timed run only against the live exact source receipt for that bot", async () => {
+  const { id, digest } = await proposed();
+  const request = {
+    id,
+    digest,
+    botId: "b",
+    minutes: 10,
+    requestId: "c15af216-c1f7-4900-a319-3409daa07891",
+  };
+  await expect(service.prepareRosterRun(actor, request)).rejects.toThrow(/review/i);
+  await service.decide(actor, id, digest, "approve");
+  await expect(service.prepareRosterRun(actor, request)).resolves.toMatchObject({
+    policy: input.policy,
+    workingDirectory: input.workingDirectory,
+    computerId,
+  });
+  await expect(service.prepareRosterRun(actor, { ...request, botId: "other" })).rejects.toThrow();
+  await expect(
+    service.prepareRosterRun(actor, { ...request, digest: "0".repeat(64) }),
+  ).rejects.toThrow();
+  snapshot.inputs.push({ sha256: "2".repeat(64) });
+  await expect(service.prepareRosterRun(actor, request)).rejects.toThrow(/review/i);
+});
 beforeEach(() => {
   vi.stubEnv("ROST_POLICY_REVIEW_MODE", "owner_review");
   role = "admin";

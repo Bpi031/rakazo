@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { BotAvatarSet, ComputerMode } from "@rakazo/contracts";
+import type { BotAvatarSet, BotProfile, ComputerMode } from "@rakazo/contracts";
 import { ORGANIC_AVATAR_LOOKS } from "@rakazo/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -42,12 +42,14 @@ async function render(
   onCreate: (input: CreateBotDialogInput) => Promise<void>,
   avatarSet: BotAvatarSet = "organic",
   defaultComputerMode?: ComputerMode,
+  profile?: BotProfile,
 ) {
   await act(async () => {
     root.render(
       <CreateBotDialog
         avatarSet={avatarSet}
         defaultComputerMode={defaultComputerMode}
+        profile={profile}
         onCancel={() => undefined}
         onCreate={onCreate}
       />,
@@ -78,6 +80,18 @@ async function click(element: HTMLElement) {
 }
 
 describe("CreateBotDialog", () => {
+  it("creates a Roster Bot on a dedicated computer even when the normal default is Team", async () => {
+    const onCreate = vi.fn(async (_input: CreateBotDialogInput) => undefined);
+    await render(onCreate, "organic", "team", "roster");
+    expect(document.body.textContent).toContain("New Roster Bot");
+    await typeName("Rosters");
+    await click(button("Create"));
+    expect(onCreate.mock.lastCall?.[0]).toMatchObject({
+      name: "Rosters",
+      profile: "roster",
+      computerMode: "dedicated",
+    });
+  });
   it("creates only once the name is not blank", async () => {
     const onCreate = vi.fn(async () => undefined);
     await render(onCreate);

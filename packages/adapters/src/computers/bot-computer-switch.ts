@@ -39,6 +39,8 @@ export async function switchBotComputer(
 ): Promise<{ bot: Bot; switched: boolean }> {
   const bot = await deps.repos.getBot(actor, botId);
   if (!bot.computer) throw new IsolationError();
+  if (bot.profile === "roster" && mode !== "dedicated")
+    throw new ClientError("BAD_REQUEST", "A Roster Bot needs a dedicated computer.");
   const currentMode = bot.computer.scope === "dedicated" ? "dedicated" : "team";
   if (currentMode === mode) {
     return { bot: await deps.repos.setBotComputer(actor, bot.id, mode), switched: false };

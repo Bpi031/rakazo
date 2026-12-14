@@ -9,13 +9,14 @@ import {
   CommandList,
   CommandSeparator,
 } from "@rakazo/ui-web";
-import { Import, Info, Lock, Plus, Users } from "lucide-react";
+import { CalendarPlus, Import, Info, Lock, Plus, Users } from "lucide-react";
 import { useMemo, useState } from "react";
 import { IconTooltip } from "../../../components/IconTooltip";
 
 export function BotCreatePicker({
   bots,
   onCreateBot,
+  onCreateRosterBot,
   onImportAgent,
   onOpenBot,
   onCreateGroup,
@@ -23,6 +24,7 @@ export function BotCreatePicker({
 }: {
   bots: Bot[];
   onCreateBot: () => void;
+  onCreateRosterBot?: () => void;
   /** The other way to get a bot: bring one over from another assistant. */
   onImportAgent: () => void;
   onOpenBot: (botId: string) => void;
@@ -37,6 +39,7 @@ export function BotCreatePicker({
     return bots.filter((bot) => bot.name.toLowerCase().includes(needle));
   }, [bots, needle]);
   const createLabel = t`New bot`;
+  const rosterLabel = t`New Roster Bot`;
   const importLabel = t`Import an agent`;
   const terms = needle.split(/\s+/);
   const showCreate =
@@ -49,6 +52,12 @@ export function BotCreatePicker({
     [importLabel.toLowerCase(), "import an agent"].some((label) =>
       terms.every((part) => label.includes(part)),
     );
+  const showRoster =
+    onCreateRosterBot &&
+    (!needle ||
+      [rosterLabel.toLowerCase(), "new roster bot"].some((label) =>
+        terms.every((part) => label.includes(part)),
+      ));
 
   return (
     <div data-testid="bot-create-picker" className="w-[min(320px,calc(100vw-2rem))]">
@@ -84,6 +93,19 @@ export function BotCreatePicker({
                   <Plus size={16} strokeWidth={1.8} aria-hidden="true" />
                 </span>
                 {createLabel}
+              </CommandItem>
+            ) : null}
+            {showRoster ? (
+              <CommandItem
+                value="create-roster-bot"
+                data-testid="create-roster-bot"
+                onSelect={onCreateRosterBot}
+                className="gap-2"
+              >
+                <span className="flex size-[22px] shrink-0 items-center justify-center">
+                  <CalendarPlus size={16} strokeWidth={1.8} aria-hidden="true" />
+                </span>
+                {rosterLabel}
               </CommandItem>
             ) : null}
             {showImport ? (

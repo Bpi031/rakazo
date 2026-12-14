@@ -104,6 +104,13 @@ export const policyOwnerDecision = z
     confirmed: z.literal(true),
   })
   .strict();
+export const rosterRunRequest = z.strictObject({
+  id: hex,
+  digest: hex,
+  botId: z.string().min(1).max(100),
+  minutes: z.number().int().min(1).max(1440),
+  requestId: z.uuid(),
+});
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 const workflowResult = z.record(z.string(), z.unknown());
 type Data = z.infer<typeof workflowResult>;
@@ -168,6 +175,7 @@ export class PolicyWorkflow {
       include: { computer: true },
     });
     if (
+      bot.profile === "general" ||
       bot.computer?.scope !== "dedicated" ||
       bot.computer.state !== "running" ||
       !bot.computer.providerRef
@@ -279,8 +287,27 @@ export class PolicyWorkflow {
       approvalMode,
       historical: false as const,
       review: payload.review,
+      timedRunAvailable: approvalMode === "owner_review" && payload.review.kind !== "relaxation",
       receipt: payload.receipt ?? null,
       solveStarted: false,
+    };
+  }
+  async prepareRosterRun(actor: Actor, input: z.infer<typeof rosterRunRequest>) {
+    if (managerChatPolicy()) throw new Error("Policy review is disabled");
+    const { row, payload } = await this.load(actor, input.id);
+    if (
+      row.botId !== input.botId ||
+      row.digest !== input.digest ||
+      payload.review.kind === "relaxation"
+    )
+      throw new Error("An exact native source review is required");
+    const current = await this.status(actor, input.id);
+    if (!current.policyApprovalGranted || !current.backgroundSupported)
+      throw new Error("Review the current source and inputs first");
+    return {
+      policy: current.policy,
+      workingDirectory: current.workingDirectory,
+      computerId: payload.review.computerId,
     };
   }
   async status(actor: Actor, id: string) {
@@ -339,7 +366,7 @@ export class PolicyWorkflow {
           : status === "approved"
             ? payload.review.kind === "relaxation"
               ? "Exact native relaxation approved. Use policy_workflow apply with this ID; never manufacture a decision JSON. No added runtime or roster delivery authority."
-              : "Exact source/input revision approved. Recheck this receipt before use; preserve any separately confirmed policy contract. Use only a separately authorized, unused numerical allowance. Never reuse this receipt for altered bytes or a relaxation ledger."
+              : "Exact source/input revision approved. Recheck this receipt before use; preserve any separately confirmed policy contract. Run only if the manager requested a solve, using its authorized, unused allowance. Never reuse this receipt for altered bytes or a relaxation ledger."
             : status === "stale"
               ? "The exact source, inputs or runtime changed. Check the current revision; do not adopt stale evidence or restart a solve."
               : "Use the authenticated manager review card; do not ask for repeated chat consent or invent approval.",

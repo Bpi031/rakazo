@@ -1,5 +1,5 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { BotAvatarSet, ComputerMode } from "@rakazo/contracts";
+import type { BotAvatarSet, BotProfile, ComputerMode } from "@rakazo/contracts";
 import { BOT_NAME_MAX_LENGTH } from "@rakazo/contracts";
 import {
   newBotLook,
@@ -26,6 +26,7 @@ import { ComputerModePicker } from "./computer-mode-picker";
 
 export interface CreateBotDialogInput {
   name: string;
+  profile?: BotProfile;
   color: string;
   computerMode?: ComputerMode;
   /** Reserve the logo preview's persistent seed through creation and retries. */
@@ -37,12 +38,14 @@ export interface CreateBotDialogInput {
 /** Mounted only while open; the parent unmounts it from `onCancel` or after `onCreate`. */
 export function CreateBotDialog({
   avatarSet,
+  profile = "general",
   defaultComputerMode = "team",
   onCancel,
   onCreate,
 }: {
   /** The account's set: the server gives it to the new bot, so the preview draws it too. */
   avatarSet: BotAvatarSet;
+  profile?: BotProfile;
   defaultComputerMode?: ComputerMode;
   onCancel: () => void;
   onCreate: (input: CreateBotDialogInput, client: RpcClient) => Promise<void>;
@@ -64,7 +67,11 @@ export function CreateBotDialog({
     save.run({
       name: trimmed,
       ...newBotLookInput(avatarSet, look),
-      ...(computerMode ? { computerMode } : {}),
+      ...(profile === "roster"
+        ? { profile, computerMode: "dedicated" }
+        : computerMode
+          ? { computerMode }
+          : {}),
     });
   }
 
@@ -91,7 +98,7 @@ export function CreateBotDialog({
         >
           <DialogHeader>
             <DialogTitle className="text-center">
-              <Trans>New bot</Trans>
+              {profile === "roster" ? <Trans>New Roster Bot</Trans> : <Trans>New bot</Trans>}
             </DialogTitle>
           </DialogHeader>
           <div className="flex justify-center py-2">
@@ -124,11 +131,13 @@ export function CreateBotDialog({
               setLook((current) => ({ ...current, color, identity: picked ?? current.identity }));
             }}
           />
-          <ComputerModePicker
-            value={computerMode ?? defaultComputerMode}
-            onChange={setComputerMode}
-            disabled={submitting}
-          />
+          {profile === "general" ? (
+            <ComputerModePicker
+              value={computerMode ?? defaultComputerMode}
+              onChange={setComputerMode}
+              disabled={submitting}
+            />
+          ) : null}
           <DialogFooter>
             <Button type="button" variant="outline" disabled={submitting} onClick={onCancel}>
               <Trans>Cancel</Trans>

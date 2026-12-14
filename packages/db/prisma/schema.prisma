@@ -1216,6 +1216,8 @@ model SpaceVoicePreference {
 }
 
 model Bot {
+  // Null preserves the managed setup of bots created before profiles existed.
+  profile String? @default("general")
   organizationLoginGrants OrganizationLoginGrant[]
   meetingSessions MeetingSession[]
   screenGeneration Int @default(0)

@@ -90,6 +90,65 @@ const confirm = () =>
   act(async () => host.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
 const reply = (status: string, extra = {}) =>
   new Response(JSON.stringify({ id: row.id, digest: row.digest, status, ...extra }));
+const timed = (status = "pending") => Response.json({ ...row, status, timedRunAvailable: true });
+async function enterMinutes(value: string) {
+  const input = host.querySelector<HTMLInputElement>("input[type=number]")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+function acceptRun(url: Parameters<typeof fetch>[0], request?: RequestInit) {
+  expect(url).toBe("/api/policy-workflow/run");
+  const body = JSON.parse(String(request?.body));
+  return Promise.resolve(Response.json({ id: row.id, requestId: body.requestId, queued: true }));
+}
+it("records approval and requests the selected duration without a second chat question", async () => {
+  fetcher.mockResolvedValueOnce(timed());
+  await render();
+  await confirm();
+  await enterMinutes("60");
+  fetcher.mockResolvedValueOnce(reply("approved")).mockImplementationOnce(acceptRun);
+  await act(async () => button("Approve and run").click());
+  expect(JSON.parse(String(fetcher.mock.calls[2]?.[1]?.body))).toMatchObject({
+    botId: row.botId,
+    id: row.id,
+    digest: row.digest,
+    minutes: 60,
+  });
+  expect(rpc.threads.followUp).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("Run requested");
+});
+it("can approve only, even with a duration entered, without resuming the agent", async () => {
+  fetcher.mockResolvedValueOnce(timed());
+  await render();
+  await confirm();
+  await enterMinutes("60");
+  fetcher.mockResolvedValueOnce(reply("approved"));
+  await act(async () => button("Approve only").click());
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(rpc.threads.followUp).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("Policy change recorded");
+});
+it("reuses approval, keeps the nonce after an unclear reply, and gives the next run its own nonce", async () => {
+  fetcher.mockResolvedValueOnce(timed("approved"));
+  await render();
+  expect(button("Run again").disabled).toBe(true);
+  await enterMinutes("1441");
+  expect(button("Run again").disabled).toBe(true);
+  await enterMinutes("10");
+  fetcher.mockRejectedValueOnce(new Error("disconnected")).mockImplementationOnce(acceptRun);
+  await act(async () => button("Run again").click());
+  await act(async () => button("Run again").click());
+  const first = JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body));
+  const repeated = JSON.parse(String(fetcher.mock.calls[2]?.[1]?.body));
+  expect(repeated).toEqual(first);
+  await enterMinutes("10");
+  fetcher.mockImplementationOnce(acceptRun);
+  await act(async () => button("Run again").click());
+  expect(JSON.parse(String(fetcher.mock.calls[3]?.[1]?.body)).requestId).not.toBe(first.requestId);
+  expect(rpc.threads.followUp).not.toHaveBeenCalled();
+});
 it("approves with the existing session and continues once using the same review nonce", async () => {
   await render();
   await confirm();

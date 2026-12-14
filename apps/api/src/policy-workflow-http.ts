@@ -1,14 +1,90 @@
+import type { JobPublisher } from "@rakazo/adapter-kit";
 import type { PolicyWorkflow } from "@rakazo/adapters";
-import { policyOwnerDecision } from "@rakazo/adapters";
+import { policyOwnerDecision, rosterRunRequest, wakeRun } from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
+import { ACTIVE_RUN_STATUSES } from "@rakazo/core";
+import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import type { Hono } from "hono";
+import type { z } from "zod";
+import { assertTeachingSendAllowed } from "./bots/taught-skills.js";
 import { isAllowedWebOrigin } from "./web-origins.js";
+
+type RunRequest = z.infer<typeof rosterRunRequest>;
+
+export function rosterRunDispatch(
+  service: Pick<PolicyWorkflow, "prepareRosterRun">,
+  {
+    prisma,
+    events,
+    jobs,
+  }: {
+    prisma: PrismaClient;
+    events: Pick<ThreadEvents, "sendUserMessage">;
+    jobs: JobPublisher;
+  },
+) {
+  return async (actor: Actor, input: RunRequest) => {
+    const approval = await service.prepareRosterRun(actor, input);
+    const bot = await prisma.bot.findFirstOrThrow({
+      where: {
+        id: input.botId,
+        spaceId: actor.spaceId,
+        userId: actor.userId,
+        computerId: approval.computerId,
+        archivedAt: null,
+      },
+      select: { thread: { select: { id: true } } },
+    });
+    if (!bot.thread) throw new Error("An owned roster chat is required");
+    const threadId = bot.thread.id;
+    await assertTeachingSendAllowed(prisma, actor.spaceId, input.botId);
+    const summary = `Run the approved roster for up to ${input.minutes} minutes.`;
+    const sent = await events.sendUserMessage({
+      spaceId: actor.spaceId,
+      threadId,
+      botId: input.botId,
+      userId: actor.userId,
+      authorUserId: actor.userId,
+      blocks: [{ kind: "text", text: summary }],
+      prompt: `${summary} This is one manager-authorized attempt (${input.minutes * 60} seconds total), not an addition to any earlier unused allowance. Recheck the exact approval with policy_workflow status for ${input.id}. Inspect any existing owned job first. Do not launch another if a job is active or ownership is uncertain. Use a fresh output directory and a token-free watch; independently validate and verify the saved deliverables before attaching them.`,
+      trigger: "follow_up",
+      clientNonce: "roster-run:" + input.requestId,
+      // The thread row is locked by sendUserMessage. Never steer an existing run
+      // with new compute permission or accept a second submission during its launch.
+      claim: async (tx, sent) => {
+        if (!sent.runId) return false;
+        const run = await tx.run.findFirst({
+          where: { id: sent.runId, sourceMessageId: sent.messageId, threadId },
+          select: { id: true },
+        });
+        if (!run) return false;
+        const active = await tx.run.findFirst({
+          where: { threadId, id: { not: run.id }, status: { in: [...ACTIVE_RUN_STATUSES] } },
+          select: { id: true },
+        });
+        if (active) return false;
+        return !(await tx.routine.findFirst({
+          where: {
+            threadId,
+            botId: input.botId,
+            active: true,
+            jobWatch: { path: ["schema"], equals: "rost/job-watch/v1" },
+          },
+          select: { id: true },
+        }));
+      },
+    });
+    if (sent.taskId && sent.runId) await wakeRun(jobs, sent.runId);
+    return { id: input.id, requestId: input.requestId, queued: true };
+  };
+}
 
 export function mountPolicyWorkflow(
   app: Hono,
   deps: {
     service: Pick<PolicyWorkflow, "get" | "decide">;
     actor: (request: Request) => Promise<Actor | null>;
+    requestRun?: (actor: Actor, input: RunRequest) => Promise<unknown>;
     webOrigin: string;
     additionalWebOrigins?: readonly string[];
   },
@@ -22,7 +98,9 @@ export function mountPolicyWorkflow(
       const route = new URL(c.req.url).pathname.slice("/api/policy-workflow/".length);
       if (c.req.method === "GET" && route.startsWith("review/"))
         return c.json(await deps.service.get(actor, route.slice(7)));
-      if (route !== "decide" || c.req.method !== "POST") return c.json({ error: "Not found" }, 404);
+      if ((route !== "decide" && route !== "run") || c.req.method !== "POST")
+        return c.json({ error: "Not found" }, 404);
+      if (route === "run" && !deps.requestRun) return c.json({ error: "Not found" }, 404);
       if (
         !isAllowedWebOrigin(c.req.header("origin"), deps) ||
         c.req.header("authorization") ||
@@ -54,13 +132,17 @@ export function mountPolicyWorkflow(
       } finally {
         reader.releaseLock();
       }
-      const input = policyOwnerDecision.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      if (route === "run" && deps.requestRun)
+        return c.json(await deps.requestRun(actor, rosterRunRequest.parse(body)));
+      const input = policyOwnerDecision.parse(body);
       return c.json(await deps.service.decide(actor, input.id, input.digest, input.decision));
     } catch {
       return c.json(
         {
-          error:
-            "Policy decision not confirmed. Refresh the review; check manager ownership, source/input changes and expiry. No solve started.",
+          error: new URL(c.req.url).pathname.endsWith("/run")
+            ? "Run request not confirmed. Check the existing run and refresh the policy before retrying."
+            : "Policy decision not confirmed. Refresh the review; check manager ownership, source/input changes and expiry. No solve started.",
         },
         409,
       );
