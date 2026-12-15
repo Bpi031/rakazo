@@ -1,32 +1,13 @@
 import { randomUUID, createHash } from "node:crypto";
 import { PassThrough } from "node:stream";
 
-const MAX_BYTES = 2 * 1024 * 1024;
+import { fitsSessionInput, SESSION_WIRE_BYTES, SessionQueue } from "../../../../packages/core/src/codex-media.mjs";
+export { SESSION_WIRE_BYTES, SessionQueue };
 const MAX_SESSIONS = 32;
 const MAX_AGE_MS = 30 * 60 * 1000;
 const STARTUP_LEASE_MS = 30_000;
 const ALLOWED = new Set(["initialize", "initialized", "thread/start", "turn/start", "turn/interrupt", "turn/steer"]);
 const NATIVE_ALLOWED = new Set([...ALLOWED,'model/list','skills/list','configRequirements/read','thread/resume','thread/fork','thread/compact/start','review/start','fs/watch','fs/unwatch']);
-
-export class SessionQueue {
-  constructor() { this.events = []; this.bytes = 0; this.sequence = 0; this.ack = 0; this.closed = false; }
-  push(message) {
-    const bytes = Buffer.byteLength(JSON.stringify(message));
-    if (bytes > MAX_BYTES / 2 || this.bytes + bytes > MAX_BYTES || this.events.length >= 4096) throw new Error("Agent session queue exceeded finite cap");
-    this.bytes += bytes; this.events.push({ sequence: ++this.sequence, message, bytes });
-  }
-  read(after) {
-    if (!Number.isSafeInteger(after) || after < this.ack || after > this.sequence) throw new Error("Invalid session acknowledgement");
-    this.ack = after;
-    while (this.events[0]?.sequence <= after) this.bytes -= this.events.shift().bytes;
-    const batch = []; let bytes = 0;
-    for (const event of this.events) {
-      if (batch.length >= 128 || bytes + event.bytes > MAX_BYTES / 2) break;
-      bytes += event.bytes; batch.push({ sequence: event.sequence, message: event.message });
-    }
-    return { events: batch, inputClosed: this.closed, closed: this.closed && batch.length === this.events.length, error: this.error === true };
-  }
-}
 
 function identity(c) {
   const value = [c.req.param("id"), c.req.header("x-rakazo-bot-id"), c.req.header("x-rakazo-space-id"),
@@ -136,13 +117,13 @@ export function mountCodexSessions(app, { managedContainer, docker, env = proces
             const newline = data.indexOf(10, offset);
             const end = newline < 0 ? data.length : newline;
             frameBytes += end - offset;
-            if (frameBytes > MAX_BYTES / 2) throw new Error("Oversized Codex frame");
+            if (frameBytes > SESSION_WIRE_BYTES) throw new Error("Oversized Codex frame");
             text += decoder.decode(data.subarray(offset, end), { stream: newline < 0 });
             if (newline < 0) break;
             if (text.trim()) {
               const frame = JSON.parse(text);
               if (!frame || typeof frame !== "object" || Array.isArray(frame)) throw new Error("Invalid Codex frame");
-              queue.push(frame);
+              queue.push(frame, frameBytes);
             }
             text = ""; frameBytes = 0; offset = newline + 1;
           }
@@ -169,7 +150,7 @@ export function mountCodexSessions(app, { managedContainer, docker, env = proces
     try {
       const record = find(c); const message = await c.req.json();
       if (record.queue.closed || !message || typeof message !== "object" || Array.isArray(message)
-          || Buffer.byteLength(JSON.stringify(message)) > MAX_BYTES / 2
+          || !fitsSessionInput(message, Buffer.byteLength(JSON.stringify(message)))
           || (message.method !== undefined && !(record.native?NATIVE_ALLOWED:ALLOWED).has(message.method))) throw new Error("Invalid input");
       if(record.native&&message.method==='fs/watch'&&message.params?.path!=='/home/rakazo/workspace')throw new Error('Watch escapes private workspace');
       if(record.native&&['thread/resume','thread/fork'].includes(message.method)&&(['path','history','config'].some(k=>k in (message.params??{}))||(message.params?.cwd!==undefined&&message.params.cwd!=='/home/rakazo')))throw new Error('Unsafe native resume override');

@@ -883,7 +883,7 @@ export interface AgentRunRequest {
   /** Record that live steering may be delivered before posting it to Codex. */
   protectSteering?: (id: string) => Promise<boolean>;
   /** Return steering known not to have been applied to the normal conversational continuation. */
-  deferSteering?: (ids: string[]) => Promise<void>;
+  deferSteering?: (ids: string[]) => Promise<boolean | void>;
   runHelper?: (
     args: Record<string, unknown>,
     executionId: string,

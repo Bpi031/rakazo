@@ -1,5 +1,6 @@
 import { abortableDelay, deadlineSignal } from "@rakazo/core";
 import { gatewayStatusReader } from "./codex-gateway-status.mjs";
+import { fitsSessionInput, SESSION_BATCH_BYTES } from "../../core/src/codex-media.mjs";
 import { MAX_FRAME_BYTES, runtimeFailure } from "./codex-protocol-wire.mjs";
 import { modelStreamIdleTimeoutMs } from "./runtime/pi/pi-runtime-limits.js";
 
@@ -93,7 +94,7 @@ export async function openComputerRuntime(
       await response.body?.cancel();
       throw new SessionHttpError(response.status);
     }
-    return readJson(response, MAX_FRAME_BYTES);
+    return readJson(response, method === "GET" ? SESSION_BATCH_BYTES : MAX_FRAME_BYTES);
   };
   const started = await call(root, "POST", request);
   if (typeof started.id !== "string" || !/^[a-f0-9-]{36}$/.test(started.id))
@@ -260,9 +261,9 @@ export async function openComputerRuntime(
       if (closed) throw new Error("Computer runtime input session is closed");
       if (inputEnded) throw inputClosed();
       const bytes = Buffer.byteLength(JSON.stringify(message));
-      if (bytes > MAX_FRAME_BYTES / 2)
+      if (!fitsSessionInput(message, bytes))
         throw new Error(
-          `ROST_RUNTIME_INPUT_FRAME_LIMIT: ${bytes} bytes exceeds ${MAX_FRAME_BYTES / 2}. Use bounded tool summaries/pages; inspect owned job state before retrying. No automatic numerical retry occurred.`,
+          "ROST_RUNTIME_INPUT_FRAME_LIMIT: Agent message exceeds the transport budget. Use smaller batches. No automatic retry occurred.",
         );
       await call(url, "POST", message);
     },

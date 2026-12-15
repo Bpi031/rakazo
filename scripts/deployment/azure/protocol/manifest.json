@@ -3,16 +3,27 @@
   "files": {
     "DynamicToolCallParams.json": "493dde1b1ebc8f87de27050b3e4d9cf1accca07ec6e7c6e25a88a48ff6e03237",
     "DynamicToolCallResponse.json": "af6db1f02adfc877d79827d3645f566ec5e72998df6dca75a34850682f54f9ee",
+    "v2/AgentMessageDeltaNotification.json": "996e6c0ea65e57bed5a00f410b94381fe5ebf804333e5d00c2b6e6d47e5c55f6",
     "v2/ConfigRequirementsReadResponse.json": "37b6b9e12285270be2e4ce47d9b6e8f92796278c337c8de3ebab0e789196861b",
+    "v2/ErrorNotification.json": "a6534b0a6ca87f5eed1f5da4ab20a0139066712dd38ccaaa4c1309c5d4600bca",
     "v2/FsChangedNotification.json": "197693fcb852a85fedfbcf1cd00c9a3cc74dddfa09bdf6b11fdafebbcd12ea2d",
     "v2/FsWatchParams.json": "10bd9c01b3819db1ed8e2487a277f20b35e3a9f74ae77214654f1a529fc1444d",
+    "v2/ItemCompletedNotification.json": "2fe21fe93fd6b199199be238dcdd5d0208b6c574f8092ebe2ba82a8bc6399b79",
+    "v2/ItemStartedNotification.json": "f4c074eeef39b88a19f7b180cf7a57c9d8441d02320344519d09bfbeee508c0c",
     "v2/ModelListParams.json": "3f48937b1e0348ede28d539011c571909fd79cb9f05d2343fe484839633cfdf7",
     "v2/ReviewStartParams.json": "cac942a9a9f53da711217f3cc4de72ff39cd2db7fe78f1b504ee602c53bde15c",
+    "v2/ServerRequestResolvedNotification.json": "4f03d586a5af04edd912cad08cc97eceb658e7e06744565e6d41a93e04a55966",
     "v2/SkillsListParams.json": "1d245374e64c5acc9739dfc68a4fe5114c6c9147af04c480886f1846d2ca6239",
     "v2/ThreadCompactStartParams.json": "684b20adf20213a9fcbca31b59108feadcd5a8b693c16431c20d701049df3737",
     "v2/ThreadForkParams.json": "ab1e289bb490261045d5fe3e61963b1c282640ee9ac05ab73a9088900e6bcc35",
     "v2/ThreadResumeParams.json": "53b43f45c655d7f040308c419b090892db737cbbb4997b6369a4c41406edf594",
     "v2/ThreadStartParams.json": "e32a9ebe79425619b1cc541768cf0ac199294f4106a86e9cc08e74e1e5139b30",
-    "v2/TurnStartParams.json": "6624fbfa2a279ff5979bc82c4ed01c6f266e2600467437772d55a6845df6e7b6"
+    "v2/ThreadTokenUsageUpdatedNotification.json": "aba4f6c7e4a19b2b842c08ee793b57000c07dafd57b922ad0d8e7c76609108c2",
+    "v2/TurnCompletedNotification.json": "4fb11a6567beeb654097eb39d76a96e9efd087a35d5aef75d9ed9508f8957718",
+    "v2/TurnPlanUpdatedNotification.json": "2522f743be0a1e9666dec5ad4f18d8ecba3c4f16e66d510b1491d4117d1dd0ba",
+    "v2/TurnStartParams.json": "6624fbfa2a279ff5979bc82c4ed01c6f266e2600467437772d55a6845df6e7b6",
+    "v2/TurnStartedNotification.json": "267e8b91cc6ec00c17dfc79c9c832fe4a88a763b1f5672b5f73485df41521bbf",
+    "v2/TurnSteerParams.json": "4139e0fc1669e0108d3a86a8865ae74a5a93362c551de355608e0a69a87943f8",
+    "v2/TurnSteerResponse.json": "866ba9a77c12b5d570c837d58f73bf40b24e50fa93404bdf792dd984d313b1aa"
   }
 }

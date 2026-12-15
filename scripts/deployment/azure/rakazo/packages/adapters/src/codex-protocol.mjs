@@ -1,3 +1,4 @@
+import { fitsSessionEvent, fitsToolReply } from "../../core/src/codex-media.mjs";
 import { createHash, createHmac } from "node:crypto";
 import { managedEffort, managedReasoning } from "./managed-reasoning.mjs";
 import { readFileSync } from "node:fs";
@@ -10,7 +11,7 @@ const MAX_HISTORY_BYTES = 512 * 1024;
 
 export function boundedToolResult(result, toolName, executionId) {
   const bytes = Buffer.byteLength(JSON.stringify(result));
-  if (bytes <= 512 * 1024) return result;
+  if (fitsToolReply(result, bytes)) return result;
   const notice = {
     schema: "rost/bounded-native-tool-output/v1", code: "ROST_TOOL_OUTPUT_TOO_LARGE",
     tool: toolName, executionId, originalBytes: bytes, outputAvailable: false,
@@ -36,7 +37,7 @@ export function runtimeFailure(error) {
     detail = "The model connection could not authorize this request.";
   } else if (/\binference_image_bytes\b/.test(replySignal)) {
     code = "ROST_MODEL_IMAGE_BYTES";
-    detail = "Use smaller images or start a new chat. Images already in this chat count toward the 1 MB limit.";
+    detail = "The connected model service could not accept this image request. Try sending fewer images together.";
   } else if (/\binference_image_invalid\b/.test(replySignal)) {
     code = "ROST_MODEL_IMAGE_INVALID";
     detail = "An image could not be read. Try attaching it again as a PNG, JPEG, or WebP.";
@@ -337,7 +338,7 @@ export class CodexProtocolRuntime {
         capabilities: { experimentalApi: true } });
       for await (const message of session.messages) {
         if (context.signal?.aborted) return;
-        if (Buffer.byteLength(JSON.stringify(message)) > MAX_FRAME_BYTES) throw new Error("Codex frame exceeds cap");
+        if (!fitsSessionEvent(message, MAX_FRAME_BYTES)) throw new Error("Codex frame exceeds cap");
         if (message.id !== undefined && !message.method) {
           const call = pending.get(message.id);
           if (!call) throw new Error("Unmatched Codex response");

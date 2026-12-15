@@ -49,18 +49,18 @@ Set that route's `input_modalities` to `["text", "image"]` only after qualifying
 the upstream endpoint; `configure_models.py` emits `CODEX_MODEL_MODALITIES` for
 the application. Default text-only routes fail clearly before starting a Codex
 session with images. No fallback provider is used. The native adapter accepts
-PNG/JPEG/WebP/GIF under a 1 MB total decoded-byte limit. This capability requires
+PNG/JPEG/WebP/GIF without a separate decoded-byte limit. This capability requires
 matching provider vision support; existing Flash settings are not changed.
 
 The gateway checks inline PNG, JPEG and WebP for both Responses and Chat
-Completions, never remote URLs or provider file IDs. The decoded image byte cap
-applies across the forwarded request, including replayed image history. There is
-no separate four-image cap; the app's general attachment limit and the gateway's
-total request cap (which includes base64 expansion) still apply. Responses
+Completions, never remote URLs or provider file IDs. There is no separate
+four-image or 1 MB allowance. User uploads, replayed pictures and tool images
+share the session's finite transport envelope. Normal upload settings, model
+image preparation and upstream provider limits still apply. Responses
 forwards validated image blocks unchanged. Chat translates them to
 `image_url` blocks. Chat tool-result messages stay text-only;
 images from a tool follow the full result batch as labeled untrusted data
-and count toward the same byte cap. Verify both a synthetic upload and a
+and do not count as tool text. Verify both a synthetic upload and a
 tool result containing an image on the exact upstream route before enabling vision.
 The checked-in Requesty profile keeps its routes text-only by default.
 These Chat routes continue to use host-validated completion JSON, not
@@ -236,9 +236,12 @@ the active model request. It sees only the queue, provider-wait, or reply-check
 phase and the remaining time on the original deadline. Polling consumes no
 model allowance and cannot renew a deadline, retry a model call, or expose
 another session's status.
-`ROST_INFERENCE_MAX_BODY_BYTES` defaults to 1 MiB and can be set per gateway
-between 64 KiB and 2 MiB. Oversized requests are rejected before reading the
-body or calling a provider; the error and audit contain no workbook contents.
+`ROST_INFERENCE_MAX_BODY_BYTES` defaults to 1 MiB of non-media content and can
+be set per gateway between 64 KiB and 2 MiB. Only validated inline image data
+on vision-enabled routes is excluded. The complete session frame and the
+gateway HTTP request must each fit within 32 MiB including base64. Over-limit
+wire requests are rejected before reading the body; non-media limits are
+checked before provider dispatch. No image data is written to the audit log.
 
 Optional `ROST_INFERENCE_ERROR_DIAGNOSTICS=1` writes capped shape-only
 diagnostics to `/state/inference-errors-private.jsonl` (0600). It is off by

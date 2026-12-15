@@ -94,8 +94,8 @@ test('more than four current and historical images pass when their decoded bytes
  const oversized=fixture();
  oversized.request.currentTurnImages=Array.from({length:5},(_,i)=>({...image(`large-${i+1}.png`),
    data:Buffer.concat([fixturePng,Buffer.alloc(200_000)])}));
- await assert.rejects(collect(oversized,options),/^Error: ROST_MODEL_IMAGE_BYTES:/);
- assert.equal(oversized.sent.length,0);
+ await collect(oversized,options);
+ assert.equal(oversized.sent.find(m=>m.method==='turn/start').params.input.filter(p=>p.type==='image').length,5);
  const invalid=fixture();
  invalid.request.currentTurnImages=[{...image('wrong.png'),data:Buffer.from('not a PNG')}];
  await assert.rejects(collect(invalid,options),/^Error: ROST_MODEL_IMAGE_INVALID:/);
@@ -114,7 +114,7 @@ test('image rejection releases the native claim so a corrected turn can start',a
  control.finish=async value=>{owned=false;await finish(value);};
  f.request.currentTurnImages=[{name:'large.png',mimeType:'image/png',data:Buffer.alloc(1_000_001)}];
  const options={modalities:{approved:['text','image']}};
- await assert.rejects(collect(f,options),/ROST_MODEL_IMAGE_BYTES/);
+ await assert.rejects(collect(f,options),/ROST_MODEL_IMAGE_INVALID/);
  assert.equal(f.sent.length,0);
  assert.equal(owned,false);
  f.request.currentTurnImages=[{name:'fixed.png',mimeType:'image/png',data:fixturePng}];

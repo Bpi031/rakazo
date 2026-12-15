@@ -2045,11 +2045,12 @@ diff --git a/infra/sandboxes/supervisor/src/index.ts b/infra/sandboxes/superviso
 index a6df33b..71e3229 100644
 --- a/infra/sandboxes/supervisor/src/index.ts
 +++ b/infra/sandboxes/supervisor/src/index.ts
-@@ -54,6 +54,10 @@ import {
+@@ -54,6 +54,11 @@ import {
    xdotoolCommand,
  } from "./computer-spec.js";
  import { assertComputerHomeWritable } from "./home-ownership.js";
-+import { mountCodexSessions } from "./codex-sessions.mjs";
++import { bodyLimit } from "hono/body-limit";
++import { mountCodexSessions, SESSION_WIRE_BYTES } from "./codex-sessions.mjs";
 +import { mountTeamObservations } from "./team-observations.js";
 +import { mappedTeamHome } from "./team-role.js";
 +import { loadPinnedComputers } from "./pinned-computers.js";
@@ -2064,10 +2065,14 @@ index a6df33b..71e3229 100644
  
  const dockerSocketPath = resolveDockerSocketPath();
  const docker = dockerSocketPath ? new Docker({ socketPath: dockerSocketPath }) : new Docker();
-@@ -189,6 +194,8 @@ app.use("/computers/*", async (c, next) => {
+@@ -189,6 +195,11 @@ app.use("/computers/*", async (c, next) => {
  });
  app.use("/computers", limitSupervisorRequestBody);
- app.use("/computers/*", limitSupervisorRequestBody);
+-app.use("/computers/*", limitSupervisorRequestBody);
++const sessionBody = bodyLimit({ maxSize: SESSION_WIRE_BYTES });
++app.use("/computers/*", (c, next) =>
++  c.req.method === "POST" && /^\/computers\/[^/]+\/agent-sessions\/[^/]+\/?$/.test(c.req.path)
++    ? sessionBody(c, next) : limitSupervisorRequestBody(c, next));
 +mountCodexSessions(app, { managedContainer, docker });
 +mountTeamObservations(app, { managedContainer, docker });
  

@@ -6,7 +6,6 @@ class InferenceImageError(ValueError):
         'image_route': (403, 'INFERENCE_IMAGE_UNSUPPORTED', 'The selected model cannot read images. Choose a model with image support.'),
         'tool_image_route': (403, 'INFERENCE_IMAGE_UNSUPPORTED', 'This model route has not been approved to read images returned by tools.'),
         'image_input': (422, 'INFERENCE_IMAGE_INVALID', 'An image could not be read. Reattach it as a PNG, JPEG, or WebP.'),
-        'image_bytes': (413, 'INFERENCE_IMAGE_BYTES', 'Images in this request, including chat history and tool results, exceed 1 MB. Use smaller images or a fresh chat.'),
     }
 
     def __init__(self, reason, message):

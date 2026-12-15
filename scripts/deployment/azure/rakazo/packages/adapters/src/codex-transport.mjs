@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { fitsSessionInput, SESSION_BATCH_BYTES } from "../../core/src/codex-media.mjs";
 import { MAX_FRAME_BYTES } from "./codex-protocol.mjs";
 
 export async function openComputerRuntime(base, token, computer, request, context, fetcher = fetch) {
@@ -21,7 +22,7 @@ export async function openComputerRuntime(base, token, computer, request, contex
     try {
       while (true) { const item = await reader.read(); if (item.done) break;
         bytes += item.value.length;
-        if (bytes > MAX_FRAME_BYTES) { await reader.cancel(); throw new Error("Computer runtime response exceeds cap"); }
+        if (bytes > (method === "GET" ? SESSION_BATCH_BYTES : MAX_FRAME_BYTES)) { await reader.cancel(); throw new Error("Computer runtime response exceeds cap"); }
         chunks.push(Buffer.from(item.value)); }
     } finally { reader.releaseLock(); }
     return JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -34,7 +35,10 @@ export async function openComputerRuntime(base, token, computer, request, contex
       if (closed) throw new Error("Computer runtime input session is closed");
       if (inputEnded) throw inputClosed();
       const bytes = Buffer.byteLength(JSON.stringify(message));
-      if (bytes > MAX_FRAME_BYTES / 2) throw new Error(`ROST_RUNTIME_INPUT_FRAME_LIMIT: ${bytes} bytes exceeds ${MAX_FRAME_BYTES / 2}. Use bounded tool summaries/pages; inspect owned job state before retrying. No automatic numerical retry occurred.`);
+      if (!fitsSessionInput(message, bytes))
+        throw new Error(
+          "ROST_RUNTIME_INPUT_FRAME_LIMIT: Agent message exceeds the transport budget. Use smaller batches. No automatic retry occurred.",
+        );
       await call(url, "POST", message);
     },
     messages: {

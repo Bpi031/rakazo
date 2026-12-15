@@ -138,7 +138,7 @@ it.each([
   ["ROST_INFERENCE_REQUEST_REJECTED", "The gateway rejected the model request before sending it."],
   [
     "ROST_MODEL_IMAGE_BYTES",
-    "Use smaller images or start a new chat. Images already in this chat count toward the 1 MB limit.",
+    "The connected model service could not accept this image request. Try sending fewer images together.",
   ],
   [
     "ROST_MODEL_IMAGE_INVALID",
@@ -162,6 +162,11 @@ it.each([
   const result = normalizeRunError(`${code}: private diagnostic`);
   expect(result.summary).toBe(summary);
   expect(result.details).toContain("No automatic retry");
+  expect(result.details).not.toContain("private diagnostic");
+});
+it("reports a failed follow-up handoff without exposing database details", () => {
+  const result = normalizeRunError("ROST_STEERING_REQUEUE_UNKNOWN: private diagnostic");
+  expect(result.summary).toBe("Rakazo could not confirm that your follow-up was queued.");
   expect(result.details).not.toContain("private diagnostic");
 });
 it("describes ambiguous steering without exposing the underlying transport error", () => {

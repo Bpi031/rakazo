@@ -1,3 +1,4 @@
+import { fitsToolReply } from "../../core/src/codex-media.mjs";
 import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { BOT_PATH_GUIDANCE } from "./bot-path-contract.mjs";
@@ -28,7 +29,7 @@ export function rpcFailure(method, error) {
 
 export function boundedToolResult(result, toolName, executionId) {
   const bytes = Buffer.byteLength(JSON.stringify(result));
-  if (bytes <= 512 * 1024) return result;
+  if (fitsToolReply(result, bytes)) return result;
   const notice = {
     schema: "rost/bounded-native-tool-output/v1",
     code: "ROST_TOOL_OUTPUT_TOO_LARGE",
@@ -66,7 +67,7 @@ export function runtimeFailure(error) {
   } else if (/\binference_image_bytes\b/.test(replySignal)) {
     code = "ROST_MODEL_IMAGE_BYTES";
     detail =
-      "Use smaller images or start a new chat. Images already in this chat count toward the 1 MB limit.";
+      "The connected model service could not accept this image request. Try sending fewer images together.";
   } else if (/\binference_image_invalid\b/.test(replySignal)) {
     code = "ROST_MODEL_IMAGE_INVALID";
     detail = "An image could not be read. Try attaching it again as a PNG, JPEG, or WebP.";

@@ -735,6 +735,34 @@ const nativeSessionBody = lane => ({runtime:'codex',runId:'run',model:'deploymen
 const initialize = { id: 0, method: "initialize", params: { clientInfo: { name: "fixture", version: "1" } } };
 
 for (const [name, mount] of [["source", mountSourceSessions], ["archive", mountCodexSessions]]) {
+  test(name + " supervisor passes a large upload and tool image, then drains the echo before completion", async () => {
+    const f = supervisorFixture(Promise.resolve(), "manager", false, mount);
+    const c = f.context();
+    assert.equal((await f.start(c)).status, 200);
+    const url = "data:image/png;base64," + Buffer.concat([
+      Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(2 * 1024 ** 2),
+    ]).toString("base64");
+    const input = [{ type: "image", url }];
+    const result = { success: true, contentItems: [{ type: "inputImage", imageUrl: url }] };
+    assert.equal(boundedToolResult(result, "read_file", "once"), result);
+    const writes = [];
+    f.stream.on("data", (chunk) => writes.push(JSON.parse(chunk.toString())));
+    try {
+      const frames = [{ id: 1, method: "turn/start", params: { input } }, { id: 2, result }];
+      for (const body of frames) assert.equal((await f.send(f.context({ body }))).status, 200);
+      assert.deepEqual(writes, frames);
+      const excess = [...input, { type: "text", text: "x".repeat(1024 ** 2) }];
+      assert.equal((await f.send(f.context({ body: { method: "turn/start", params: { input: excess } } }))).status, 400);
+      const echoed = { method: "item/completed", params: { item: { type: "userMessage", content: input } } };
+      f.stream.output.write(JSON.stringify(echoed) + "\n" + JSON.stringify(terminal) + "\n");
+      const first = f.poll(c).body;
+      assert.equal(first.error, false);
+      assert.equal(first.events.length, 1);
+      assert.deepEqual(first.events[0].message, echoed);
+      assert.deepEqual(f.poll(f.context({ after: 1 })).body.events[0].message, terminal);
+      assert.equal(f.poll(f.context({ after: 2 })).body.events.length, 0);
+    } finally { f.close(c); }
+  });
   for (const invalid of [false, true]) {
     test(`${name} supervisor handles split Codex UTF-8 correctly (invalid: ${invalid})`, async () => {
       const f = supervisorFixture(Promise.resolve(), "manager", false, mount);

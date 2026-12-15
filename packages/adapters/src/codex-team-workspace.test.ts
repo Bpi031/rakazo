@@ -5,7 +5,9 @@ import { z } from "zod";
 import { canonicalToolPaths } from "./bot-path-contract.mjs";
 import { CodexProtocolRuntime } from "./codex-protocol.mjs";
 import { ConfiguredSandbox } from "./computers/sandbox/configured-sandbox.js";
+import { SteeringRequeued } from "./native-attempt.js";
 import { safeNativeDiff } from "./native-protocol.mjs";
+import { midTaskMessageFromPrompt, midTaskMessagePrompt } from "./runs/assembly/run-replies.prompt.js";
 import { FakeSandboxProvider } from "./providers/computer/fake/fake-sandbox.js";
 
 const params = (frame?: Record<string, unknown>) =>
@@ -300,14 +302,47 @@ it.each([
   },
 );
 
-it.each([true, false])(
-  "reconciles a steering reply before send finishes (accepted=%s)",
-  async (accepted) => {
+it.each([
+  { accepted: true, count: 1 },
+  { accepted: false, count: 1 },
+  { accepted: true, count: 17 },
+  { accepted: false, count: 1001 },
+  { accepted: true, count: 2, blocked: "image" },
+  { accepted: true, count: 2, blocked: "oversize" },
+  { accepted: true, count: 1, blocked: "requeued" },
+  { accepted: true, count: 1, origin: "user" as const },
+  { accepted: true, count: 1, origin: "user" as const, reply: true },
+  { accepted: true, count: 1, origin: "member" as const },
+  { accepted: true, count: 1, origin: "messaging" as const },
+  { accepted: true, count: 1, origin: "webhook" as const },
+  { accepted: true, count: 1, origin: "routine" as const },
+])(
+  "preserves steering order and acknowledgements (%j)",
+  async ({ accepted, count, blocked, origin, reply }) => {
     vi.useFakeTimers();
     const controller = new AbortController();
     const flush = deferred<void>();
     const setup = deferred<void>();
     const session = protocolSession({ flushed: flush.promise, accepted });
+    // Simulate an HTTP POST that only settles when the transport closes.
+    const originalClose = session.close.getMockImplementation()!;
+    session.close.mockImplementation(async () => {
+      flush.resolve();
+      await originalClose();
+    });
+    const messages = Array.from({ length: count }, (_, index) => ({
+      id: `message-${index + 1}`,
+      messageId: `chat-message-${index + 1}`,
+      origin,
+      text: index ? `Follow-up ${index}` : blocked === "oversize" ? "x".repeat(32001) : "[Alex]: Only this month",
+      images: !index && blocked === "image"
+        ? [{ name: "fixture.png", mimeType: "image/png" as const, data: Buffer.from("fixture") }]
+        : undefined,
+    }));
+    const claimSteering = vi.fn(async () => {
+      if (blocked === "requeued") throw new SteeringRequeued();
+      return messages;
+    });
     const originalSend = session.send.getMockImplementation()!;
     session.send.mockImplementation(async (frame) => {
       await originalSend(frame);
@@ -329,11 +364,10 @@ it.each([true, false])(
           prompt: "hello",
           instructions: "test",
           history: [],
-          tools: [],
+          promptSpeaker: "Sam",
+          tools: reply ? [{ name: "message_user", description: "Reply", inputSchema: {} }] : [],
           openRuntimeSession: async () => session,
-          claimSteering: async () => [
-            { id: "message-1", messageId: "chat-message-1", text: "Only this month" },
-          ],
+          claimSteering,
           protectSteering: async () => true,
           deferSteering,
         },
@@ -347,26 +381,46 @@ it.each([true, false])(
           signal: controller.signal,
         },
       )) {
-        if (event.type === "done") flush.resolve();
+        if (event.type === "done") expect(session.close).not.toHaveBeenCalled();
       }
     })();
     try {
       await setup.promise;
       await vi.advanceTimersByTimeAsync(750);
+      if (blocked) {
+        await vi.advanceTimersByTimeAsync(1500);
+        session.push({
+          method: "turn/completed",
+          params: { threadId: "native-thread", turn: { id: "native-turn", status: "completed" } },
+        });
+        await run;
+        expect(claimSteering).toHaveBeenCalledOnce();
+        expect(session.send.mock.calls.some(([frame]) => frame.method === "turn/steer")).toBe(false);
+        if (blocked === "requeued") expect(deferSteering).not.toHaveBeenCalled();
+        else expect(deferSteering).toHaveBeenCalledExactlyOnceWith(["message-1", "message-2"]);
+        return;
+      }
+      expect(session.close).toHaveBeenCalledOnce();
       await run;
+      const expectedText =
+        origin === "user"
+          ? midTaskMessagePrompt("[Sam]: (Alex): Only this month", !!reply)
+              .replace("message_user", "rakazo__message_user")
+          : midTaskMessageFromPrompt("(Alex): Only this month", origin);
       expect(session.send.mock.calls.filter(([frame]) => frame.method === "turn/steer")).toEqual([
         [
           expect.objectContaining({
             params: {
               threadId: "native-thread",
               expectedTurnId: "native-turn",
-              input: [{ type: "text", text: "Only this month" }],
+              input: [{ type: "text", text: expectedText }],
             },
           }),
         ],
       ]);
-      if (accepted) expect(deferSteering).not.toHaveBeenCalled();
-      else expect(deferSteering).toHaveBeenCalledExactlyOnceWith(["message-1"]);
+      const batches = deferSteering.mock.calls.map(([ids]) => ids);
+      expect(batches.every((ids) => ids.length > 0 && ids.length <= 1000)).toBe(true);
+      expect(batches.flat().sort()).toEqual(messages.slice(accepted ? 1 : 0).map((m) => m.id).sort());
     } finally {
       controller.abort();
       flush.resolve();
@@ -375,6 +429,96 @@ it.each([true, false])(
     }
   },
 );
+
+it("replays two mid-turn messages when the second reply arrives after completion", async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  const session = protocolSession({ flushed: Promise.resolve(), accepted: true });
+  const started = deferred<void>();
+  const original = session.send.getMockImplementation()!;
+  const steers: Parameters<RuntimeSession["send"]>[0][] = [];
+  session.send.mockImplementation(async (frame) => {
+    if (frame.method === "turn/steer") {
+      steers.push(frame);
+      return; // The HTTP POST succeeds before Codex acknowledges the message.
+    }
+    await original(frame);
+    if (frame.method === "turn/start") started.resolve();
+  });
+  const messages = [
+    { id: "first", messageId: "chat-1", text: "Apply this only this month" },
+    { id: "second", messageId: "chat-2", text: "Include a summary" },
+  ];
+  const claimSteering = vi.fn(async (seen: string[]) =>
+    messages.filter((message) => !seen.includes(message.id)),
+  );
+  const deferSteering = vi.fn(async (_ids: string[]) => true);
+  const runtime = new CodexProtocolRuntime({
+    models: ["test"],
+    key: "k".repeat(32),
+    baseUrl: "http://inference.invalid",
+  });
+  const events: AgentRuntimeEvent[] = [];
+  const run = (async () => {
+    for await (const event of runtime.run(
+      {
+        runId: "run",
+        botId: "a",
+        threadId: "chat",
+        model: { id: "test", provider: "codex-foundry" },
+        prompt: "check the rules",
+        instructions: "test",
+        history: [],
+        tools: [],
+        openRuntimeSession: async () => session,
+        claimSteering,
+        protectSteering: async () => true,
+        deferSteering,
+      },
+      {
+        operationId: "run",
+        traceId: "run",
+        runId: "run",
+        botId: "a",
+        userId: "u",
+        spaceId: "s",
+        signal: controller.signal,
+      },
+    )) events.push(event);
+  })();
+  try {
+    await started.promise;
+    await vi.advanceTimersByTimeAsync(2250);
+    expect(claimSteering).toHaveBeenCalledOnce();
+    expect(steers).toHaveLength(1);
+    session.push({ id: steers[0]!.id, result: { turnId: "native-turn" } });
+    await vi.advanceTimersByTimeAsync(750);
+    expect(claimSteering).toHaveBeenLastCalledWith(["first"]);
+    expect(steers).toHaveLength(2);
+    for (const [index, frame] of steers.entries()) {
+      expect(params(frame)).toMatchObject({
+        expectedTurnId: "native-turn",
+        input: [{ type: "text", text: expect.stringContaining(messages[index]!.text) }],
+      });
+    }
+    session.push({
+      method: "turn/completed",
+      params: { threadId: "native-thread", turn: { id: "native-turn", status: "completed" } },
+    });
+    await vi.advanceTimersByTimeAsync(25);
+    expect(events.some((event) => event.type === "done")).toBe(false);
+    session.push({ id: steers[1]!.id, error: { code: -32602, message: "No active turn" } });
+    await run;
+    expect(deferSteering).toHaveBeenCalledExactlyOnceWith(["second"]);
+    expect(events.filter((event) => event.type === "done")).toHaveLength(1);
+    expect(session.send.mock.calls.filter(([frame]) => frame.method === "turn/start")).toHaveLength(1);
+  } finally {
+    controller.abort();
+    await session.close();
+    vi.useRealTimers();
+    await run.catch(() => {});
+  }
+});
 
 it.each([
   ["accepted", false],
@@ -385,9 +529,11 @@ it.each([
   ["rejected", true],
   ["missing", true],
   ["wrong-turn", true],
+  ["rejected", false, "not-written"],
+  ["rejected", true, "interrupted"],
 ] as const)(
   "requires an exact steering acknowledgement after a lost HTTP reply (%s, terminal first: %s)",
-  async (lostPost, terminalFirst) => {
+  async (...[lostPost, terminalFirst, requeueFailure]) => {
     vi.useFakeTimers();
     const setup = deferred<void>();
     const session = protocolSession({
@@ -407,7 +553,10 @@ it.each([
       await original(frame);
       if (frame.method === "turn/start") setup.resolve();
     });
-    const deferSteering = vi.fn(async (_ids: string[]) => {});
+    const deferSteering = vi.fn(async (_ids: string[]) => {
+      if (requeueFailure === "interrupted") throw new Error("private database detail");
+      return !requeueFailure;
+    });
     const executeTool = vi.fn(async () => ({ content: "must not run" }));
     const controller = new AbortController();
     const runtime = new CodexProtocolRuntime({
@@ -456,7 +605,12 @@ it.each([
         expect(session.close).toHaveBeenCalledTimes(1);
       }
       const result = await run;
-      if (lostPost === "accepted" || lostPost === "rejected") {
+      if (requeueFailure) {
+        expect(result).toMatchObject({
+          message: expect.stringContaining("ROST_STEERING_REQUEUE_UNKNOWN"),
+        });
+        expect(events.some((event) => event.type === "done")).toBe(false);
+      } else if (lostPost === "accepted" || lostPost === "rejected") {
         expect(result).toBeUndefined();
         expect(events.at(-1)?.type).toBe("done");
       } else {

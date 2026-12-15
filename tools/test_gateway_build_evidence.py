@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -58,29 +59,35 @@ class GatewayBuildEvidenceTests(unittest.TestCase):
         self.assertEqual(receipt["signed_status"], "passed")
         self.assertEqual(self.identity()["signed_status"], "legacy_worker_not_qualified")
 
-    def test_preview_refuses_an_overlay_that_leaves_a_stale_steering_worker(self):
+    def test_preview_uses_current_sources_on_the_real_integrated_base(self):
+        revision = next(iter(prepare.INTEGRATED_CNL_PREVIEWS))
+        patch_file = prepare.preview_cnl_patch(revision)
+        paths = set(prepare.PREVIEW_GATEWAY_RUNTIME_SOURCES)
+        paths.update(re.findall(r"^--- a/(.+)$", patch_file.read_text(), re.M))
         with tempfile.TemporaryDirectory() as root:
-            def simulate_applied_patch(tree, _patch, *, stale):
+            base = Path(root) / "base"
+            prepare.export_commit(prepare.ROOT, revision, base, paths.__contains__)
+            prepare.apply_preview_patch(base, patch_file)
+            fingerprints = set()
+            for frozen in (False, True):
+                tree = Path(root) / str(frozen)
+                shutil.copytree(base, tree)
+                fingerprints.add(prepare.apply_preview_gateway_status(tree, frozen=frozen))
                 for name in prepare.PREVIEW_GATEWAY_RUNTIME_SOURCES:
-                    value = (prepare.ROOT / name).read_bytes()
-                    if name == "packages/adapters/src/codex-protocol.mjs":
-                        value = re.sub(rb'protocol: "[0-9.]+",', b'protocol: "0.144.5",', value)
-                    if stale and name == "packages/adapters/src/runs/turn/run-model-turn.ts":
-                        value += b"\n// synthetic mismatch\n"
-                    path = tree / name
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(value)
-
-            tree = Path(root) / "fresh"
-            with patch.object(prepare, "apply_preview_patch",
-                              lambda destination, patch_file: simulate_applied_patch(destination, patch_file, stale=False)):
-                prepare.apply_preview_gateway_status(tree)
-            self.assertIn(b'protocol: "0.144.5"', (tree / "packages/adapters/src/codex-protocol.mjs").read_bytes())
-            tree = Path(root) / "stale"
-            with patch.object(prepare, "apply_preview_patch",
-                              lambda destination, patch_file: simulate_applied_patch(destination, patch_file, stale=True)):
-                with self.assertRaisesRegex(ValueError, "frozen gateway runtime differs.*run-model-turn"):
-                    prepare.apply_preview_gateway_status(tree)
+                    actual = (tree / name).read_bytes()
+                    if frozen and name in prepare.PROTOCOL_SOURCES:
+                        self.assertIn(b'protocol: "0.144.5"', actual)
+                    else:
+                        self.assertEqual(actual, (prepare.ROOT / name).read_bytes(), name)
+                (tree / "packages/adapters/src/runs/turn/run-model-turn.ts").write_text("stale")
+                with self.assertRaisesRegex(ValueError, "runtime differs.*run-model-turn"):
+                    prepare.verify_preview_worker(tree, frozen=frozen)
+            self.assertEqual(len(fingerprints), 2)
+            changed = base / "packages/db/src/threads/thread-steering.ts"
+            changed.write_text("unreviewed upstream changes")
+            with self.assertRaisesRegex(ValueError, "unreviewed preview worker base.*thread-steering"):
+                prepare.apply_preview_gateway_status(base)
+            self.assertFalse((base / prepare.PREVIEW_STATUS_MODULE).exists())
 
     def test_docker_index_is_the_launch_id_and_amd64_manifest_is_fenced_on_resume(self):
         tag = "rost-rakazo-app:fixture"
@@ -167,10 +174,7 @@ class GatewayBuildEvidenceTests(unittest.TestCase):
         self.assertFalse((checkout / ".env").exists(), "fixture requires a private test checkout without an .env")
         self.assertEqual((checkout / build.WORKER_STATUS.removeprefix("rakazo/")).read_bytes(),
                          (prepare.ROOT / prepare.PREVIEW_STATUS_MODULE).read_bytes())
-        applied = subprocess.run(["git", "apply", "--reverse", "--check", "--recount",
-                                  RUNTIME / "rakazo-preview-gateway-status.patch"],
-                                 cwd=checkout, capture_output=True, text=True, timeout=10)
-        self.assertEqual(applied.returncode, 0, "fixture requires the preview worker overlay: " + applied.stderr)
+        prepare.verify_preview_worker(checkout, frozen=os.getenv("ROST_TEST_CURRENT_WORKER") != "1")
         driver = (RUNTIME / "runtime/gateway_vitest_smoke.mjs").read_text(encoding="utf-8")
         source = (RUNTIME / "runtime/gateway_pair_smoke.test.ts").read_text(encoding="utf-8")
         with tempfile.TemporaryDirectory() as root:
@@ -257,6 +261,7 @@ class GatewayContextRefreshTests(unittest.TestCase):
     def apply_worker(self, tree):
         (tree.parent / build.WORKER_TRANSPORT).write_bytes(b"reviewed worker overlay")
         (tree.parent / build.WORKER_STATUS).write_bytes(b"reviewed status fixture")
+        return "f" * 64
 
     def test_refresh_keeps_frozen_solver_bytes_base_images_and_distinct_tags(self):
         refreshed = self.refresh()

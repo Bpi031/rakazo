@@ -240,6 +240,15 @@ describe("sandbox supervisor HTTP boundary", () => {
     }
   });
 
+  it("allows media only on the session input POST, not setup or other control requests", () => {
+    const session = "/computers/id/agent-sessions/session";
+    expect(supervisorRequestBodyLimit("POST", session)).toBe(32 * 1024 ** 2);
+    expect(supervisorRequestBodyLimit("POST", session + "/")).toBe(32 * 1024 ** 2);
+    for (const path of ["/computers/id/agent-sessions", session + "/extra"])
+      expect(supervisorRequestBodyLimit("POST", path)).toBe(MAX_SUPERVISOR_REQUEST_BYTES);
+    expect(supervisorRequestBodyLimit("PUT", session)).toBe(MAX_SUPERVISOR_REQUEST_BYTES);
+  });
+
   it("allows configured uploads through both the file schema and body guard", () => {
     const limit = 25 * 1024 * 1024;
     const content = Buffer.alloc(20 * 1024 * 1024).toString("base64");

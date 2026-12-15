@@ -14,25 +14,39 @@ import tempfile
 import threading
 import time
 
+if __package__:
+    from .vision_fixture import large_png_url
+else:
+    from vision_fixture import large_png_url
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("offline_azure_gateway", ROOT / "scripts/deployment/azure/runtime/inference_gateway.py")
 gateway = importlib.util.module_from_spec(spec); spec.loader.exec_module(gateway)
 
 
-def smoke(codex, question=False):
+def smoke(codex, question=False, image=False):
     requests = []
+    picture = large_png_url() if image else None
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args): pass
         def do_POST(self):
             size = int(self.headers.get("Content-Length", "0"))
-            if self.path != "/v1/responses" or not 0 < size <= gateway.MAX_BODY or requests:
+            limit = gateway.SESSION_WIRE_BYTES if picture else gateway.MAX_BODY
+            if self.path != "/v1/responses" or not 0 < size <= limit or requests:
                 self.send_error(400); return
             body = json.loads(self.rfile.read(size))
             try: checked = gateway.checked_request(body, {"model": "offline-smoke"})
             except ValueError as error:
                 self.send_error(400); requests.append({"accepted": False, "reason": str(error),
                     "tool_types": sorted({row.get("type", "unknown") for row in body.get("tools", [])})}); return
-            requests.append({"accepted": True, "tools": len(checked.get("tools", [])), "stream": body.get("stream")})
+            media_bytes = gateway.check_responses_images(checked, bool(picture))
+            if picture and (media_bytes != len(picture) or size - media_bytes > gateway.MAX_BODY
+                            or not any(part.get("image_url") == picture for item in checked["input"]
+                                       if isinstance(item.get("content"), list) for part in item["content"])):
+                requests.append({"accepted": False, "reason": "image did not reach the expected input"})
+                self.send_error(400); return
+            requests.append({"accepted": True, "tools": len(checked.get("tools", [])), "stream": body.get("stream"),
+                             "media_bytes": media_bytes})
             item = {"id": "msg_offline", "type": "message", "role": "assistant", "status": "completed",
                     "content": [{"type": "output_text", "text": "offline-ok", "annotations": []}]}
             if question:
@@ -106,8 +120,11 @@ def smoke(codex, question=False):
                                     "tools": [{"type": "function", "name": "ask_user", "description": "Ask",
                                                "inputSchema": {"type": "object", "properties": {}}}]}]}})
                         elif event.get("id") == 2:
+                            inputs = [{"type": "text", "text": "Return the offline test result. Do not run any tools."}]
+                            if picture:
+                                inputs.append({"type": "image", "url": picture})
                             send({"id": 3, "method": "turn/start", "params": {"threadId": event["result"]["thread"]["id"],
-                                  "input": [{"type": "text", "text": "Return the offline test result. Do not run any tools."}]}})
+                                  "input": inputs}})
                         elif question and event.get("method") == "item/tool/call":
                             params = event["params"]
                             if params.get("namespace") != "rakazo" or params.get("tool") != "ask_user" or params.get("callId") != "call_offline":
@@ -132,4 +149,5 @@ def smoke(codex, question=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__); parser.add_argument("--codex", required=True, type=Path)
     parser.add_argument("--question", action="store_true")
-    args = parser.parse_args(); print(json.dumps(smoke(args.codex, args.question), indent=2))
+    parser.add_argument("--image", action="store_true")
+    args = parser.parse_args(); print(json.dumps(smoke(args.codex, args.question, args.image), indent=2))

@@ -13,12 +13,15 @@ function fixture(messages, overrides = {}) {
 }
 async function collect(f, settings = options, context = scope) { const result = []; for await (const e of new CodexProtocolRuntime(settings).run(f.request, context)) result.push(e); return result; }
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
-test("image intake requires explicit approved modalities and exact bounded bytes", () => {
+test("image intake validates bytes and modalities without a separate size threshold", () => {
   assert.throws(() => codexImages([{ mimeType: "image/png", data: png }]), /ROST_IMAGE_ROUTE_UNAVAILABLE/);
   const result = codexImages([{ name: "example.png", mimeType: "image/png", data: png }], true);
   assert.equal(result[1].url, "data:image/png;base64," + png.toString("base64"));
   assert.throws(() => codexImages([{ mimeType: "image/png", data: Buffer.from("wrong") }], true), /signature/);
-  assert.throws(() => codexImages([{ mimeType: "image/png", data: Buffer.alloc(1_000_001) }], true), /allowance/);
+  const data = Buffer.concat([png, Buffer.alloc(2 * 1024 ** 2)]).toString("base64");
+  assert.ok(codexImages([{ mimeType: "image/png", data }], true)[1].url.endsWith(data));
+  assert.throws(() => codexImages([{ mimeType: "image/png", data: Buffer.alloc(1_000_001) }], true), /signature/);
+  assert.throws(() => codexImages([{ mimeType: "image/png", data: data + "!" }], true), /Invalid image bytes/);
   assert.throws(() => managedModalities({ CODEX_DEPLOYMENTS: "a", CODEX_MODEL_MODALITIES: '{"b":["text","image"]}' }));
 });
 test("qualified native input includes selected pixels and installed skill, without arbitrary local paths", async () => {

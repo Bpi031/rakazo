@@ -7,6 +7,7 @@ import {
   terminatingReplyText,
 } from "./approvals/approval-effect.js";
 import { BOT_PATH_GUIDANCE, botPathGuidance, canonicalToolPaths } from "./bot-path-contract.mjs";
+import { fitsSessionEvent } from "../../core/src/codex-media.mjs";
 import { codexImages, codexQuestion } from "./codex-inputs.mjs";
 import {
   boundedToolResult,
@@ -27,8 +28,10 @@ import { managedModelPhase, runtimePostMayHaveArrived } from "./codex-transport.
 import { managedEffort } from "./managed-reasoning.mjs";
 import { MCP_IMAGE_OMITTED_TEXT_MODEL } from "./mcp/mcp-result-images.prompt.js";
 import { liftMcpResultImages } from "./mcp/mcp-result-images.js";
-import { NativeAttemptLostError } from "./native-attempt.js";
+import { NativeAttemptLostError, SteeringRequeued } from "./native-attempt.js";
 import { NativeFileObservationRejected } from "./native-control.js";
+import { midTaskMessageFromPrompt, midTaskMessagePrompt } from "./runs/assembly/run-replies.prompt.js";
+import { neutralizeSpeakerLabels } from "./runtime/context/history-speakers.js";
 import {
   boundedCapabilities,
   completionOutputSchema,
@@ -325,6 +328,8 @@ export class CodexProtocolRuntime {
       answer = { id, phase, text: content, complete };
     };
     let steeringPending,
+      postingSteering = false,
+      steeringDeferred = false,
       steeringPoll,
       steeringTimer,
       steeringFailure,
@@ -333,7 +338,46 @@ export class CodexProtocolRuntime {
       steerDrainExpired = false,
       finishing = false,
       closing = false;
+    const returnFollowUps = async () => {
+      if (!deferrableSteering.size || !request.deferSteering) return;
+      const ids = [...deferrableSteering];
+      // A failed write may have committed. Never repeat it during cleanup.
+      deferrableSteering.clear();
+      let confirmed = true;
+      for (let start = 0; start < ids.length; start += 1000) {
+        try {
+          if ((await request.deferSteering(ids.slice(start, start + 1000))) === false)
+            confirmed = false;
+        } catch {
+          confirmed = false;
+        }
+      }
+      if (!confirmed)
+        throw new Error("ROST_STEERING_REQUEUE_UNKNOWN: Follow-up queue update unconfirmed.");
+    };
+    const finishSteering = async () => {
+      finishing = true;
+      // Join any unfinished claim, but never wait for a POST after its RPC reply.
+      if (!postingSteering) await steeringPoll;
+      if (pendingSteering.size) throw steeringUnknown();
+      if (steeringFailure) throw steeringFailure;
+      await returnFollowUps();
+    };
+    const steeringText = (message) => {
+      if (typeof message.text !== "string" || message.images?.length) return null;
+      const speaker = request.promptSpeaker;
+      const text = speaker ? neutralizeSpeakerLabels(message.text) : message.text;
+      if (message.origin !== "user") return midTaskMessageFromPrompt(text, message.origin);
+      const name = toolWireName("message_user");
+      const reply = registeredTools.get(name);
+      return midTaskMessagePrompt(
+        speaker ? `[${speaker}]: ${text}` : text,
+        Boolean(reply && !reply.denied),
+        name,
+      );
+    };
     const canSteer = () =>
+      !steeringDeferred &&
       !finishing &&
       !pause &&
       !closing &&
@@ -354,6 +398,7 @@ export class CodexProtocolRuntime {
         typeof message.error.message === "string"
       ) {
         deferrableSteering.add(steeringId);
+        steeringDeferred = true;
       } else if (message.error !== undefined || message.result?.turnId !== expectedTurnId) {
         throw steeringUnknown();
       }
@@ -610,8 +655,7 @@ export class CodexProtocolRuntime {
           }
           continue;
         }
-        if (Buffer.byteLength(JSON.stringify(message)) > MAX_FRAME_BYTES)
-          throw new Error("Codex frame exceeds cap");
+        if (!fitsSessionEvent(message, MAX_FRAME_BYTES)) throw new Error("Codex frame exceeds cap");
         if (message.id !== undefined && !message.method) {
           const call = pending.get(message.id);
           if (!call) throw new Error("Unmatched Codex response");
@@ -789,19 +833,23 @@ export class CodexProtocolRuntime {
                 steeringPoll = (async () => {
                   try {
                     const messages = await request.claimSteering([...seenSteering]);
-                    for (const m of messages) deferrableSteering.add(m.id);
-                    if (!canSteer()) return;
-                    if (messages.length > 16) throw new Error("Steering batch exceeds cap");
                     for (const m of messages) {
+                      if (!seenSteering.has(m.id)) deferrableSteering.add(m.id);
+                    }
+                    if (!canSteer()) return;
+                    // The store may return the entire backlog. Bound work per poll,
+                    // leaving untouched IDs eligible for the next poll or deferral.
+                    for (const m of messages.slice(0, 16)) {
                       if (!canSteer()) break;
                       if (seenSteering.has(m.id)) continue;
                       seenSteering.add(m.id);
-                      if (
-                        typeof m.text !== "string" ||
-                        Buffer.byteLength(m.text) > 32000 ||
-                        m.images?.length
-                      )
-                        continue;
+                      const text = steeringText(m);
+                      if (text === null || Buffer.byteLength(text) > 32000) {
+                        // Later messages can refer to this attachment or instruction.
+                        // Keep the entire suffix for the normal follow-up turn.
+                        steeringDeferred = true;
+                        break;
+                      }
                       if (!(await request.protectSteering(m.id))) {
                         deferrableSteering.delete(m.id);
                         continue;
@@ -809,24 +857,29 @@ export class CodexProtocolRuntime {
                       if (!canSteer()) return;
                       deferrableSteering.delete(m.id);
                       pendingSteering.add(m.id);
+                      postingSteering = true;
                       try {
                         await send(
                           "turn/steer",
                           {
                             threadId,
                             expectedTurnId: turnId,
-                            input: [{ type: "text", text: m.text }],
+                            input: [{ type: "text", text }],
                           },
                           m.id,
                         );
                       } catch {
                         // The POST response is not the Codex acknowledgement.
                         // Keep reading for the exact reply, and do not resend.
+                      } finally {
+                        postingSteering = false;
                       }
                       if (pendingSteering.has(m.id)) break;
                     }
                   } catch (error) {
-                    if (canSteer()) steeringFailure = error;
+                    // A confirmed requeue belongs to the next turn. Do not claim it again.
+                    if (error instanceof SteeringRequeued) steeringDeferred = true;
+                    else if (finishing || canSteer()) steeringFailure = error;
                   } finally {
                     steeringPending = false;
                   }
@@ -1112,6 +1165,7 @@ export class CodexProtocolRuntime {
             if (isTerminatingReplyResult(value)) {
               const text = terminatingReplyText(value);
               if (!text) throw new Error("The terminating tool did not provide a reply");
+              await finishSteering();
               await close();
               await accountUsage(usageEvent());
               context.signal.throwIfAborted();
@@ -1284,6 +1338,7 @@ export class CodexProtocolRuntime {
             await continueAfterCompaction();
             continue;
           }
+          await finishSteering();
           const event = usageEvent();
           await accountUsage(event);
           if (context.signal.aborted) return;
@@ -1390,9 +1445,11 @@ export class CodexProtocolRuntime {
       if (steeringTimer) clearInterval(steeringTimer);
       context.signal?.removeEventListener("abort", interrupt);
       try {
+        // The RPC reply can precede the HTTP POST response. Abort outstanding
+        // transport I/O before joining the poll; the finalizer awaits this same close.
+        if (steeringPending && !finalizedPause) void close().catch(() => {});
         await steeringPoll;
-        if (deferrableSteering.size && request.deferSteering)
-          await request.deferSteering([...deferrableSteering]);
+        await returnFollowUps();
       } finally {
         try {
           if (lastUsage && !usageAttempted) {

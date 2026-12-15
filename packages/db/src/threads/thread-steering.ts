@@ -26,6 +26,7 @@ export interface ClaimSteeringInput {
   leaseOwner: string;
   leaseFence: number;
   seenIds: string[];
+  singleMessage?: boolean;
 }
 
 export interface ClaimedSteeringMessage {
@@ -101,9 +102,9 @@ export async function protectSteering(
 export async function deferSteering(
   prisma: PrismaClient,
   input: ClaimSteeringInput & { ids: string[] },
-): Promise<void> {
-  if (!input.ids.length || input.ids.length > 1000) return;
-  await prisma.$transaction(async (tx) => {
+): Promise<boolean> {
+  if (!input.ids.length || input.ids.length > 1000) return false;
+  return prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM threads WHERE id = ${input.threadId} FOR UPDATE`;
     const run = await tx.run.findFirst({
       where: {
@@ -117,8 +118,8 @@ export async function deferSteering(
         ],
       },
     });
-    if (!run) return;
-    await tx.steeringMessage.updateMany({
+    if (!run) return false;
+    const result = await tx.steeringMessage.updateMany({
       where: {
         id: { in: input.ids },
         runId: input.runId,
@@ -127,6 +128,7 @@ export async function deferSteering(
       },
       data: { runId: null, claimedAt: null },
     });
+    return result.count === input.ids.length;
   });
 }
 
@@ -158,6 +160,7 @@ async function claimSteeringOnce(
         spaceId: true,
         userId: true,
         trigger: true,
+        branchId: true,
         delegatedFromRunId: true,
         sourceMessage: { select: { id: true, blocks: true } },
       },
@@ -215,6 +218,7 @@ async function claimSteeringOnce(
         : { runId: null, originTrigger: null };
     const seenIds = [...new Set([...input.seenIds, ...(await protectedSteeringIds(tx, input))])];
     const steering = await tx.steeringMessage.findMany({
+      ...(input.singleMessage ? { take: 1 } : {}),
       where: {
         botId: input.botId,
         // Only the run's own person's messages; anyone else's wait for a run of their own.
@@ -229,6 +233,7 @@ async function claimSteeringOnce(
             : [{ runId: input.runId }],
         message: {
           threadId: input.threadId,
+          ...(input.singleMessage ? { branchId: run.branchId } : {}),
           // Private follow-ups remain unclaimed for the existing private continuation.
           ...(channelId
             ? { blocks: { array_contains: [{ kind: "channel_message", channelId }] } }

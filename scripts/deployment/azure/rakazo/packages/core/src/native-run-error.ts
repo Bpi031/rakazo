@@ -3,7 +3,7 @@ const modelReplies = new Map([
   ["ROST_MODEL_RESPONSE_FILTERED", "The model service did not deliver a complete reply."],
   ["ROST_MODEL_RESPONSE_INVALID", "The model service returned a reply Rost could not use."],
   ["ROST_MODEL_REPLY_TOO_LARGE", "The model's reply exceeded the gateway size limit."],
-  ["ROST_MODEL_IMAGE_BYTES", "Use smaller images or start a new chat. Images already in this chat count toward the 1 MB limit."],
+  ["ROST_MODEL_IMAGE_BYTES", "The connected model service could not accept this image request. Try sending fewer images together."],
   ["ROST_MODEL_IMAGE_INVALID", "An image could not be read. Try attaching it again as a PNG, JPEG, or WebP."],
   ["ROST_IMAGE_ROUTE_UNAVAILABLE", "This model cannot read images. Choose a model that supports images."],
   ["ROST_MODEL_UNAVAILABLE", "Rost's model service is temporarily unavailable."],

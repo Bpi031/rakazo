@@ -18,26 +18,43 @@ ROOT = HERE.parents[2]
 RAKAZO_COMMIT = "6191ad23ac2760687bb74ba23da9af9b276fc20e"
 INTEGRATED_CNL_PREVIEWS = {"4dcce6872dbb3a296301569a52c29185ffcd9a76"}
 INTEGRATED_CNL_PATCH = "rakazo-preview-cnl-integrated.patch"
-PREVIEW_STATUS_PATCH = "rakazo-preview-gateway-status.patch"
-PREVIEW_CODEX_PATCH = "rakazo-preview-codex-0177.patch"
 PREVIEW_STATUS_MODULE = "packages/adapters/src/codex-gateway-status.mjs"
-PREVIEW_GATEWAY_RUNTIME_SOURCES = (
-    "infra/sandboxes/supervisor/src/codex-sessions.mjs",
-    "packages/adapter-kit/src/types.ts",
-    "packages/adapters/package.json",
+SESSION_MEDIA = "packages/core/src/codex-media.mjs"
+# SHA-256 before installation (after the CNL patch). None means new file.
+# Never overwrite an upstream change just because the destination name matches.
+PREVIEW_GATEWAY_RUNTIME_SOURCES = {
+    "infra/sandboxes/supervisor/src/codex-sessions.d.mts": "70b474e6f9c7d7cf19d357390f2b5b69022581ed33e0172a32a65f92a8eef331",
+    "infra/sandboxes/supervisor/src/codex-sessions.mjs": "118c4e104081e01e26ba89f6d5c8b10a5a6887c4f4521d98c673bf2a2bec5306",
+    "infra/sandboxes/supervisor/src/request-limits.ts": "8cf1cb527e1c46bda740dc10dfe238121451b1ebbf0e000b5d92469db2b9a08f",
+    "packages/adapter-kit/src/types.ts": "028f414fbbf250ab71a9fdaff7b3c05d8ccca3a51251e11f3a2c7ca121202c8c",
+    "packages/adapters/package.json": "349dab5c02e88ed87629d1e63e9dede77bff517d6de5afce909d06a8eb176ace",
+    "packages/adapters/src/codex-gateway-status.mjs": None,
+    "packages/adapters/src/codex-inputs.mjs": "86b14fa018de00a49eaa44345e732c2d8ff3e411ee88de15c0d8f3f48b948acc",
+    "packages/adapters/src/codex-protocol-wire.mjs": "607cae66de1815e4b17e3a8110b23b9a1fa54e1dd6a52e07b15cda6119323c0b",
+    "packages/adapters/src/codex-protocol.mjs": "8b9999cf788604480e8f86b0b24224a0949f3d3fd4269f35c937d1930b41d40d",
+    "packages/adapters/src/codex-transport.d.mts": "6f5d55da4a8330f66bfd619ec88123a51fcbf983824c1dc54a775f16ae114b60",
+    "packages/adapters/src/codex-transport.mjs": "cd8ef4e9ef4a7efc455c550e317429aea8c93ea8bb89cb76f1874c5365f28f50",
+    "packages/adapters/src/native-attempt.ts": "bb1d4c12b75b27aa48680ee02a0372a049029c9c50f12b8325500c27ccb9db41",
+    "packages/adapters/src/native-protocol.d.mts": "8e5a3a07847df53fab12544cfb56aa9988e2ecf66a208e078edf5766c95c00f2",
+    "packages/adapters/src/native-protocol.mjs": "07a26a923b581580c327ab77d16902a3c47a5a591126d5d2aef91761bb3dacbd",
+    "packages/adapters/src/providers/cli-model/claude-code/cli.ts": "d62f854c3330a6039b532a7292646b38fea4bdf7b5001eb44726defe30e2034b",
+    "packages/adapters/src/providers/cli-model/claude-code/sessions.ts": "20f5edfb8210a8afd2621da2020442c11884c3982e14b2e6bf5bc27f3533e1e8",
+    "packages/adapters/src/providers/cli-model/claude-code/stream.ts": "d6f7ab826f96829cc48dffd9884904b6fb99c445817a3b40046a9eb93739a7e5",
+    "packages/adapters/src/runs/assembly/run-replies.prompt.ts": "b5ca3b2d261d4d10e633d27b8f5c3eedc7445a906e6c7772bb184ac8ef2fb7b6",
+    "packages/adapters/src/runs/turn/run-model-turn.ts": "f3d7f956153618c29018ed0a022ab469d9eb8350e3969f6e7c1903bab22c1231",
+    "packages/adapters/src/runs/turn/run-turn-images.ts": "e787c182e52a0d0df21a818478d2d71c79771a134a0ff1bca4c29bb66e55688c",
+    "packages/contracts/src/threads/events.ts": "3a1c9de14a88b7abe96a1d2a60a7d161653674e45b21bae49875c7b4ccdc6cfc",
+    SESSION_MEDIA: None,
+    "packages/core/src/runs/native-run-error.ts": "5494420b9e1f58f687c6d1b75096eca697470db739a4a7d4c0359985816c753d",
+    "packages/db/src/index.ts": "17bbe64e51cfae7bff8613b06857c863ca1b5fb93a892bdad6570ad32c9b535a",
+    "packages/db/src/threads/thread-steering.ts": "609fa545799345085cf48cd15a023d91ff646dfb932f520337d1dc4a0adf520b",
+    "pnpm-lock.yaml": "6644fa7cf44923e682a91d926c66aef71aeff8df62ad46c3011c093b2c349fc7",
+}
+PROTOCOL_SOURCES = {
     "packages/adapters/src/codex-protocol.mjs",
-    "packages/adapters/src/codex-transport.d.mts",
-    "packages/adapters/src/codex-transport.mjs",
-    "packages/adapters/src/providers/cli-model/claude-code/cli.ts",
-    "packages/adapters/src/providers/cli-model/claude-code/sessions.ts",
-    "packages/adapters/src/providers/cli-model/claude-code/stream.ts",
-    "packages/adapters/src/runs/turn/run-model-turn.ts",
-    "packages/contracts/src/threads/events.ts",
-    "packages/core/src/runs/native-run-error.ts",
-    "packages/db/src/index.ts",
-    "packages/db/src/threads/thread-steering.ts",
-    "pnpm-lock.yaml",
-)
+    "packages/adapters/src/native-protocol.mjs",
+    "packages/adapters/src/native-protocol.d.mts",
+}
 SOURCE_DIRS = {"rost", "rostc", "rost-domain", "rost-relax-ledger", "rost-cp-sat", "rost-mcp", "rost-lsp", "solver", "rost-io"}
 GUROBI_LAYOUTS = {"13.0.3": ("1303", "130"), "14.0.0": ("1400", "140")}
 PREVIEW_TOOLS = {"rost", "rostc", "roster-solve"}
@@ -75,9 +92,9 @@ def template_fingerprint(rost_source=None):
                  "requirements-office.lock", "requirements-solver.lock", "requirements-solver-14.lock"):
         result[name] = digest(HERE / name)
     result["tools/gateway_owned_recovery_smoke.py"] = digest(ROOT / "tools/gateway_owned_recovery_smoke.py")
-    for name in (PREVIEW_STATUS_PATCH, PREVIEW_CODEX_PATCH, INTEGRATED_CNL_PATCH):
-        result[name] = digest(HERE / name)
-    result[PREVIEW_STATUS_MODULE] = digest(ROOT / PREVIEW_STATUS_MODULE)
+    result[INTEGRATED_CNL_PATCH] = digest(HERE / INTEGRATED_CNL_PATCH)
+    for name in PREVIEW_GATEWAY_RUNTIME_SOURCES:
+        result[name] = digest(ROOT / name)
     return result
 
 
@@ -214,24 +231,41 @@ def export_preview_rakazo(repo, revision, tree):
     return export_commit(repo, revision, tree)
 
 
-def apply_preview_gateway_status(tree):
-    patch, source = HERE / PREVIEW_STATUS_PATCH, ROOT / PREVIEW_STATUS_MODULE
-    module = tree / "packages/adapters/src" / source.name
-    if module.exists() or module.is_symlink():
-        raise ValueError("preview fork already owns a gateway status module; review the patch before rebuilding")
-    apply_preview_patch(tree, patch)
-    shutil.copyfile(source, module)
+def worker_source(name, *, frozen):
+    source = ROOT / name
+    if not source.is_file() or source.resolve() != source:
+        raise ValueError(f"expected regular worker source: {name}")
+    data = source.read_bytes()
+    if frozen and name in PROTOCOL_SOURCES:
+        # A gateway-only upgrade cannot change the already installed Codex client.
+        data, count = re.subn(rb'protocol: "[0-9]+\.[0-9]+\.[0-9]+"', b'protocol: "0.144.5"', data)
+        if count != 1:
+            raise ValueError(f"expected a single managed Codex protocol pin: {name}")
+    return data
+
+
+def verify_preview_worker(tree, *, frozen):
+    hashes = {}
     for name in PREVIEW_GATEWAY_RUNTIME_SOURCES:
-        expected = (ROOT / name).read_bytes()
         actual = tree / name
-        if name == "packages/adapters/src/codex-protocol.mjs":
-            # Gateway refreshes still use the frozen computer. Full previews apply
-            # their separate version patch after this compatibility overlay.
-            expected, count = re.subn(rb'protocol: "[0-9]+\.[0-9]+\.[0-9]+"', b'protocol: "0.144.5"', expected)
-            if count != 1:
-                raise ValueError("expected a single managed Codex protocol pin")
-        if not actual.is_file() or actual.is_symlink() or actual.read_bytes() != expected:
+        if (actual.is_symlink() or not actual.is_file()
+                or actual.read_bytes() != worker_source(name, frozen=frozen)):
             raise ValueError(f"frozen gateway runtime differs from the reviewed source: {name}")
+        hashes[name] = digest(actual)
+    return hashlib.sha256(json.dumps(hashes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def apply_preview_gateway_status(tree, *, frozen=True):
+    tree = tree.resolve(strict=True)
+    for name, expected in PREVIEW_GATEWAY_RUNTIME_SOURCES.items():
+        dest = tree / name
+        if (dest.is_symlink() or dest.resolve() != dest or
+                (expected is None and dest.exists()) or
+                (expected is not None and (not dest.is_file() or digest(dest) != expected))):
+            raise ValueError(f"unreviewed preview worker base: {name}")
+    for name in PREVIEW_GATEWAY_RUNTIME_SOURCES:
+        (tree / name).write_bytes(worker_source(name, frozen=frozen))
+    return verify_preview_worker(tree, frozen=frozen)
 
 
 def refresh_gateway_context(out, source, build_report, expected_report_sha, rakazo, revision):
@@ -280,7 +314,8 @@ def refresh_gateway_context(out, source, build_report, expected_report_sha, raka
     worker = "rakazo/packages/adapters/src/codex-transport.mjs"
     status = f"rakazo/packages/adapters/src/{Path(PREVIEW_STATUS_MODULE).name}"
     cnl_patch = preview_cnl_patch(revision)
-    checked_inputs = [*overlays.values(), cnl_patch, HERE / PREVIEW_STATUS_PATCH, ROOT / PREVIEW_STATUS_MODULE, Path(__file__)]
+    checked_inputs = [*overlays.values(), cnl_patch, Path(__file__),
+                      *(ROOT / name for name in PREVIEW_GATEWAY_RUNTIME_SOURCES)]
     if any(path.is_symlink() or not path.is_file() for path in checked_inputs) or not (gateway / "qualification.py").is_file():
         raise ValueError("the gateway refresh requires reviewed regular template files")
     stamps = {path: digest(path) for path in checked_inputs}
@@ -298,7 +333,7 @@ def refresh_gateway_context(out, source, build_report, expected_report_sha, raka
         export_preview_rakazo(rakazo, revision, out / "rakazo")
         bases = {**bases, "node_slim": builder.supervisor_base_pin(out)}
         apply_preview_patch(out / "rakazo", cnl_patch)
-        apply_preview_gateway_status(out / "rakazo")
+        worker_sha = apply_preview_gateway_status(out / "rakazo")
         for name, original in overlays.items():
             target = out / name
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -320,7 +355,7 @@ def refresh_gateway_context(out, source, build_report, expected_report_sha, raka
         }
         manifest = {**baseline, "gateway_refresh": metadata, "files": files, "rakazo_commit": revision,
                     "overlay_sha256": stamps[cnl_patch],
-                    "gateway_worker_overlay_sha256": stamps[HERE / PREVIEW_STATUS_PATCH]}
+                    "gateway_worker_overlay_sha256": worker_sha}
         (out / "build-input.json").write_text(json.dumps(manifest, indent=2) + "\n")
         builder.verify(out)
         return manifest
@@ -369,15 +404,13 @@ def prepare(out, archive, rakazo, *, rost_source, rost_preview=None, rost_previe
                     raise ValueError("expected the integrated Rakazo fork, not an unpatched upstream tree")
             overlay = preview_cnl_patch(revision)
             apply_preview_patch(out / "rakazo", overlay)
-            apply_preview_gateway_status(out / "rakazo")
-            # A gateway-only refresh retains its old computer and protocol version.
-            apply_preview_patch(out / "rakazo", HERE / PREVIEW_CODEX_PATCH)
+            worker_sha = apply_preview_gateway_status(out / "rakazo", frozen=False)
             native_files = installer(archive, out / "gurobi", "14.0.0")
             manifest = {"rost_commit": evidence["source_commit"], "rost_version": evidence["version"],
                         "rost_preview_sha256": rost_preview_sha256, "rost_source_bundle_sha256": bundle_sha,
                         "rost_input": "composition-preview", "gurobi_version": "14.0.0",
                         "rost_target": evidence["rust_target"], "overlay_sha256": digest(overlay),
-                        "gateway_worker_overlay_sha256": digest(HERE / PREVIEW_STATUS_PATCH)}
+                        "gateway_worker_overlay_sha256": worker_sha}
             solver_lock = "requirements-solver-14.lock"
             rost_dockerfile = "Dockerfile.preview-rost"
         else:
@@ -425,6 +458,7 @@ def prepare_source(out, source_commit, rost_source):
         subprocess.run(["git", "-C", str(out / "rakazo"), "apply", "--check", str(patch)], check=True)
         subprocess.run(["git", "-C", str(out / "rakazo"), "apply", str(patch)], check=True)
         shutil.copytree(HERE / "rakazo", out / "rakazo", dirs_exist_ok=True)
+        (out / "rakazo" / SESSION_MEDIA).write_bytes(worker_source(SESSION_MEDIA, frozen=False))
         shutil.rmtree(out / "rakazo/.git")
         highs = rost_source / "solvers/upstream/HiGHS"
         highs_commit = subprocess.check_output(["git", "-C", str(highs), "rev-parse", "HEAD"]).decode().strip()

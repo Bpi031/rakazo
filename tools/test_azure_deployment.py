@@ -19,6 +19,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+if __package__:
+    from .vision_fixture import large_png_url
+else:
+    from vision_fixture import large_png_url
+
 ROOT = Path(__file__).resolve().parents[1]
 AZURE = ROOT / "scripts/deployment/azure"
 
@@ -159,8 +164,8 @@ class AzureDeploymentTests(unittest.TestCase):
         self.assertEqual(manifest["generator"], f"codex-cli {version} app-server generate-json-schema --experimental")
         for path, digest in manifest["files"].items():
             self.assertEqual(hashlib.sha256((AZURE / "protocol" / path).read_bytes()).hexdigest(), digest, path)
-        preview = (AZURE / prepare.PREVIEW_CODEX_PATCH).read_text()
-        self.assertEqual(sum(line.startswith("+") and version in line for line in preview.splitlines()), 3)
+        for name in prepare.PROTOCOL_SOURCES:
+            self.assertIn(f'protocol: "{version}"', (prepare.ROOT / name).read_text())
 
     def test_native_lanes_disable_unreviewed_process_hooks(self):
         argv,env=session.command({'CODEX_MODEL':'fixture','CODEX_INFERENCE_BASE_URL':'http://rost-inference:8080/v1','CODEX_RUN_CAPABILITY':'offline','TEAM_COMPUTER_ROLE':'manager','ROST_NATIVE_LANE':'helper'},self.root)
@@ -692,7 +697,10 @@ class AzureDeploymentTests(unittest.TestCase):
         return {'type': 'input_image', 'detail': 'auto', 'image_url': 'data:image/png;base64,'
                 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf2kAAAAASUVORK5CYII='}
 
-    def test_chat_vision_rejects_unapproved_media_roles_sources_and_sizes(self):
+    def large_vision_part(self):
+        return {**self.chat_vision_part(), 'image_url': large_png_url()}
+
+    def test_chat_vision_rejects_unapproved_media_roles_and_sources(self):
         part = self.chat_vision_part()
         def request(parts, role='user', accept=True):
             return gateway.requesty_chat_request({'model': 'exact', 'max_output_tokens': 128,
@@ -708,31 +716,26 @@ class AzureDeploymentTests(unittest.TestCase):
             with self.subTest(kind=invalid['type']), self.assertRaises(ValueError): request([invalid])
         for role in ('system', 'developer', 'assistant'):
             with self.subTest(role=role), self.assertRaises(ValueError): request([part], role=role)
-        with patch.object(gateway, 'IMAGE_BYTES_LIMIT', 100):
-            with self.assertRaisesRegex(ValueError, 'allowance|size'): request([part] * 2)
 
-    def test_chat_vision_uses_one_byte_budget_across_more_than_four_images(self):
-        part = self.chat_vision_part()
+    def test_chat_vision_keeps_large_images_across_turns(self):
+        part = self.large_vision_part()
         history = [
             {'role': 'user', 'content': [part] * 4},
             {'role': 'assistant', 'content': [{'type': 'output_text', 'text': 'Previous reply'}]},
             {'role': 'user', 'content': [part, {'type': 'input_text', 'text': 'One more'}]},
         ]
         body = {'model': 'exact', 'max_output_tokens': 128, 'input': history}
-        size = len(base64.b64decode(part['image_url'].split(',', 1)[1]))
-        with patch.object(gateway, 'IMAGE_BYTES_LIMIT', 5 * size):
-            messages = gateway.requesty_chat_request(body, accepts_images=True)['messages']
-            self.assertEqual([m['role'] for m in messages], ['user', 'assistant', 'user'])
-            self.assertEqual([len(m['content']) for m in messages if m['role'] == 'user'], [4, 2])
-            self.assertEqual(messages[-1]['content'][0]['image_url']['url'], part['image_url'])
-        with patch.object(gateway, 'IMAGE_BYTES_LIMIT', 5 * size - 1):
-            with self.assertRaisesRegex(ValueError, 'allowance|size'):
-                gateway.requesty_chat_request(body, accepts_images=True)
+        converted = gateway.requesty_chat_request(body, accepts_images=True)
+        messages = converted['messages']
+        self.assertEqual([m['role'] for m in messages], ['user', 'assistant', 'user'])
+        self.assertEqual([len(m['content']) for m in messages if m['role'] == 'user'], [4, 2])
+        self.assertEqual(messages[-1]['content'][0]['image_url']['url'], part['image_url'])
+        self.assertEqual(gateway.chat_media_bytes(converted), 5 * len(part['image_url']))
 
     def test_responses_routes_apply_image_checks_before_dispatch(self):
         image = self.chat_vision_part()
         valid = {**image, 'detail': 'original', 'file_id': None}
-        size = len(base64.b64decode(image['image_url'].split(',', 1)[1]))
+        large = self.large_vision_part()
         user = {'role': 'user', 'content': [valid]}
         tool = {'type': 'function_call_output', 'call_id': 'fixture-call', 'output': [image]}
         for index, (vision, items, expected) in enumerate((
@@ -743,7 +746,9 @@ class AzureDeploymentTests(unittest.TestCase):
             (True, [{'role': 'user', 'content': [{**image, 'file_id': 'file-fixture'}]}],
                 (422, 'INFERENCE_IMAGE_INVALID')),
             (True, [{'role': 'developer', 'content': [image]}], (422, 'INFERENCE_IMAGE_INVALID')),
-            (True, [user, user, tool], (413, 'INFERENCE_IMAGE_BYTES')),
+            (True, [{'role': 'user', 'content': [large]}, {**tool, 'output': [large]}], (200, None)),
+            (True, [{'role': 'user', 'content': [image, {'type': 'input_text', 'text': 'x' * gateway.MAX_BODY}]}],
+                (413, 'INFERENCE_CONTEXT_BYTES')),
             (True, [user, tool], (200, None)),
             (False, [{'role': 'user', 'content': [{'type': 'input_text', 'text': '{"type":"input_image"}'}]}],
                 (200, None)),
@@ -761,7 +766,6 @@ class AzureDeploymentTests(unittest.TestCase):
                 reply.headers = {'Content-Type': 'application/json'}
                 upstream = Mock(return_value=reply)
                 with patch.object(gateway.time, 'time', lambda: 1000), patch.object(gateway, 'MIN_INTERVAL', 0), \
-                        patch.object(gateway, 'IMAGE_BYTES_LIMIT', 2 * size), \
                         patch.object(gateway.urllib.request, 'build_opener', return_value=SimpleNamespace(open=upstream)):
                     fixture.do_POST()
                 status, code = expected
@@ -823,6 +827,8 @@ class AzureDeploymentTests(unittest.TestCase):
         malformed = {'role': 'user', 'content': [{**image, 'image_url': 'https://example.invalid/test.png'}]}
         send([malformed], document, error=(422, 'INFERENCE_IMAGE_INVALID'))
         self.assertEqual(seen, [])
+        image = self.large_vision_part()
+        prompt['content'][-1] = image
         first = send([prompt], document)
         results = [
             {'type': 'function_call_output', 'call_id': 'beta',
@@ -831,10 +837,9 @@ class AzureDeploymentTests(unittest.TestCase):
         ]
         final = {'id': 'vision-final', 'choices': [{'finish_reason': 'stop', 'message': {'role': 'assistant',
                 'content': 'Synthetic result'}}], 'usage': {'prompt_tokens': 100, 'completion_tokens': 12}}
-        with patch.object(gateway, 'IMAGE_BYTES_LIMIT', len(base64.b64decode(image['image_url'].split(',', 1)[1]))):
-            send([prompt, *first['output'], *results], final, error=(413, 'INFERENCE_IMAGE_BYTES'))
-        self.assertEqual(len(seen), 1)
-        second = send([prompt, *first['output'], *results], final)
+        with patch.object(gateway, 'CONTINUATION_HISTORY_BYTES', 2 * 1024**2):
+            second = send([prompt, *first['output'], *results], final)
+        self.assertEqual(len(seen), 2)
         answer = next(item for item in second['output'] if item['type'] == 'message')
         self.assertEqual(answer['content'][0]['text'], 'Synthetic result')
         for url, body in seen:
@@ -2304,7 +2309,7 @@ class AzureDeploymentTests(unittest.TestCase):
         handler = self.request_handler(ledger, self.scope)
         handler.headers["Content-Length"] = str(gateway.MAX_BODY + 1)
         log = self.root / "context-limit.jsonl"
-        with patch.object(gateway, "FAILURE_LOG", log), \
+        with patch.object(gateway.time, "time", lambda: 1000), patch.object(gateway, "FAILURE_LOG", log), \
                 patch.object(gateway.urllib.request, "build_opener") as upstream:
             handler.do_POST()
         self.assertEqual(handler.statuses, [413])
@@ -2317,6 +2322,17 @@ class AzureDeploymentTests(unittest.TestCase):
         self.assertEqual(reason["declared_bytes"], gateway.MAX_BODY + 1)
         self.assertEqual(reason["limit_bytes"], gateway.MAX_BODY)
         self.assertIsNone(reason["reservation"])
+
+    def test_entire_wire_request_is_bounded_before_body_read(self):
+        ledger = gateway.Ledger(self.root / "wire-limit.sqlite")
+        handler = self.request_handler(ledger, self.scope)
+        handler.headers["Content-Length"] = str(gateway.SESSION_WIRE_BYTES + 1)
+        with patch.object(gateway, "FAILURE_LOG", self.root / "wire-limit.jsonl"), \
+                patch.object(gateway.urllib.request, "build_opener") as upstream:
+            handler.do_POST()
+        self.assertEqual(handler.statuses, [413])
+        self.assertEqual(handler.rfile.tell(), 0)
+        upstream.assert_not_called()
 
     def test_context_envelope_can_be_set_to_two_mib_but_not_unbounded(self):
         ledger = gateway.Ledger(self.root / "large-context.sqlite")
@@ -2975,19 +2991,21 @@ class AzureDeploymentTests(unittest.TestCase):
         (self.root / "tools/gateway_owned_recovery_smoke.py").write_text("original")
         for name in ("prepare.py", "rakazo-integration.patch", "rakazo-preview-cnl.patch", "Dockerfile.rost", "Dockerfile.preview-rost",
                      "Dockerfile.computer", "Dockerfile.gateway", "requirements-office.lock", "requirements-solver.lock",
-                     "requirements-solver-14.lock", prepare.PREVIEW_STATUS_PATCH,
-                     prepare.PREVIEW_CODEX_PATCH, prepare.INTEGRATED_CNL_PATCH):
+                     "requirements-solver-14.lock", prepare.INTEGRATED_CNL_PATCH):
             (here / name).write_text("original")
         status = self.root / prepare.PREVIEW_STATUS_MODULE
-        status.parent.mkdir(parents=True)
-        status.write_text("original")
+        for name in prepare.PREVIEW_GATEWAY_RUNTIME_SOURCES:
+            target = self.root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("original")
         path = here / "runtime/guard.py"; path.write_text("original")
         with patch.object(prepare, "HERE", here), patch.object(prepare, "ROOT", self.root):
             before = prepare.template_fingerprint(); path.write_text("changed")
             self.assertNotEqual(before, prepare.template_fingerprint())
             before = prepare.template_fingerprint(); status.write_text("changed")
             self.assertNotEqual(before, prepare.template_fingerprint())
-            before = prepare.template_fingerprint(); (here / prepare.PREVIEW_CODEX_PATCH).write_text("changed")
+            before = prepare.template_fingerprint()
+            (self.root / "packages/adapters/src/codex-protocol.mjs").write_text("changed")
             self.assertNotEqual(before, prepare.template_fingerprint())
 
     def test_native_core_is_shared_without_demo_license(self):

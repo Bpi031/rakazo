@@ -2,6 +2,13 @@ import type { Prisma } from "@rakazo/db";
 
 export type NativeAttempt = { runId: string; leaseOwner: string; leaseFence: number };
 
+export class SteeringRequeued extends Error {
+  constructor() {
+    super("Unsent follow-up returned to the queue");
+    this.name = "SteeringRequeued";
+  }
+}
+
 export class NativeAttemptLostError extends Error {
   constructor() {
     super("Native attempt ownership changed");

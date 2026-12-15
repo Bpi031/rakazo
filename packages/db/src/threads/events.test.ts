@@ -5095,6 +5095,29 @@ describe("sendUserMessage", () => {
 });
 
 describe("claimSteering", () => {
+  it("limits a single-message claim to the oldest eligible message on the run branch", async () => {
+    const tx = {
+      $queryRaw: vi.fn(),
+      run: { findFirst: vi.fn().mockResolvedValue({ id: "run", userId: "user", branchId: "current" }) },
+      event: { findMany: vi.fn().mockResolvedValue([]) },
+      steeringMessage: { findMany: vi.fn().mockResolvedValue([]) },
+    };
+    const prisma = {
+      $transaction: (fn: (db: typeof tx) => unknown) => fn(tx),
+    } as unknown as PrismaClient;
+    await claimSteering(prisma, {
+      threadId: "thread", botId: "bot", runId: "run", leaseOwner: "worker", leaseFence: 1,
+      seenIds: [], singleMessage: true,
+    });
+    expect(tx.steeringMessage.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      take: 1,
+      where: expect.objectContaining({
+        message: expect.objectContaining({ threadId: "thread", branchId: "current" }),
+      }),
+      orderBy: [{ message: { seq: "asc" } }, { id: "asc" }],
+    }));
+  });
+
   const group = (fromAddress: string) => ({
     kind: "channel_message",
     provider: "telegram",

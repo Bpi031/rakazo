@@ -18,6 +18,46 @@ Pass `--rost-source` for the optional host and skill discovery checks. The
 copy of the pre-rewrite gateway for offline replay; it is not installed or
 used as an automatic fallback.
 
+## Updating Rakazo or Codex
+
+The [compatibility workflow](../../../.github/workflows/rakazo-compatibility.yml)
+runs the offline checks on pull requests and pushes to main. It installs the
+CLI from the managed runtime pin, never from a moving latest tag. No provider
+credential, tenant, solver or deployment is needed. To reproduce from a
+full-history Rakazo checkout with dependencies and Prisma client installed,
+no `.env`, Python 3.13 with jsonschema, and the pinned Codex binary:
+
+```sh
+ROST_TEST_LOOPBACK_TLS=1 ROST_TEST_LOOPBACK_PROXY=1 \
+  python3.13 tools/run_azure_local_checks.py --worker-checkout . \
+  --codex /path/to/codex --out /tmp/rakazo-compatibility-new
+```
+
+Use a new output directory. Start with `report.json`, then the named local
+log. The worker fixtures cover the 180/300-second stall, follow-up ordering,
+ambiguous acknowledgements, image handling, tool completion and errors.
+The CLI fixtures use synthetic data and loopback endpoints, including a
+real app-server turn that checks a PNG larger than 1 MB byte-for-byte. These checks
+do not qualify an installed image or a live provider.
+
+1. Edit the worker in the root Rakazo packages, not a second adapter patch.
+   For integrated previews, `PREVIEW_GATEWAY_RUNTIME_SOURCES` in
+   [prepare.py](prepare.py) lists the files to copy and their **destination**
+   digests after the CNL patch. Do not refresh those hashes for normal edits.
+   When changing the pinned integration, review upstream changes first, then
+   update the reviewed preimages. The packaging fixture reconstructs the
+   destination from Git and verifies both fresh and frozen builds. Gateway-only
+   refreshes retain the installed computer's protocol pin.
+2. For a proposed CLI upgrade, run
+   `python3.13 tools/check_codex_protocol.py --codex /path/to/new/codex --candidate-dir /tmp/codex-proposal`.
+   A different version or schema exits nonzero by design. Compare the new
+   directory with `protocol/`, review the changed fields and update the
+   adapter, fixtures, version pins and reviewed schemas together. Never use
+   the proposed output as an automatic replacement for the baseline.
+3. Rerun the offline checks. A protocol mismatch blocks dependent CLI tests;
+   independent worker and gateway regressions still run. Preserve a synthetic
+   replay for each new incident; do not include tenant transcripts or files.
+
 ## Protocol regression boundaries
 
 - The normal Rakazo Codex worker and the pinned preview build share one

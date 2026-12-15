@@ -65,12 +65,14 @@ GUARDED_REFERENCE_PREFIX = 'rost-guarded-responses-ref-v1.'
 INLINE_REPLAY_BYTES = 65536
 INLINE_TOKEN_CHARS = 90000
 CONTINUATION_HISTORY_BYTES = 8 * 1024**2
-IMAGE_BYTES_LIMIT = 1_000_000
+# Bound the whole JSON document, including base64. Ordinary context limits still
+# apply to everything except validated inline media on a qualified route.
+SESSION_WIRE_BYTES = 32 * 1024**2
 
 
 def guarded_runtime_profile():
     return {"deadlines": asdict(GUARDED_LIMITS), "totalSeconds": UPSTREAM_TIMEOUT,
-            "pacingSeconds": MIN_INTERVAL, "bodyBytes": MAX_BODY, "imageBytes": IMAGE_BYTES_LIMIT,
+            "pacingSeconds": MIN_INTERVAL, "bodyBytes": MAX_BODY, "wireBytes": SESSION_WIRE_BYTES,
             "defaultOutputTokens": MAX_OUTPUT, "streamBytes": STREAM_REPLY_LIMIT,
             "heldBytes": FRAMED_REPLY_LIMIT, "continuationHistoryBytes": CONTINUATION_HISTORY_BYTES}
 
@@ -89,9 +91,10 @@ UPSTREAM_ERRORS = {
 
 
 class InferenceContextBytes(ValueError):
-    def __init__(self, size):
+    def __init__(self, size, limit=None):
         super().__init__("input allowance exceeds cap")
         self.size = size
+        self.limit = MAX_BODY if limit is None else limit
 
 
 class InferenceRequestError(ValueError):
@@ -132,7 +135,7 @@ def capture_request_failure(error, phase, receipt, started, http_status=None, *,
         record['reason'] = upstream_reason
         if error is None: record['category'] = 'provider_response_rejected'
     if isinstance(error, InferenceContextBytes):
-        record.update(reason="context_bytes", limit_bytes=MAX_BODY)
+        record.update(reason="context_bytes", limit_bytes=error.limit)
         if 0 < error.size <= 2**31 - 1: record["declared_bytes"] = error.size
     if isinstance(error, InferenceQuotaDenied):
         record.update(category="budget_rejected", reason=error.reason, used=error.used,
@@ -469,8 +472,8 @@ def capture_history_shape(body):
 
 def check_responses_images(body, accepts_images, *, accepts_tool_images=None):
     items = body.get('input')
-    if not isinstance(items, list): return
-    remaining = IMAGE_BYTES_LIMIT
+    if not isinstance(items, list): return 0
+    media_bytes = 0
     for item in items:
         # Inspect protocol content, not JSON inside tool arguments or opaque continuations.
         kind = item.get('type', 'message')
@@ -489,12 +492,20 @@ def check_responses_images(body, accepts_images, *, accepts_tool_images=None):
                 raise InferenceImageError(reason, 'Images are not approved for this route')
             if not tool_output and (kind != 'message' or item.get('role') != 'user'):
                 raise InferenceImageError('image_input', 'Only users and tool results can supply images')
-            _, size = inline_image(part, remaining, responses=True)
-            remaining -= size
+            inline_image(part, responses=True)
+            media_bytes += len(part['image_url'])
+    return media_bytes
 
 
 def requesty_chat_request(body, *, accepts_images=False):
-    return convert_chat_request(body, accepts_images=accepts_images, image_bytes_limit=IMAGE_BYTES_LIMIT)
+    return convert_chat_request(body, accepts_images=accepts_images)
+
+
+def chat_media_bytes(translated):
+    # Count only URLs emitted by the validating translator, never substrings in text or tool JSON.
+    return sum(len(part['image_url']['url']) for message in translated['messages']
+               if message['role'] == 'user' and isinstance(message.get('content'), list)
+               for part in message['content'] if part.get('type') == 'image_url')
 
 
 def capture_chat_shape(document):
@@ -939,12 +950,13 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                 if self.headers.get("Transfer-Encoding") or self.headers.get("Content-Encoding"): raise ValueError("unqualified encoding")
                 request_reason = "request_length"
                 size = int(self.headers.get("Content-Length", "0"))
-                if size > MAX_BODY: raise InferenceContextBytes(size)
+                if size > SESSION_WIRE_BYTES: raise InferenceContextBytes(size, SESSION_WIRE_BYTES)
                 if size <= 0: raise ValueError("invalid request body length")
                 request_reason = "capability_rejected"
                 token = self.headers.get("Authorization", "")
                 if not token.startswith("Bearer "): raise ValueError("missing capability")
                 if self.path == "/v1/budget":
+                    if size > MAX_BODY: raise InferenceContextBytes(size)
                     scope = capability(token[7:], key, purpose="budget")
                     request_reason = "ledger_unavailable"
                     value = ledger.view(scope, [contract.model if contract else name
@@ -958,6 +970,10 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                 request_reason = "route_unavailable"
                 row, contract = active[scope["model"]]
                 guarded = contract is not None
+                accepts_images = 'image' in row.get('input_modalities', ['text'])
+                media_enabled = (contract.user_images or contract.tool_images) if guarded else accepts_images
+                if size > MAX_BODY and not media_enabled:
+                    raise InferenceContextBytes(size)
                 request_reason = "request_truncated"
                 raw = self.rfile.read(size)
                 if len(raw) != size: raise ValueError("incomplete body")
@@ -977,21 +993,25 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                 buffered = not guarded and (chat or native_allowed is not None or
                     row.get("buffered_responses", False) and body.get("stream") is True)
                 if buffered: body = {**body, "stream": False}
-                accepts_images = 'image' in row.get('input_modalities', ['text'])
                 if chat:
                     request_reason = "chat_history"
                     request_body = requesty_chat_request(body, accepts_images=accepts_images)
+                    media_bytes = chat_media_bytes(request_body)
                 else:
                     request_reason = "responses_images"
                     if contract:
-                        check_responses_images(body, contract.user_images, accepts_tool_images=contract.tool_images)
+                        media_bytes = check_responses_images(body, contract.user_images, accepts_tool_images=contract.tool_images)
                     else:
-                        check_responses_images(body, accepts_images)
+                        media_bytes = check_responses_images(body, accepts_images)
                     request_body = body
+                if size - media_bytes > MAX_BODY:
+                    raise InferenceContextBytes(size - media_bytes)
                 request_reason = "request_serialization"
                 upstream_bytes = json.dumps(request_body, allow_nan=False).encode()
-                if chat and len(upstream_bytes) > CONTINUATION_HISTORY_BYTES:
-                    raise InferenceResponseError('continuation_history_limit', size=len(upstream_bytes),
+                if len(upstream_bytes) > SESSION_WIRE_BYTES:
+                    raise InferenceContextBytes(len(upstream_bytes), SESSION_WIRE_BYTES)
+                if chat and len(upstream_bytes) - media_bytes > CONTINUATION_HISTORY_BYTES:
+                    raise InferenceResponseError('continuation_history_limit', size=len(upstream_bytes) - media_bytes,
                                                  limit=CONTINUATION_HISTORY_BYTES)
                 request_reason = "ledger_unavailable"
                 if contract:

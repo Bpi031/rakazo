@@ -21,7 +21,7 @@ def gemini_chat_model(model):
     return model.startswith(('vertex/gemini-', 'google/gemini-'))
 
 
-def requesty_chat_request(body, *, accepts_images, image_bytes_limit):
+def requesty_chat_request(body, *, accepts_images):
     """Translate approved Responses inputs, retaining complete assistant batches."""
     text = body.get('text')
     if text is not None and not isinstance(text, dict):
@@ -44,11 +44,9 @@ def requesty_chat_request(body, *, accepts_images, image_bytes_limit):
     gemini = gemini_chat_model(body['model'])
     pending = set(); seen_calls = set(); calls = []; texts = []; original = None
     tool_order = []; tool_results = {}; tool_image_parts = []
-    image_bytes = 0
     tool_image_number = 0
 
     def image_content(value, kinds):
-        nonlocal image_bytes
         if not isinstance(value, list) or not any(isinstance(p, dict) and p.get('type') == 'input_image' for p in value):
             return chat_text(value)
         if not accepts_images:
@@ -56,9 +54,7 @@ def requesty_chat_request(body, *, accepts_images, image_bytes_limit):
         parts = []
         for part in value:
             if isinstance(part, dict) and part.get('type') == 'input_image':
-                sent, size = inline_image(part, image_bytes_limit - image_bytes)
-                image_bytes += size
-                parts.append(sent)
+                parts.append(inline_image(part))
             else:
                 parts.append({'type': 'text', 'text': chat_text([part], kinds)})
         return parts

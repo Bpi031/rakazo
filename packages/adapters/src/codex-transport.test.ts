@@ -71,6 +71,34 @@ it.each([
   },
 );
 
+it("passes multi-megabyte images in both directions without enlarging the text budget", async () => {
+  const url = "data:image/png;base64," + Buffer.concat([
+    Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(2 * 1024 ** 2),
+  ]).toString("base64");
+  const input = [{ type: "image", url }];
+  const echo = { method: "item/started", params: { item: { type: "userMessage", content: input } } };
+  const fetcher = vi.fn(async (address: string, init: RequestInit) => {
+    if (init.method === "GET")
+      return Response.json({ events: [{ sequence: 1, message: echo }], closed: true });
+    if (address.endsWith("/agent-sessions")) return Response.json({ id: "a".repeat(36) });
+    return Response.json({ ok: true });
+  });
+  const session = await openFixture(fetcher as typeof fetch);
+  try {
+    await session.send({ id: 1, method: "turn/start", params: { input } });
+    await session.send({ id: 2, result: { contentItems: [{ type: "inputImage", imageUrl: url }] } });
+    await expect(session.send({ id: 3, method: "turn/start", params: {
+      input: [...input, { type: "text", text: "x".repeat(1024 ** 2) }],
+    } })).rejects.toThrow("ROST_RUNTIME_INPUT_FRAME_LIMIT");
+    const seen = [];
+    for await (const event of session.messages) seen.push(event);
+    expect(seen).toEqual([echo]);
+    expect(fetcher.mock.calls.map(([, init]) => init.method)).toEqual(["POST", "POST", "POST", "GET"]);
+  } finally {
+    await session.close();
+  }
+});
+
 it("keeps the same session until a model reply arrives after the old idle limit", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   const config = "https://provider.invalid/v1";

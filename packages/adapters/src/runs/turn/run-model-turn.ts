@@ -513,6 +513,7 @@ async function modelTurnRequest(
         {
           messageId: currentTurnMessage?.id,
           hasImages: Boolean(currentTurnImages?.length),
+          managedCodex: managed,
           computerMode: ctx.computer.mode,
           resumeAnswerReplyContexts,
         },
