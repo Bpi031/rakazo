@@ -4,7 +4,7 @@ from contextlib import closing
 import base64
 import hashlib
 import hmac
-from http.client import IncompleteRead
+from http.client import HTTPMessage, IncompleteRead
 import importlib.util
 import io
 import json
@@ -2113,6 +2113,50 @@ class AzureDeploymentTests(unittest.TestCase):
         self.assertEqual(json.loads(handler.wfile.getvalue())["error"]["code"], "INFERENCE_REQUEST_AUTH")
         view = ledger.view(self.scope, ["deployment"], now=1000)["models"][0]
         self.assertEqual((view["calls"], view["outputReserved"]), (1, 0))
+
+    def test_busy_gateway_discards_only_the_upload_and_frames_429_before_reservation(self):
+        ledger = gateway.Ledger(self.root / "busy.sqlite")
+        full = gateway.threading.BoundedSemaphore(0)
+        with patch.object(gateway.threading, "BoundedSemaphore", return_value=full):
+            handler = self.request_handler(ledger, self.scope)
+        data = json.dumps({"input": large_png_url()}).encode()
+        handler.headers = HTTPMessage()
+        handler.headers["Content-Length"] = str(len(data))
+        handler.rfile = io.BytesIO(data + b"next")
+        handler.connection = Mock()
+        handler.connection.gettimeout.return_value = 15
+        handler.do_POST()
+        self.assertEqual(handler.statuses, [429])
+        self.assertEqual(handler.rfile.read(), b"next")
+        self.assertTrue(handler.close_connection)
+        handler.connection.settimeout.assert_called_with(15)
+        body = handler.wfile.getvalue()
+        self.assertEqual(handler.response_headers["Content-Length"], str(len(body)))
+        self.assertEqual(json.loads(body)["error"]["code"], "INFERENCE_COOLDOWN")
+        self.assertNotIn("X-Rost-Inference-Request-Id", handler.response_headers)
+        self.assertEqual(ledger.view(self.scope, ["deployment"])["models"][0]["calls"], 0)
+
+    def test_busy_upload_deadline_is_not_renewed_by_slow_reads(self):
+        headers = HTTPMessage()
+        headers["Content-Length"] = "1000000"
+        request = SimpleNamespace(headers=headers, connection=Mock(), rfile=Mock())
+        request.rfile.read1.return_value = b"x"
+        with patch.object(gateway.time, "monotonic", side_effect=[0, 0.01, gateway.OVERLOAD_DRAIN_SECONDS]):
+            gateway.discard_busy_upload(request)
+        request.rfile.read1.assert_called_once_with(64 * 1024)
+        request.connection.settimeout.assert_called_with(request.connection.gettimeout.return_value)
+
+    def test_busy_upload_skips_unbounded_or_ambiguous_bodies(self):
+        size = ("Content-Length", "128")
+        for fields in ((), (size, size), (size, ("Transfer-Encoding", "chunked")),
+                       (size, ("Expect", "100-continue")), (("Content-Length", str(gateway.SESSION_WIRE_BYTES + 1)),)):
+            with self.subTest(fields=fields):
+                headers = HTTPMessage()
+                for name, value in fields:
+                    headers[name] = value
+                request = SimpleNamespace(headers=headers, rfile=io.BytesIO(b"data"))
+                gateway.discard_busy_upload(request)
+                self.assertEqual(request.rfile.tell(), 0)
 
     def test_upstream_rate_limit_preserves_cooldown_without_leaking_its_body(self):
         ledger = gateway.Ledger(self.root / "limit.sqlite")

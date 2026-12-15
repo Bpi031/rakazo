@@ -68,6 +68,37 @@ CONTINUATION_HISTORY_BYTES = 8 * 1024**2
 # Bound the whole JSON document, including base64. Ordinary context limits still
 # apply to everything except validated inline media on a qualified route.
 SESSION_WIRE_BYTES = 32 * 1024**2
+OVERLOAD_DRAIN_SECONDS = 0.5
+
+
+def discard_busy_upload(request):
+    # Closing a socket with unread POST data can reset the connection before
+    # the client receives the 429. Don't parse the upload or wait for a slot.
+    lengths = request.headers.get_all("Content-Length", [])
+    if ("Transfer-Encoding" in request.headers or "Expect" in request.headers
+            or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,10}", lengths[0])):
+        return
+    remaining = int(lengths[0])
+    if not 0 < remaining <= SESSION_WIRE_BYTES:
+        return
+    previous = request.connection.gettimeout()
+    deadline = time.monotonic() + OVERLOAD_DRAIN_SECONDS
+    try:
+        while remaining:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            request.connection.settimeout(left)
+            # One underlying read per iteration keeps the absolute deadline
+            # effective even if the client sends a few bytes at a time.
+            chunk = request.rfile.read1(min(remaining, 64 * 1024))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+    except TimeoutError:
+        pass
+    finally:
+        request.connection.settimeout(previous)
 
 
 def guarded_runtime_profile():
@@ -882,29 +913,34 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
         protocol_version = "HTTP/1.0"
         def log_message(self, *_args): pass
         def error(self, status, retry_after=None, response_reason=None, public_error=None):
-            self.send_response(status); self.send_header("Content-Type", "application/json")
-            if getattr(self, "inference_request_id", None):
-                self.send_header("X-Rost-Inference-Request-Id", self.inference_request_id)
-            if retry_after is not None: self.send_header("Retry-After", str(retry_after))
-            self.end_headers()
             if public_error:
                 code, message = public_error
-                self.wfile.write(json.dumps({"error": {"message": f"{code}: {message}",
-                                                       "type": "gateway_error", "code": code}}).encode())
+                body = json.dumps({"error": {"message": f"{code}: {message}",
+                                             "type": "gateway_error", "code": code}}).encode()
             elif response_reason in InferenceResponseError.reasons:
                 code, message = response_error_details(response_reason)
                 # Codex forwards this message but can discard the separate error code.
-                self.wfile.write(json.dumps({"error": {"message": f"{code}: {message}", "type": "invalid_response_error",
-                                                       "code": code}}).encode())
+                body = json.dumps({"error": {"message": f"{code}: {message}", "type": "invalid_response_error",
+                                             "code": code}}).encode()
             elif status == 429:
-                self.wfile.write(b'{"error":{"message":"Inference quota cooldown; wait before retrying.","type":"rate_limit_error","code":"INFERENCE_COOLDOWN"}}')
+                body = b'{"error":{"message":"Inference quota cooldown; wait before retrying.","type":"rate_limit_error","code":"INFERENCE_COOLDOWN"}}'
             elif status == 503:
-                self.wfile.write(b'{"error":{"message":"Inference service temporarily unavailable; check owned jobs before retrying.","type":"server_error","code":"INFERENCE_UNAVAILABLE"}}')
+                body = b'{"error":{"message":"Inference service temporarily unavailable; check owned jobs before retrying.","type":"server_error","code":"INFERENCE_UNAVAILABLE"}}'
             elif status == 402:
-                self.wfile.write(b'{"error":{"message":"Inference credits or spending limits rejected this request; operator review required. No job retry was made.","type":"billing_error","code":"INFERENCE_CREDITS"}}')
+                body = b'{"error":{"message":"Inference credits or spending limits rejected this request; operator review required. No job retry was made.","type":"billing_error","code":"INFERENCE_CREDITS"}}'
             elif status == 413:
-                self.wfile.write(b'{"error":{"message":"Inference context length exceeds the request byte limit. Use a shorter follow-up and check any existing Rost job before retrying.","type":"invalid_request_error","code":"INFERENCE_CONTEXT_BYTES"}}')
-            else: self.wfile.write(b'{"error":"Inference route unavailable or allowance denied"}')
+                body = b'{"error":{"message":"Inference context length exceeds the request byte limit. Use a shorter follow-up and check any existing Rost job before retrying.","type":"invalid_request_error","code":"INFERENCE_CONTEXT_BYTES"}}'
+            else: body = b'{"error":"Inference route unavailable or allowance denied"}'
+            self.send_response(status); self.send_header("Content-Type", "application/json")
+            if getattr(self, "inference_request_id", None):
+                # Keep receipt-bearing errors EOF-delimited: the terminal
+                # receipt is persisted in do_POST's finally block before close.
+                self.send_header("X-Rost-Inference-Request-Id", self.inference_request_id)
+            else:
+                self.send_header("Content-Length", str(len(body)))
+            if retry_after is not None: self.send_header("Retry-After", str(retry_after))
+            self.end_headers()
+            self.wfile.write(body)
         def upstream_error(self, reason, headers=None):
             status, code, message = UPSTREAM_ERRORS[reason]
             retry = retry_after_seconds(headers) if reason in ('rate_limit', 'unavailable', 'timeout') else None
@@ -937,7 +973,14 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
             self.send_response(200); self.end_headers(); self.wfile.write(b'{"ok":true}')
         def do_POST(self):
             if self.path not in ("/v1/responses", "/v1/budget"): return self.error(404)
-            if not slots.acquire(blocking=False): return self.error(429)
+            if not slots.acquire(blocking=False):
+                self.close_connection = True
+                try:
+                    discard_busy_upload(self)
+                    self.error(429)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
             sent = False; receipt = None; scope = {}; phase = "request"; started = time.monotonic()
             outcome, terminal_error = "outcome_unknown", None
             usage_settlement = None
