@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { BackgroundJob } from "@rakazo/adapter-kit";
-import { APP_CONNECTION_FOLLOW_UP_NONCE_PREFIX } from "@rakazo/core";
+import { APP_CONNECTION_FOLLOW_UP_NONCE_PREFIX, ROSTER_RUN_NONCE_PREFIX } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import {
   asSystem,
@@ -170,7 +170,7 @@ describePostgres("queued turns share a chat one at a time (PostgreSQL)", () => {
     }
   });
 
-  it.each(["routine", "bot_message", "follow_up"])(
+  it.each(["routine", "bot_message", "follow_up", "timed_roster"])(
     "waits for the chat's working run, then starts a %s run when that run lets go",
     async (trigger) => {
       const working = await createRun({
@@ -179,10 +179,14 @@ describePostgres("queued turns share a chat one at a time (PostgreSQL)", () => {
         startedAt: new Date(),
       });
       const waiting = await createRun({
-        trigger,
+        trigger: trigger === "timed_roster" ? "follow_up" : trigger,
         status: "queued",
         clientNonce:
-          trigger === "follow_up" ? `${APP_CONNECTION_FOLLOW_UP_NONCE_PREFIX}card` : undefined,
+          trigger === "follow_up"
+            ? `${APP_CONNECTION_FOLLOW_UP_NONCE_PREFIX}card`
+            : trigger === "timed_roster"
+              ? `${ROSTER_RUN_NONCE_PREFIX}card`
+              : undefined,
       });
 
       expect(await claimRun(deps, waiting, "worker-2")).toBeUndefined();

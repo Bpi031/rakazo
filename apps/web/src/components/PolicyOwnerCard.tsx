@@ -35,6 +35,7 @@ type CurrentReview = ReviewIdentity & {
   };
 };
 type Review = CurrentReview | (ReviewIdentity & { historical: true; recordedStatus: string });
+class RosterBusyError extends Error {}
 async function api(path: string, body?: unknown, spaceId?: string | null) {
   const response = await fetch("/api/policy-workflow/" + path, {
     method: body ? "POST" : "GET",
@@ -42,6 +43,8 @@ async function api(path: string, body?: unknown, spaceId?: string | null) {
     headers: withSpaceHeaders(body ? { "content-type": "application/json" } : {}, spaceId),
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
+  if (path === "run" && response.status === 409 && (await response.json()).code === "ROSTER_BUSY")
+    throw new RosterBusyError();
   if (!response.ok) throw new Error("Review unavailable or changed");
   return response.json();
 }
@@ -51,7 +54,7 @@ export function PolicyOwnerCard({ botId, reviewId }: { botId: string; reviewId: 
   const [error, setError] = useState("");
   const [continued, setContinued] = useState(false);
   const [duration, setDuration] = useState("");
-  const [queued, setQueued] = useState(false);
+  const [queued, setQueued] = useState<false | "waiting" | "requested">(false);
   const requestId = useRef<string | null>(null);
   const durationId = useId();
   const minutes = Number(duration);
@@ -92,31 +95,46 @@ export function PolicyOwnerCard({ botId, reviewId }: { botId: string; reviewId: 
       text: "Policy approved. Continue the existing request.",
     });
   }
-  async function queueRun(current: CurrentReview, space: string | null) {
+  async function queueRun(current: CurrentReview, space: string | null, approve: boolean) {
     requestId.current ??= crypto.randomUUID();
     const nonce = requestId.current;
     const response = await api(
       "run",
-      { id: reviewId, botId, digest: current.digest, minutes, requestId: nonce },
+      {
+        id: reviewId,
+        botId,
+        digest: current.digest,
+        minutes,
+        requestId: nonce,
+        ...(approve ? { approve: { confirmed: true } } : {}),
+      },
       space,
     );
     if (response.id !== reviewId || response.requestId !== nonce || response.queued !== true)
       throw new Error("Run request not confirmed");
+    if (approve && (response.digest !== current.digest || response.status !== "approved"))
+      throw new Error("Approval not confirmed");
+    return response.waiting === true ? "waiting" : "requested";
   }
-  function requestRun(current: CurrentReview) {
-    if (busy || !current.timedRunAvailable || !validDuration) return;
+  function requestRun(current: CurrentReview, approve = false) {
+    if (busy || !current.timedRunAvailable || !validDuration || (approve && !confirmed)) return;
     write.run(async (scope) => {
       setError("");
       try {
-        await queueRun(current, scope.spaceId);
+        const state = await queueRun(current, scope.spaceId, approve);
         if (scope.isCurrent()) {
-          setQueued(true);
+          if (approve) setReview({ ...current, status: "approved", expiresAt: null });
+          setQueued(state);
           setDuration("");
           requestId.current = null;
         }
-      } catch {
+      } catch (error) {
         if (scope.isCurrent())
-          setError("Run not confirmed. Check the existing run before retrying.");
+          setError(
+            error instanceof RosterBusyError
+              ? "Another request or roster job is active. No new run was queued."
+              : "Request not confirmed. Check the review and existing run before retrying.",
+          );
       }
     });
   }
@@ -124,7 +142,7 @@ export function PolicyOwnerCard({ botId, reviewId }: { botId: string; reviewId: 
     if (!review || review.historical || busy || !confirmed) return;
     const withRun =
       decision === "approve" && !approveOnly && review.timedRunAvailable && duration !== "";
-    if (withRun && !validDuration) return;
+    if (withRun) return requestRun(review, true);
     write.run(async (scope, client) => {
       setError("");
       try {
@@ -140,22 +158,14 @@ export function PolicyOwnerCard({ botId, reviewId }: { botId: string; reviewId: 
         setReview({ ...review, status });
         if (decision === "approve" && !approveOnly) {
           try {
-            if (withRun) await queueRun(review, scope.spaceId);
-            else await continueInChat(client);
+            await continueInChat(client);
             if (scope.isCurrent()) {
               setContinued(true);
-              if (withRun) {
-                setQueued(true);
-                setDuration("");
-                requestId.current = null;
-              }
             }
           } catch {
             if (scope.isCurrent())
               setError(
-                withRun
-                  ? "Approval recorded. Run not confirmed. Check the existing run before retrying."
-                  : "Approval recorded. Continuation not confirmed; check chat or use Continue in chat.",
+                "Approval recorded. Continuation not confirmed; check chat or use Continue in chat.",
               );
           }
         }
@@ -272,7 +282,11 @@ export function PolicyOwnerCard({ botId, reviewId }: { botId: string; reviewId: 
             </Button>
             {queued && (
               <span role="status">
-                <Trans>Run requested</Trans>
+                {queued === "waiting" ? (
+                  <Trans>Queued behind the current reply</Trans>
+                ) : (
+                  <Trans>Run requested</Trans>
+                )}
               </span>
             )}
           </div>

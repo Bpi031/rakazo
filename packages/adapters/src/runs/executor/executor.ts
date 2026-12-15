@@ -1,11 +1,12 @@
 import { DEFAULT_CONTEXT_STRATEGY } from "@rakazo/adapter-kit";
-import { queuedProtectedInputAnswer } from "@rakazo/core";
+import { isTimedRosterRun, queuedProtectedInputAnswer } from "@rakazo/core";
 import type { ThreadEvents } from "@rakazo/db";
 import { retryWhileDatabaseUnavailable } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
 import { createBrowserProvider } from "../../browser/browser-provider-factory.js";
 import { createMediaGenerationProvider } from "../../media/media-generation-factory.js";
 import { createPaidServiceProvider } from "../../payments/paid-services-factory.js";
+import { PolicyWorkflow } from "../../policy/policy-workflow.js";
 import { promptTaskCallback } from "../../tasks/task-callbacks.js";
 import { teamMessagingEnabled } from "../../teams/team-policy.js";
 import { memberScope, TeamMembershipError } from "../../teams/team-storage.js";
@@ -25,7 +26,11 @@ import {
   holdRun,
   releaseRunHold,
 } from "../lifecycle/run-attempt.js";
-import { retryRunSetup, runEndedForThisWorker } from "../lifecycle/run-lifecycle.js";
+import {
+  failRunBeforeTurn,
+  retryRunSetup,
+  runEndedForThisWorker,
+} from "../lifecycle/run-lifecycle.js";
 import { resolveConnectedRunModel, resolveRunModel } from "../turn/run-model.js";
 import { runModelTurn } from "../turn/run-model-turn.js";
 import { wakeRun } from "../wakeups/wake-run.js";
@@ -132,6 +137,19 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
         onRunStarted?.();
         hold.dispatchHandedOff = Boolean(onRunStarted);
         if (hold.setupFailure) throw hold.setupFailure.error;
+        if (!run.startedAt && isTimedRosterRun(run)) {
+          const ok = await new PolicyWorkflow(hold.deps).verifyQueuedRun(run);
+          if (!ok) {
+            await failRunBeforeTurn(
+              hold.deps,
+              run,
+              "",
+              { attemptId: hold.attempt.id, workerId, fence: hold.fence },
+              "Roster request stopped. Check the current policy, pending questions and any existing job before retrying.",
+            );
+            return;
+          }
+        }
         const turn = await assembleRunTurn(services, hold);
         if (!turn) return;
         enteredModelTurn = true;

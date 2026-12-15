@@ -77,6 +77,7 @@ function database() {
       },
     },
     run: {
+      findFirst: vi.fn(async (): Promise<unknown> => null),
       findUniqueOrThrow: async () => ({
         status: "running",
         trigger: "user",
@@ -140,7 +141,24 @@ it("authorizes a timed run only against the live exact source receipt for that b
     requestId: "c15af216-c1f7-4900-a319-3409daa07891",
   };
   await expect(service.prepareRosterRun(actor, request)).rejects.toThrow(/review/i);
+  const pending = await service.prepareRosterRun(actor, {
+    ...request,
+    approve: { confirmed: true },
+  });
+  expect(pending.recordApproval).toBeTypeOf("function");
+  expect(row?.status).toBe("pending");
   await service.decide(actor, id, digest, "approve");
+  db.routine = { findFirst: async () => null };
+  const queued = {
+    ...actor,
+    botId: "b",
+    threadId: "t",
+    clientNonce: `roster-timed:${id}:${digest}:10:${request.requestId}`,
+  } as unknown as Parameters<PolicyWorkflow["verifyQueuedRun"]>[0];
+  await expect(service.verifyQueuedRun(queued)).resolves.toBe(true);
+  db.routine = { findFirst: async () => ({ id: "new-watch" }) };
+  await expect(service.verifyQueuedRun(queued)).resolves.toBe(false);
+  db.routine = { findFirst: async () => null };
   await expect(service.prepareRosterRun(actor, request)).resolves.toMatchObject({
     policy: input.policy,
     workingDirectory: input.workingDirectory,
@@ -151,6 +169,7 @@ it("authorizes a timed run only against the live exact source receipt for that b
     service.prepareRosterRun(actor, { ...request, digest: "0".repeat(64) }),
   ).rejects.toThrow();
   snapshot.inputs.push({ sha256: "2".repeat(64) });
+  await expect(service.verifyQueuedRun(queued)).resolves.toBe(false);
   await expect(service.prepareRosterRun(actor, request)).rejects.toThrow(/review/i);
 });
 beforeEach(() => {

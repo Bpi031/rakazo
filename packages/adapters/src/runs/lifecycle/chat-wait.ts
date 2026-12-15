@@ -1,7 +1,9 @@
 import {
   APP_CONNECTION_FOLLOW_UP_NONCE_PREFIX,
   isAppConnectionFollowUp,
+  isTimedRosterRun,
   QUEUE_HOLDING_RUN_STATUSES,
+  ROSTER_RUN_NONCE_PREFIX,
 } from "@rakazo/core";
 import type { Prisma } from "@rakazo/db";
 import { HOLDS_CHAT, handQueuedRunToWorkingRun } from "@rakazo/db";
@@ -31,7 +33,11 @@ interface ChatWaitingRun {
 }
 
 function waitsForChat(run: Pick<ChatWaitingRun, "trigger" | "clientNonce">) {
-  return CHAT_WAITING_TRIGGERS.includes(run.trigger) || isAppConnectionFollowUp(run);
+  return (
+    CHAT_WAITING_TRIGGERS.includes(run.trigger) ||
+    isAppConnectionFollowUp(run) ||
+    isTimedRosterRun(run)
+  );
 }
 
 /**
@@ -158,6 +164,10 @@ export async function startRunsWaitingOnChat(
           // The active turn can finish before the follow-up has recorded its wait.
           trigger: "follow_up",
           clientNonce: { startsWith: APP_CONNECTION_FOLLOW_UP_NONCE_PREFIX },
+        },
+        {
+          trigger: "follow_up",
+          clientNonce: { startsWith: ROSTER_RUN_NONCE_PREFIX },
         },
       ],
       // A retry, or a run backing off after a failed attempt, keeps its own delay.

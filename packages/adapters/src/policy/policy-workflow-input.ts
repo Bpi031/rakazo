@@ -106,4 +106,5 @@ export const rosterRunRequest = z.strictObject({
   botId: z.string().min(1).max(100),
   minutes: z.number().int().min(1).max(1440),
   requestId: z.uuid(),
+  approve: z.strictObject({ confirmed: z.literal(true) }).optional(),
 });

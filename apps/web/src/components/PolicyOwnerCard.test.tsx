@@ -101,16 +101,26 @@ async function enterMinutes(value: string) {
 function acceptRun(url: Parameters<typeof fetch>[0], request?: RequestInit) {
   expect(url).toBe("/api/policy-workflow/run");
   const body = JSON.parse(String(request?.body));
-  return Promise.resolve(Response.json({ id: row.id, requestId: body.requestId, queued: true }));
+  return Promise.resolve(
+    Response.json({
+      id: row.id,
+      digest: row.digest,
+      status: "approved",
+      requestId: body.requestId,
+      queued: true,
+    }),
+  );
 }
 it("records approval and requests the selected duration without a second chat question", async () => {
   fetcher.mockResolvedValueOnce(timed());
   await render();
   await confirm();
   await enterMinutes("60");
-  fetcher.mockResolvedValueOnce(reply("approved")).mockImplementationOnce(acceptRun);
+  fetcher.mockImplementationOnce(acceptRun);
   await act(async () => button("Approve and run").click());
-  expect(JSON.parse(String(fetcher.mock.calls[2]?.[1]?.body))).toMatchObject({
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body))).toMatchObject({
+    approve: { confirmed: true },
     botId: row.botId,
     id: row.id,
     digest: row.digest,
@@ -118,6 +128,29 @@ it("records approval and requests the selected duration without a second chat qu
   });
   expect(rpc.threads.followUp).not.toHaveBeenCalled();
   expect(host.textContent).toContain("Run requested");
+});
+it("distinguishes a busy job from a queued approval and keeps the chosen duration", async () => {
+  fetcher.mockResolvedValueOnce(timed());
+  await render();
+  await confirm();
+  await enterMinutes("15");
+  fetcher.mockResolvedValueOnce(Response.json({ code: "ROSTER_BUSY" }, { status: 409 }));
+  await act(async () => button("Approve and run").click());
+  expect(host.textContent).toContain("No new run was queued");
+  expect(host.textContent).not.toContain("Policy change recorded");
+  fetcher.mockImplementationOnce(async (_, req) =>
+    Response.json({
+      id: row.id,
+      digest: row.digest,
+      status: "approved",
+      requestId: JSON.parse(String(req?.body)).requestId,
+      queued: true,
+      waiting: true,
+    }),
+  );
+  await act(async () => button("Approve and run").click());
+  expect(host.textContent).toContain("Queued behind the current reply");
+  expect(fetcher.mock.calls[2]?.[1]?.body).toEqual(fetcher.mock.calls[1]?.[1]?.body);
 });
 it("can approve only, even with a duration entered, without resuming the agent", async () => {
   fetcher.mockResolvedValueOnce(timed());

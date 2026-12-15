@@ -9,8 +9,14 @@ import { readRostConflictStatus } from "../rost-conflict-status.js";
 import { managerRole, teamDigest } from "../teams/team-policy.js";
 import { memberScope } from "../teams/team-storage.js";
 import { PolicyFileRejection, policyFileRejection } from "./policy-file-rejection.js";
-import type { rosterRunRequest } from "./policy-workflow-input.js";
-import { cwd, hex, name, policyWorkflowInput, relative } from "./policy-workflow-input.js";
+import {
+  cwd,
+  hex,
+  name,
+  policyWorkflowInput,
+  relative,
+  rosterRunRequest,
+} from "./policy-workflow-input.js";
 import { rosterInstructions } from "./roster-edit.prompt.js";
 import { changedRules, sameRuleSet } from "./rule-delta.js";
 import type { RuleTurn } from "./rule-intent.js";
@@ -215,21 +221,63 @@ export class PolicyWorkflow {
   }
   async prepareRosterRun(actor: Actor, input: z.infer<typeof rosterRunRequest>) {
     if (managerChatPolicy()) throw new Error("Policy review is disabled");
-    const { row, payload } = await this.load(actor, input.id);
+    const loaded = await this.load(actor, input.id);
+    const { row, payload } = loaded;
     if (
       row.botId !== input.botId ||
       row.digest !== input.digest ||
       payload.review.kind === "relaxation"
     )
       throw new Error("An exact native source review is required");
-    const current = await this.status(actor, input.id);
-    if (!current.policyApprovalGranted || !current.backgroundSupported)
+    const current = await this.checkedStatus(actor, input.id, loaded);
+    const approving = input.approve?.confirmed && current.status === "pending";
+    if (!approving && (!current.policyApprovalGranted || !current.backgroundSupported))
       throw new Error("Review the current source and inputs first");
     return {
+      reviewRunId: row.runId,
+      // Only a fresh send runs this callback. Replays have already committed both records.
+      recordApproval: approving ? this.decisionWriter(actor, loaded, "approve") : undefined,
       policy: current.policy,
       workingDirectory: current.workingDirectory,
       computerId: payload.review.computerId,
     };
+  }
+  /** Recheck after waiting: the authoring turn could have started a job or changed the draft. */
+  async verifyQueuedRun(run: Run) {
+    const [, id, digest, minutes, requestId] = (run.clientNonce ?? "").split(":");
+    const actor = { userId: run.userId, spaceId: run.spaceId, email: "", isDeploymentOwner: false };
+    try {
+      const input = rosterRunRequest.parse({
+        id,
+        digest,
+        minutes: Number(minutes),
+        requestId,
+        botId: run.botId,
+      });
+      await this.prepareRosterRun(actor, input);
+      const { threadId, botId } = run;
+      const pending = await this.deps.prisma.run.findFirst({
+        where: {
+          threadId,
+          botId,
+          id: { not: run.id },
+          status: { in: ["waiting_input", "waiting_takeover", "leased", "running"] },
+        },
+        select: { id: true },
+      });
+      if (pending) return false;
+      return !(await this.deps.prisma.routine.findFirst({
+        where: {
+          threadId,
+          botId,
+          active: true,
+          jobWatch: { path: ["schema"], equals: "rost/job-watch/v1" },
+        },
+        select: { id: true },
+      }));
+    } catch {
+      return false;
+    }
   }
   async status(actor: Actor, id: string) {
     return this.checkedStatus(actor, id, await this.load(actor, id));
@@ -316,7 +364,16 @@ export class PolicyWorkflow {
     )
       throw new Error("Review expired, stale or already decided");
     if (live.status !== "pending") return live;
-    await this.deps.prisma.$transaction(async (tx) => {
+    await this.deps.prisma.$transaction(this.decisionWriter(actor, initial, decision));
+    return this.status(actor, id);
+  }
+  private decisionWriter(
+    actor: Actor,
+    initial: Awaited<ReturnType<PolicyWorkflow["load"]>>,
+    decision: "approve" | "reject",
+  ) {
+    const { id, digest } = initial.row;
+    return async (tx: Prisma.TransactionClient) => {
       const { scope } = await this.owned(actor, initial.row.botId);
       const receipt = {
         schema: "rakazo/policy-owner-receipt/v1",
@@ -362,8 +419,7 @@ export class PolicyWorkflow {
           outcome: "recorded",
         },
       });
-    });
-    return this.status(actor, id);
+    };
   }
   async current(actor: Actor, botId: string, policy: string, workingDirectory: string) {
     await this.owned(actor, botId);
