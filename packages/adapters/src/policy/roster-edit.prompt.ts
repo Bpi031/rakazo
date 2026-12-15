@@ -1,0 +1,15 @@
+export const noteOnlyReminder =
+  "A note is not a policy revision. For a requested rule change, check the separate .rost draft (create it if missing) and submit a verified rule_change review. If the baseline or meaning is unclear, ask the manager. Do not start a solve.";
+
+export const pendingEditReminder =
+  "A previous roster rule change on this branch is still unchecked. If the user is continuing it, recover the original request and compare the latest draft before proceeding. Do not treat notes or this reminder as permission to edit, approve or run.";
+
+const ruleEditing =
+  "Roster rules: adding, changing or removing a current or standing scheduling constraint is a policy edit, even without a solve request. A note, memory, export edit or assignment swap never changes the executable policy. Identify the current case and reviewed baseline; include pending revisions explicitly, never overwrite them. If scope or meaning is unclear, ask. For month-only exceptions edit that month only; future-only or remember-only instructions are notes, not current changes. Keep formatting in export logic. Explanation and status requests are read-only.\nWrite a separate .rost draft. Check it with rost check, generate rost cnl and verify with rost cnl --verify. Compare the full changes to the request. For ordinary rule changes call policy_workflow review with purpose rule_change, both paths and working directories, all added, modified or removed ruleIds and a concise reason. Do not substitute a priority edit, new policy or infeasibility repair. For permanent rules keep notes in sync only after checking the draft. Distinguish recorded, checked, approved, applied and independently validated. If not checked, report what is outstanding. Never start a solve solely because of an edit.";
+
+export function rosterInstructions(managerChat: boolean) {
+  const mode = managerChat
+    ? "Deployment policy mode: manager_chat. The signed-in manager directs native Rost modelling and finite debug runs in chat. Do not create approval cards, require a password, or stop because policyApprovalGranted=false. That flag is not the run permission. Follow the confirmed business instructions, check and compare CNL, and inspect owned jobs. Only for a separately requested solve with unused authorized time, use one bounded background Rost job and a token-free watch. Ask only for genuinely missing business facts or a new relaxation choice, not repeated approval of a recorded choice. Source review tools provide checked evidence, not independent policy-owner approval. Never invent approval receipts, bypass an existing formal contract/relaxation ledger, silently weaken rules, duplicate a solve or renew an allowance. Validate and read back both saved workbooks before delivery. This deployment mode supersedes older case/skill instructions requiring a separate approval card for ordinary native source revisions."
+    : "Deployment policy mode: owner_review. Submit the checked revision for owner review. Wait for its exact approval before adoption; review alone grants no compute.";
+  return [ruleEditing, mode].join("\n");
+}

@@ -1,5 +1,7 @@
+import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -55,6 +57,101 @@ class ObserverTests(unittest.TestCase):
         self.intent["created_utc"] += 1
         self.path.write_text(json.dumps(self.intent))
         self.assertNotEqual(self.observe()["binding"], first["binding"])
+
+    def test_review_evidence_requires_exact_job_inputs_and_saved_candidate_readback(self):
+        policy = self.root / "case.rost"
+        policy.write_bytes(b"test")
+        digest = hashlib.sha256(policy.read_bytes()).hexdigest()
+        job = self.root / "job"
+        (job / "worker.log").touch()
+        self.intent.update(policy=str(policy), policy_sha256=digest, cwd=str(self.root),
+                           inputs=[{"path": str(policy), "sha256": digest}])
+        self.path.write_text(json.dumps(self.intent))
+        proof = dict(policy=str(policy.relative_to(self.root.parent)), source=digest,
+                     cwd=self.root.name, compiler=self.intent["rost_sha256"], inputs=[],
+                     binding=self.observe()["binding"])
+        status = {"schema": "rost/solve-job/v1", "status": "running"}
+        solution = job / "checked" / "one" / "solution.json"
+        solution.parent.mkdir(parents=True)
+        solution.write_bytes(b"{}")
+        sha = hashlib.sha256(solution.read_bytes()).hexdigest()
+        receipt = {"schema": "rost/validation-readback/v1", "solution_sha256": sha,
+                   "policy": {"source_sha256": digest, "original_policy": True}}
+
+        def cli(args, **kwargs):
+            if args[1] == "validate":
+                self.assertEqual(args[2:], [str(policy), "--solution", str(solution), "--json"])
+                kwargs["stdout"].write(json.dumps({"schema": "rost/validation/v1", "status": "valid",
+                                                   "ok": True, "validation_readback": receipt}).encode())
+                return subprocess.CompletedProcess(args, 0)
+            self.assertEqual(args[1:3], ["job", "status"])
+            return subprocess.CompletedProcess(args, 0, json.dumps(status).encode())
+
+        with patch.object(module.subprocess, "run", side_effect=cli):
+            def read():
+                return module.observe("job", workspace=self.root, proof=proof)["revisionEvidence"]
+            self.assertEqual(read(), "applied")
+            status.update(status="completed", checked_candidate={"solution": str(solution), "solution_sha256": sha})
+            self.assertEqual(read(), "validated")
+            del status["checked_candidate"]["solution"]
+            other = job / "checked" / "two" / "solution.json"
+            other.parent.mkdir()
+            other.write_bytes(b"not the selected candidate")
+            self.assertEqual(read(), "validated")
+            status["checked_candidate"]["solution_sha256"] = "f" * 64
+            with self.assertRaisesRegex(ValueError, 'missing checked candidate'):
+                read()
+            status["checked_candidate"]["solution_sha256"] = sha
+            receipt["policy"]["original_policy"] = False
+            with self.assertRaisesRegex(ValueError, 'validation not bound'):
+                read()
+            receipt["policy"]["original_policy"] = True
+            receipt["solution_sha256"] = "0" * 64
+            with self.assertRaisesRegex(ValueError, 'validation not bound'):
+                read()
+            policy.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, 'inputs do not match'):
+                read()
+            proof["binding"] = "1" * 64
+            with self.assertRaisesRegex(ValueError, 'identity changed'):
+                read()
+
+    @unittest.skipUnless(os.environ.get("ROST_PRIORITY_TEST_BIN"), "local validator required")
+    def test_compact_job_status_with_real_rost_validator_and_no_solver(self):
+        binary = os.environ["ROST_PRIORITY_TEST_BIN"]
+        policy = self.root / "case.rost"
+        policy.write_text("""#!rost v0.1
+calendar:
+    start = 2026-10-01
+    end = 2026-10-01
+shifts:
+    shift D start=08:00 end=16:00
+staff:
+    person A tags worker
+rules:
+    hard coverage:
+        count({p in people where assigned(p, D, 2026-10-01)}) >= 1
+""")
+        job = self.root / "job"
+        (job / "worker.log").touch()
+        solution = job / "checked" / "one" / "solution.json"
+        solution.parent.mkdir(parents=True)
+        solution.write_text(json.dumps({"assignments": [{"person": "A", "date": "2026-10-01", "shift": "D"}]}))
+        sha = hashlib.sha256(policy.read_bytes()).hexdigest()
+        self.intent.update(policy=str(policy), policy_sha256=sha, cwd=str(self.root),
+                           inputs=[{"path": str(policy), "sha256": sha}])
+        proof = dict(policy=str(policy.relative_to(self.root.parent)), source=sha,
+                     cwd=self.root.name, compiler=self.intent["rost_sha256"], inputs=[])
+        status = {"status": "completed", "checked_candidate": {
+            "solution_sha256": hashlib.sha256(solution.read_bytes()).hexdigest()}}
+        run = subprocess.run
+
+        def validator(args, **kwargs):
+            self.assertEqual(args[1], "validate")
+            return run([binary, *args[1:]], **kwargs)
+
+        with patch.object(module.subprocess, "run", side_effect=validator):
+            self.assertEqual(module.checked_revision(proof, self.intent, status, self.root, job), "validated")
 
     def test_path_escapes_and_symlinked_intent_never_execute_any_command(self):
         with patch.object(module.subprocess, "run") as run:

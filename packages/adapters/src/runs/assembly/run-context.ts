@@ -40,6 +40,7 @@ import type { UnchangedVisualStreak } from "../../computers/screens/computer-too
 import type { selectRunConnections } from "../../integrations/connection-context.js";
 import type { RunMediaSources } from "../../media/media-sources.js";
 import type { loadBotMessageContext } from "../../messaging/bot-messages.js";
+import type { RuleTurn } from "../../policy/rule-intent.js";
 import { namedAgentTools } from "../../runtime/pi/tools/pi-runtime-tools.js";
 import type { inferScript } from "../../runtime/scripted-runtime.js";
 import type { VaultItemUse } from "../../secrets/bot-secrets.js";
@@ -193,6 +194,8 @@ export interface ScreenState {
 
 /** What one attempt changes while it runs. Every piece shares these objects by reference. */
 export interface RunState {
+  ruleTurn?: RuleTurn;
+  reviewJob?: { id: string; jobOut: string } | "unverified";
   lease: RunLeaseState;
   computerUse: RunComputerUseState;
   /**

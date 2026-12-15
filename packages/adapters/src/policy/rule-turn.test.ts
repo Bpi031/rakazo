@@ -1,0 +1,297 @@
+import { afterEach, expect, it, vi } from "vitest";
+import type { RunContext } from "../runs/assembly/run-context.js";
+import type { ToolCall } from "../runs/tools/run-tool-gate.js";
+import { managedToolHandlers } from "../runs/tools/run-tools-managed.js";
+import { PolicyWorkflow } from "./policy-workflow.js";
+import type { RuleTurn } from "./rule-intent.js";
+import { noteRuleTool, ruleIntent } from "./rule-intent.js";
+import { beginRuleTurn, recordRuleNote, ruleTurnSummary, trackRuleResult } from "./rule-turn.js";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+function fixture() {
+  const findMany = vi.fn().mockResolvedValue([]);
+  const upsert = vi.fn();
+  const ctx = {
+    state: {},
+    bot: { profile: "roster", userId: "owner" },
+    tools: { offered: [{ name: "policy_workflow" }] },
+    thread: { groupId: null },
+    source: { messagingChannelRun: false },
+    runId: "run",
+    run: {
+      userId: "owner",
+      spaceId: "space",
+      botId: "bot",
+      threadId: "thread",
+      branchId: "branch",
+      checkpointGeneration: 1,
+      trigger: "user",
+    },
+    deps: { prisma: { agentWorkbenchRecord: { findMany, upsert } } },
+  } as unknown as RunContext;
+  return { ctx, findMany, upsert };
+}
+it("leaves the work open when the agent writes only Markdown and memory", async () => {
+  const { ctx, upsert } = fixture();
+  await beginRuleTurn(
+    ctx,
+    "message",
+    "Please add a Tier 2 weekend G priority and a Tier 3 weekend G target.",
+  );
+  const edit = ctx.state.ruleTurn!;
+  expect(
+    noteRuleTool(edit, "write_file", {
+      ok: true,
+      path: "workspace/rules/on_call_standing_rules.md",
+    }),
+  ).toBe(true);
+  expect(noteRuleTool(edit, "remember", { ok: true })).toBe(true);
+  await recordRuleNote(ctx);
+  expect(await ruleTurnSummary(ctx)).toContain("Recorded only");
+  expect(upsert).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      create: expect.objectContaining({
+        status: "recorded",
+        userId: "owner",
+        spaceId: "space",
+        botId: "bot",
+        runId: "run",
+        payload: expect.objectContaining({ messageId: "message", review: null }),
+      }),
+    }),
+  );
+  expect(JSON.stringify(upsert.mock.calls)).not.toContain("weekend G");
+});
+it("resumes only one verified pending task on this checkpoint branch", async () => {
+  const { ctx, findMany, upsert } = fixture();
+  await beginRuleTurn(ctx, "first", "Please add a weekend G constraint.");
+  const task = upsert.mock.calls[0]?.[0].create;
+  expect(task).toBeDefined();
+  findMany.mockResolvedValue([task]);
+  ctx.state.ruleTurn = undefined;
+  expect(await beginRuleTurn(ctx, "later", "Continue the rule edit")).toContain("unchecked");
+  expect(ctx.state.ruleTurn).toMatchObject({ intent: "edit", messageId: "first" });
+  ctx.state.ruleTurn = undefined;
+  findMany.mockResolvedValue([task, { ...task, id: "another" }]);
+  await beginRuleTurn(ctx, "ambiguous", "Continue the rule edit");
+  expect(ctx.state.ruleTurn).toMatchObject({ messageId: "ambiguous" });
+  findMany.mockResolvedValue([task]);
+  ctx.state.ruleTurn = undefined;
+  ctx.run.checkpointGeneration = 2;
+  await beginRuleTurn(ctx, "rollback", "Continue the rule edit");
+  expect(ctx.state.ruleTurn).toMatchObject({ messageId: "rollback" });
+});
+it("discards a late review result when steering changes the scope mid-check", async () => {
+  const { ctx } = fixture();
+  Object.assign(ctx, { trust: { receivedOutsideMessage: async () => false } });
+  Object.assign(ctx.deps, { runtime: { describe: () => ({ id: "codex" }) } });
+  await beginRuleTurn(ctx, "original", "Add a weekend G rule");
+  const review = vi.spyOn(PolicyWorkflow.prototype, "agent").mockImplementation(async () => {
+    await beginRuleTurn(ctx, "scope", "this month only");
+    return {
+      status: "pending",
+      id: "a".repeat(64),
+      ruleIds: ["weekend_g"],
+      policyApprovalGranted: false,
+      solveStarted: false,
+      action: "pending",
+    };
+  });
+  const call = {
+    name: "policy_workflow",
+    args: { operation: "review", purpose: "rule_change" },
+    effectKey: "test",
+    finish: (result: unknown) => result,
+  } as unknown as ToolCall;
+  try {
+    expect(await managedToolHandlers.policy_workflow!(ctx, call)).toMatchObject({
+      status: "revision_required",
+      solveStarted: false,
+    });
+    expect(ctx.state.ruleTurn?.review).toBeUndefined();
+  } finally {
+    review.mockRestore();
+  }
+});
+it("retains the edit if an unrelated steering message arrives", async () => {
+  const { ctx } = fixture();
+  await beginRuleTurn(ctx, "first", "Add a hard rule");
+  await beginRuleTurn(ctx, "second", "thanks");
+  expect(ctx.state.ruleTurn).toMatchObject({ intent: "edit", messageId: "first" });
+  expect(await ruleTurnSummary(ctx)).toContain("still open");
+});
+it("does not count a bare .rost file or a stale pre-steering review as checked", async () => {
+  const { ctx } = fixture();
+  await beginRuleTurn(ctx, "m1", "Update the roster rule");
+  await trackRuleResult(ctx, ctx.state.ruleTurn, "policy_workflow", review, checked);
+  expect(ctx.state.ruleTurn?.review?.id).toBe(checked.id);
+  await beginRuleTurn(ctx, "m2", "更改規則，取消假期配額");
+  noteRuleTool(ctx.state.ruleTurn!, "write_file", { ok: true, path: "workspace/draft.rost" });
+  expect(ctx.state.ruleTurn?.review).toBeUndefined();
+  expect(await ruleTurnSummary(ctx)).toContain("Draft only");
+});
+it("excludes general, member, routine and disabled-tool turns", async () => {
+  for (const modify of [
+    (c: RunContext) => {
+      c.bot.profile = "general";
+    },
+    (c: RunContext) => {
+      c.run.userId = "other";
+    },
+    (c: RunContext) => {
+      c.run.trigger = "routine";
+    },
+    (c: RunContext) => {
+      c.tools.offered = [];
+    },
+  ]) {
+    const { ctx, findMany, upsert } = fixture();
+    modify(ctx);
+    await beginRuleTurn(ctx, "message", "Add a hard rule");
+    expect(ctx.state.ruleTurn).toBeUndefined();
+    expect(findMany).not.toHaveBeenCalled();
+    expect(upsert).not.toHaveBeenCalled();
+  }
+});
+it("separates month-only edits from future notes, explanations and export layout", () => {
+  expect(ruleIntent("Set this rule this month only")).toBe("edit");
+  expect(ruleIntent("Add a rule for future months only")).toBe("notes");
+  expect(ruleIntent("Why did the rule change?")).toBe("other");
+  expect(ruleIntent("Change the spreadsheet layout rules")).toBe("other");
+});
+it.each([
+  ["Edit this roster rule", "edit"],
+  ["Add a weekend G rule, do not change any other rules", "edit"],
+  ["Do not change the rest rule, but increase the B quota", "edit"],
+  ["Explain the rule then remove the Tier 2 quota", "edit"],
+  ["Do not change the quota. Update Excel formatting only.", "other"],
+  ["Do not change this rule, just explain it", "other"],
+  ["No more weekend G calls for AC1 this month", "edit"],
+  ["Change the quota and Excel formatting", "edit"],
+  ["取消這條規則，只做記錄", "notes"],
+  ["Please do not remove the call rule", "other"],
+  ["Please update the Excel formatting, leave the rules unchanged", "other"],
+  ["這個月禁止週末 G 更", "edit"],
+  ["Please add a new rule for next month only", "notes"],
+])("classifies %s before treating a memory save as a draft request", (text, intent) => {
+  const turn: RuleTurn = { messageId: "message", intent: ruleIntent(text) };
+  expect(turn.intent).toBe(intent);
+  expect(noteRuleTool(turn, "remember", { ok: true })).toBe(intent === "edit");
+});
+it("does not continue a draft when steering explicitly changes the request to notes only", async () => {
+  const { ctx } = fixture();
+  await beginRuleTurn(ctx, "first", "Add a hard weekend G rule");
+  await beginRuleTurn(ctx, "second", "Actually, just remember this for future months.");
+  expect(noteRuleTool(ctx.state.ruleTurn!, "remember", { ok: true })).toBe(false);
+  expect(await ruleTurnSummary(ctx)).toContain("Note saved");
+});
+const checked = { id: "a".repeat(64), status: "approved", ruleIds: ["min_staff"] };
+const review = {
+  operation: "review",
+  purpose: "rule_change",
+  ruleIds: ["min_staff"],
+  policy: "workspace/case/draft.rost",
+  workingDirectory: "workspace/case",
+  baseline: "workspace/case/base.rost",
+  baselineWorkingDirectory: "workspace/case",
+  reason: "Update minimum staffing",
+};
+const watched = { operation: "status", id: checked.id, jobOut: "case/job" };
+const validated = { ...checked, revisionEvidence: "validated" };
+
+it("reminds the agent of missing review after a draft, even when tools were replayed", async () => {
+  const { ctx } = fixture();
+  await beginRuleTurn(ctx, "message", "Add a hard rule.");
+  const edit = ctx.state.ruleTurn;
+  expect(await trackRuleResult(ctx, edit, "remember", {}, { ok: true })).toMatchObject({
+    policyChange: "recorded_only",
+  });
+  await trackRuleResult(ctx, edit, "write_file", {}, { ok: true, path: "case/draft.rost" });
+  expect(await trackRuleResult(ctx, edit, "remember", {}, { ok: true })).toMatchObject({
+    policyChange: "draft_only",
+  });
+  expect(await ruleTurnSummary(ctx)).toContain("Draft only");
+  const verify = vi
+    .spyOn(PolicyWorkflow.prototype, "turnStatus")
+    .mockImplementation(vi.fn().mockResolvedValue(checked));
+  await trackRuleResult(ctx, edit, "policy_workflow", review, checked);
+  expect(await ruleTurnSummary(ctx)).toContain("checked and approved");
+  expect(verify).toHaveBeenCalledOnce();
+});
+it("does not attribute another rule set's replay to this turn", async () => {
+  const { ctx } = fixture();
+  await beginRuleTurn(ctx, "message", "Update the minimum staff rule");
+  await trackRuleResult(ctx, ctx.state.ruleTurn, "policy_workflow", review, {
+    ...checked,
+    ruleIds: ["other"],
+  });
+  expect(ctx.state.ruleTurn?.review).toBeUndefined();
+  expect(await ruleTurnSummary(ctx)).toContain("still open");
+});
+it("rejects a replayed approval when the draft is no longer current", async () => {
+  const { ctx } = fixture();
+  await beginRuleTurn(ctx, "message", "Change the weekend B quota");
+  await trackRuleResult(ctx, ctx.state.ruleTurn, "policy_workflow", review, checked);
+  vi.spyOn(PolicyWorkflow.prototype, "turnStatus").mockImplementation(
+    vi.fn().mockResolvedValue({ ...checked, status: "stale" }),
+  );
+  expect(await ruleTurnSummary(ctx)).toContain("Draft only");
+});
+it("reports a matching job even during a rule edit, never a different review", async () => {
+  const { ctx } = fixture();
+  await beginRuleTurn(ctx, "message", "Change the weekend B quota");
+  await trackRuleResult(ctx, ctx.state.ruleTurn, "policy_workflow", review, checked);
+  const verify = vi
+    .spyOn(PolicyWorkflow.prototype, "turnStatus")
+    .mockImplementation(vi.fn().mockResolvedValueOnce(checked).mockResolvedValueOnce(validated));
+  const different = "b".repeat(64);
+  await trackRuleResult(
+    ctx,
+    ctx.state.ruleTurn,
+    "policy_workflow",
+    { ...watched, id: different },
+    { ...validated, id: different },
+  );
+  expect(await ruleTurnSummary(ctx)).toContain("checked and approved");
+  expect(verify).toHaveBeenCalledWith(ctx.run, checked.id, undefined, ctx.state.ruleTurn?.review);
+  await trackRuleResult(ctx, ctx.state.ruleTurn, "policy_workflow", watched, validated);
+  expect(await ruleTurnSummary(ctx)).toContain("Roster validated");
+  expect(verify).toHaveBeenLastCalledWith(
+    ctx.run,
+    checked.id,
+    watched.jobOut,
+    ctx.state.ruleTurn?.review,
+  );
+});
+it("rechecks a stored job reference instead of caching its validation result", async () => {
+  const { ctx } = fixture();
+  expect(await ruleTurnSummary(ctx)).toBeUndefined();
+  await trackRuleResult(ctx, undefined, "policy_workflow", watched, validated);
+  expect(ctx.state.reviewJob).toEqual({ id: checked.id, jobOut: "case/job" });
+  const results = vi
+    .fn()
+    .mockResolvedValueOnce({ ...checked, revisionEvidence: "applied" })
+    .mockResolvedValueOnce({ ...checked, status: "stale" });
+  vi.spyOn(PolicyWorkflow.prototype, "turnStatus").mockImplementation(results);
+  expect(await ruleTurnSummary(ctx)).toContain("has not been confirmed");
+  expect(await ruleTurnSummary(ctx)).toContain("Job not verified");
+});
+it("does not accept a rule change from a notes-only turn", async () => {
+  const { ctx } = fixture();
+  await beginRuleTurn(ctx, "message", "Just remember this rule for next month");
+  Object.assign(ctx, { trust: { receivedOutsideMessage: async () => false } });
+  const agent = vi.spyOn(PolicyWorkflow.prototype, "agent");
+  const call = {
+    name: "policy_workflow",
+    args: review,
+    effectKey: "test",
+    finish: (result: unknown) => result,
+  } as unknown as ToolCall;
+  expect(await managedToolHandlers.policy_workflow!(ctx, call)).toMatchObject({
+    solveStarted: false,
+  });
+  expect(agent).not.toHaveBeenCalled();
+});

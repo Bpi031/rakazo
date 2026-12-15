@@ -721,11 +721,148 @@ it("exposes read-only conflict recovery without letting the model supply identit
   );
 });
 it("does not inject repair strategy in either authority mode", () => {
-  expect(policyWorkflowInstruction()).toBe("");
+  expect(policyWorkflowInstruction()).toContain("owner_review");
+  expect(policyWorkflowInstruction()).toContain("purpose rule_change");
+  expect(policyWorkflowInstruction()).not.toMatch(/IIS\/MUS|iterative repair|minimum-cost/);
   vi.stubEnv("ROST_POLICY_REVIEW_MODE", "manager_chat");
   const guidance = policyWorkflowInstruction();
   expect(guidance).toMatch(/never invent approval receipts/i);
   expect(guidance).not.toMatch(/IIS\/MUS|iterative repair|minimum-cost/);
+});
+
+function ruleSnapshots() {
+  const prefix = "Policy\n    Format: rost.structured-cnl/2026-10-26.1\n\n";
+  const soft = (id: string, n: number) =>
+    `Rule ${id} [soft]\n    Require: at least ${n}\n    Priority: high\n\n`;
+  Object.assign(snapshot.baseline, {
+    compilerSha256: "c".repeat(64),
+    inputs: [],
+    dependencies: [],
+    cnlAssurance: "structured_complete",
+    cnl: prefix + soft("omit", 1) + soft("change", 2),
+  });
+  Object.assign(snapshot.candidate, {
+    compilerSha256: "c".repeat(64),
+    inputs: [],
+    dependencies: [],
+    cnlAssurance: "structured_complete",
+    cnl: prefix + soft("add", 1) + soft("change", 3),
+  });
+}
+
+const multiEdit = { ...input, purpose: "rule_change", ruleIds: ["omit", "add", "change"] };
+it.each(["horizon", "duty", "objective", "import", "compiler"])(
+  "rejects an unlisted %s change in a rule-only revision",
+  async (kind) => {
+    ruleSnapshots();
+    const next = snapshot.candidate as Hash & { cnl: string };
+    if (kind === "horizon") next.cnl = next.cnl.replace("\n\n", "\n    Horizon: one extra day\n\n");
+    if (kind === "duty") next.cnl += "Definition Late\n    Hours: 09:00 to 21:00\n\n";
+    if (kind === "objective") next.cnl += "Objective\n    Minimize: cost\n\n";
+    if (kind === "import")
+      Object.assign(next, {
+        inputs: [{ path: "workspace/case/staff.csv", sha256: "d".repeat(64) }],
+      });
+    if (kind === "compiler") Object.assign(next, { compilerSha256: "d".repeat(64) });
+    expect(await service.agent("run", "mixed", multiEdit)).toMatchObject({
+      status: "revision_required",
+      solveStarted: false,
+    });
+    expect(row).toBeNull();
+  },
+);
+it("does not reuse the same tool effect for a different draft or rule set", async () => {
+  ruleSnapshots();
+  await service.agent("run", "same", multiEdit);
+  for (const change of [{ policy: "workspace/case/third.rost" }, { ruleIds: ["add"] }]) {
+    expect(await service.agent("run", "same", { ...multiEdit, ...change })).toMatchObject({
+      status: "revision_required",
+    });
+  }
+});
+it("requires two distinct executable sources for rule edits", async () => {
+  for (const policy of ["workspace/rules/standing.md", input.baseline]) {
+    expect(await service.agent("run", "notes", { ...multiEdit, policy })).toMatchObject({
+      fields: ["policy"],
+    });
+  }
+  expect(row).toBeNull();
+});
+it("binds the final turn status to the requested draft, baseline, owner and rule list", async () => {
+  ruleSnapshots();
+  await service.agent("run", "multi", multiEdit);
+  const id = row!.id;
+  const run = (await db.run.findUniqueOrThrow()) as Parameters<PolicyWorkflow["turnStatus"]>[0];
+  const { baseline, baselineWorkingDirectory, policy, workingDirectory, ruleIds } = multiEdit;
+  const expected = {
+    id,
+    ruleIds,
+    capture: {
+      operation: "capture" as const,
+      baseline,
+      baselineWorkingDirectory,
+      policy,
+      workingDirectory,
+    },
+  };
+  expect(await service.turnStatus(run, id, undefined, expected)).toMatchObject({
+    status: "pending",
+  });
+  for (const delta of [
+    { policy: "workspace/case/v3.rost" },
+    { baseline: "workspace/case/other.rost" },
+    { workingDirectory: "workspace/other" },
+  ]) {
+    expect(
+      await service.turnStatus(run, id, undefined, {
+        ...expected,
+        capture: { ...expected.capture, ...delta },
+      }),
+    ).toMatchObject({ status: "stale" });
+  }
+  expect(
+    await service.turnStatus(run, id, undefined, { ...expected, ruleIds: ["other"] }),
+  ).toMatchObject({ status: "stale" });
+  await expect(
+    service.turnStatus({ ...run, botId: "other" }, id, undefined, expected),
+  ).rejects.toThrow("Exact owned policy");
+});
+it("checks a complete add, remove and edit in one review, without a diagnosis or compute", async () => {
+  ruleSnapshots();
+  const result = await service.agent("run", "multi", multiEdit);
+  expect(result).toMatchObject({
+    status: "pending",
+    ruleIds: ["add", "change", "omit"],
+    solveStarted: false,
+  });
+  expect(await service.status(actor, row!.id)).toMatchObject({
+    status: "pending",
+    policyApprovalGranted: false,
+    ruleIds: ["add", "change", "omit"],
+  });
+  snapshot.candidate.sourceSha256 = "f".repeat(64);
+  expect(await service.status(actor, row!.id)).toMatchObject({ status: "stale" });
+});
+it("requires an exact list, not a partial change, notes or a renamed copy", async () => {
+  ruleSnapshots();
+  expect(await service.agent("run", "partial", { ...multiEdit, ruleIds: ["add"] })).toMatchObject({
+    status: "revision_required",
+  });
+  snapshot.candidate = { ...snapshot.baseline, sourceSha256: "e".repeat(64) };
+  expect(await service.agent("run", "notes", multiEdit)).toMatchObject({
+    status: "revision_required",
+  });
+  expect(row).toBeNull();
+});
+it("does not grant approval or new time for a manager-chat rule change", async () => {
+  vi.stubEnv("ROST_POLICY_REVIEW_MODE", "manager_chat");
+  ruleSnapshots();
+  expect(await service.agent("run", "multi", multiEdit)).toMatchObject({
+    status: "checked",
+    policyApprovalGranted: false,
+    computeAllowanceGranted: false,
+    solveStarted: false,
+  });
 });
 it("refuses a correction without native diagnosis, or with unrelated static evidence", async () => {
   await expect(

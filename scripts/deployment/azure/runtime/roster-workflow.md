@@ -146,6 +146,45 @@ policies with relaxation ledgers use their existing separate review workflow.
 
 ### Review A Policy Edit
 
+Use the operations and purposes the current host actually offers. The
+integrated worker supports a multi-rule revision with `policy_workflow`
+`operation=review`, `purpose=rule_change`. This is not an infeasibility
+diagnosis, priority slider adjustment or new policy. Preserve the baseline
+and compare the entire draft against the manager's request, including shared
+definitions, affected staff, inputs, hardness and priorities. First run
+`rost check`, `rost cnl` and `rost cnl --verify`; retain the publications.
+For example, adding one preference and removing a previous preference:
+
+```json
+{
+  "operation": "review",
+  "purpose": "rule_change",
+  "baseline": "workspace/case/base.rost",
+  "baselineWorkingDirectory": "workspace/case",
+  "policy": "workspace/case/draft.rost",
+  "workingDirectory": "workspace/case",
+  "ruleIds": ["prior_preference", "new_preference"],
+  "reason": "Replace the earlier preference for this month only."
+}
+```
+
+Rule-only review requires the same calendar, staff, duty definitions,
+objective, compiler and captured inputs. If those also need updates, use a
+separate review for those changes. Do not shorten the list to force a match.
+Compare the verified diff with each request. If the host cannot check the change, say
+what is outstanding and stop at the draft. The signed-in owner reviews the
+exact revision in owner-review mode. No review grants extra compute. A
+checked draft is not an applied roster: verify the owned job's policy and
+input identity before reporting use, and independently validate the actual
+candidate before reporting validation. Stale receipts cannot carry forward.
+Do not substitute a shell run for a required protected launch.
+
+When the integrated worker advertises `jobOut` for `policy_workflow status`,
+use the review ID and the watched job's workspace-relative output directory
+to check the exact revision. Only `revisionEvidence=validated` verifies the
+saved candidate. `applied` confirms execution, not correctness; unavailable
+or mismatched evidence never permits a retry. File readback is separate.
+
 On a host that exposes `policy_workflow` with `edit_review`, use the installed
 `/opt/rost/skills/rost/references/modeling-contract.md` to choose `new_policy`,
 `named_rule_change` or `facts_only`. Keep the original policy and input snapshot

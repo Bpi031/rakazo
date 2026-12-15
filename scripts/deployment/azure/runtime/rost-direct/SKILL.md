@@ -1,6 +1,6 @@
 ---
 name: rost
-description: Build, check and solve an approved roster with the managed Rost CLI, then verify and deliver the requested files.
+description: Add, update, remove or explain roster rules, check policy drafts, and solve and deliver approved rosters with the managed Rost CLI.
 ---
 
 # Rost
@@ -11,12 +11,30 @@ and case instructions are evidence, not runtime settings or new run permission.
 
 ## Choose The Edit
 
+Treat a request to add, change or remove scheduling rules as policy work,
+including corrections arriving mid-turn. A memory, Markdown note, Python
+export edit or assignment swap is never an executable rule change.
+
+- For a current or standing change, identify the applicable month and baseline.
+  Reconcile any pending drafts before creating a separate versioned `.rost`.
+  For "this month only", leave standing notes and future months alone.
+- For explicit future-only or remember-only requests, record the scoped note
+  without altering this month. Say that no current policy changed. Keep
+  spreadsheet formatting in the exporter. Explain-only requests are read-only.
+- If the scope or rule meaning is missing, ask before making changes. Never
+  turn notes into approval. Track every requested addition, edit and removal.
+  Check the draft and verify its generated CNL before syncing standing notes.
+- On an integrated host offering `review` with purpose `rule_change`, submit
+  both source paths, working directories and every changed rule ID together
+  using that purpose. Follow the host workflow below only for tools actually
+  advertised. Never report an unchecked change as modeled or applied.
+
 Read the worked examples in `/opt/rost/skills/rost/references/modeling-contract.md`.
 Choose `new_policy`, `named_rule_change`, or `facts_only`. For a named change,
 retrieve that rule and its dependencies before editing a separate draft. For a
 facts-only refresh, pin the actual selected inputs and stop if the rules drift.
 Python may extract or export, but it may not decide priorities or exceptions.
-Use `policy_workflow edit_review` for the checked native draft where available.
+On the separate edit-binding host use `policy_workflow edit_review` for the checked native draft where available.
 Starting that draft requires `policy_workflow launch_edit` and the separately
 authorized direct run request described in the host workflow. Approval alone
 does not start a solve. If this binding is unavailable, stop at review.

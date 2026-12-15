@@ -28,6 +28,7 @@ export const RostJobOut = z
   );
 const Observation = z
   .object({
+    revisionEvidence: z.enum(["applied", "validated"]).optional(),
     binding: z.string().regex(/^[a-f0-9]{64}$/),
     deadlineUtc: z.number().finite().positive(),
     status: z.enum([
@@ -107,7 +108,19 @@ async function assertCurrentWatch(deps: Deps, threadId: string, generation: numb
   }
 }
 
-export async function observeRostJob(deps: Deps, scope: Scope, out: string) {
+export async function observeRostJob(
+  deps: Deps,
+  scope: Scope,
+  out: string,
+  proof?: {
+    binding: string;
+    source: string;
+    compiler: string;
+    policy: string;
+    cwd: string;
+    inputs: { path: string; sha256: string }[];
+  },
+) {
   await memberScope(deps.prisma, scope.userId, scope.spaceId);
   const bot = await deps.prisma.bot.findFirstOrThrow({
     where: { id: scope.botId, userId: scope.userId, spaceId: scope.spaceId, archivedAt: null },
@@ -141,7 +154,7 @@ export async function observeRostJob(deps: Deps, scope: Scope, out: string) {
     ...scope,
     operationId: "rost-watch:" + randomUUID(),
     traceId: "rost-job-observe",
-    signal: AbortSignal.timeout(20_000),
+    signal: AbortSignal.timeout(proof ? 50_000 : 20_000),
   };
   let value: z.infer<typeof Observation>;
   try {
@@ -157,9 +170,10 @@ export async function observeRostJob(deps: Deps, scope: Scope, out: string) {
           readManagedRuntimeAsset("rost-job-observer.py"),
           relative,
           root,
+          ...(proof ? [JSON.stringify(proof)] : []),
         ],
         cwd: "/home/rakazo",
-        timeoutMs: 15000,
+        timeoutMs: proof ? 45000 : 15000,
         unsetEnv: ["PYTHONPATH", "PYTHONHOME", "LD_PRELOAD"],
       },
       context,

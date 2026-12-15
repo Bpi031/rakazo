@@ -14,6 +14,7 @@ import {
   PolicyWorkflow,
   policyWorkflowTools,
 } from "../../policy/policy-workflow.js";
+import { ruleReviewTool } from "../../policy/policy-workflow.tool-definition.js";
 import { TeamLeadershipService } from "../../teams/team-leadership.js";
 import { observeTeamComputers } from "../../teams/team-observer.js";
 import { teamMessagingEnabled, teamTools } from "../../teams/team-policy.js";
@@ -31,6 +32,7 @@ export const MANAGED_TOOL_NAMES: ReadonlySet<string> = new Set(
 export function managedTools(input: {
   runtime: string;
   roster: boolean;
+  privateRoster?: boolean;
   direct: boolean;
   completion: boolean;
 }) {
@@ -40,6 +42,7 @@ export function managedTools(input: {
   return [
     ...(direct && teamMessagingEnabled() ? team : []),
     ...(codex && rosterEnabled ? roster : []),
+    ...(runtime === "pi" && direct && rosterEnabled && input.privateRoster ? [ruleReviewTool] : []),
     ...(codex && direct && workbenchEnabled() ? [...workbenchTools, ...formTools] : []),
     ...(codex && direct && workbenchEnabled() && nativeEnabled() ? nativeReadTools : []),
   ];
@@ -112,11 +115,38 @@ export const managedToolHandlers: ToolHandlers = {
   }),
   policy_workflow: owned(async (ctx, call) => {
     const { deps, run } = ctx;
+    const edit = ctx.state.ruleTurn;
+    if (
+      call.args.operation === "review" &&
+      call.args.purpose === "rule_change" &&
+      (!edit || edit.intent === "notes" || edit.intent === "other")
+    )
+      return call.finish({
+        error:
+          "No current rule edit requested. Do not submit a draft for an explanation or notes-only request.",
+        solveStarted: false,
+      });
+    if (
+      deps.runtime.describe().id !== "codex" &&
+      (ctx.bot.profile !== "roster" ||
+        call.args.operation !== "review" ||
+        call.args.purpose !== "rule_change")
+    )
+      return call.finish({ error: "Only private roster rule review is available." });
     const result = await new PolicyWorkflow({ prisma: deps.prisma, sandbox: deps.sandbox }).agent(
       run.id,
       call.effectKey,
       call.args,
     );
+    if (call.args.operation === "review" && call.args.purpose === "rule_change") {
+      if (!edit || edit !== ctx.state.ruleTurn)
+        return call.finish({
+          status: "revision_required",
+          action:
+            "The request changed during review. Reconcile the latest message before submitting a new revision. Do not launch the earlier draft.",
+          solveStarted: false,
+        });
+    }
     if (
       !managerChatPolicy() &&
       ["review", "amendment_review", "relaxation_review"].includes(String(call.args.operation)) &&

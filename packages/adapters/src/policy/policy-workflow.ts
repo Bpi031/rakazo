@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { SandboxProvider } from "@rakazo/adapter-kit";
 import type { Actor } from "@rakazo/contracts";
-import { hasAsciiControl } from "@rakazo/contracts/managed-text";
-import type { Prisma, PrismaClient } from "@rakazo/db";
+import type { Prisma, PrismaClient, Run } from "@rakazo/db";
 import { readJsonColumn } from "@rakazo/db";
 import { z } from "zod";
 import { toComputerRef } from "../computers/screens/computer-support.js";
@@ -10,6 +9,15 @@ import { readRostConflictStatus } from "../rost-conflict-status.js";
 import { managerRole, teamDigest } from "../teams/team-policy.js";
 import { memberScope } from "../teams/team-storage.js";
 import { PolicyFileRejection, policyFileRejection } from "./policy-file-rejection.js";
+import type { rosterRunRequest } from "./policy-workflow-input.js";
+import { cwd, hex, name, policyWorkflowInput, relative } from "./policy-workflow-input.js";
+import { rosterInstructions } from "./roster-edit.prompt.js";
+import { changedRules, sameRuleSet } from "./rule-delta.js";
+import type { RuleTurn } from "./rule-intent.js";
+import { jobReport } from "./verified-job.js";
+
+export { policyWorkflowTools } from "./policy-workflow.tool-definition.js";
+
 import {
   amendmentDigest,
   amendmentHelper,
@@ -20,97 +28,12 @@ import {
   sourceReviewHelper,
 } from "./policy-workflow-helpers.js";
 
-const relative = z
-  .string()
-  .max(1024)
-  .refine(
-    (v) =>
-      v.startsWith("workspace/") &&
-      !(v.includes("\\") || hasAsciiControl(v)) &&
-      v.split("/").every((p) => p && p !== "." && p !== ".."),
-    "Use an exact workspace-relative path",
-  );
-const cwd = z.union([z.literal("workspace"), relative]);
-const hex = z.string().regex(/^[a-f0-9]{64}$/);
-const name = z
-  .string()
-  .regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
-  .max(200);
-const amendment = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("exclude"), ruleId: name, personId: name }).strict(),
-  z
-    .object({
-      action: z.literal("quota"),
-      ruleId: name,
-      personId: name,
-      value: z.number().int().min(0).max(1_000_000),
-    })
-    .strict(),
-]);
-export const policyWorkflowInput = z.discriminatedUnion("operation", [
-  z.object({ operation: z.literal("conflict_status") }).strict(),
-  z
-    .object({
-      operation: z.literal("review"),
-      baseline: relative,
-      baselineWorkingDirectory: cwd,
-      policy: relative,
-      workingDirectory: cwd,
-      reason: z.string().trim().min(1).max(2000),
-      purpose: z.enum(["new_policy", "model_correction"]),
-      diagnosisId: hex.optional(),
-    })
-    .strict(),
-  z.object({ operation: z.literal("status"), id: hex }).strict(),
-  z.object({ operation: z.literal("current"), policy: relative, workingDirectory: cwd }).strict(),
-  z
-    .object({
-      operation: z.literal("amendment_review"),
-      baseline: relative,
-      baselineWorkingDirectory: cwd,
-      policy: relative,
-      workingDirectory: cwd,
-      reason: z.string().trim().min(1).max(2000),
-      changes: z.array(amendment).min(1).max(20),
-      diagnosisId: hex.optional(),
-    })
-    .strict(),
-  z
-    .object({
-      operation: z.literal("diagnose"),
-      policy: relative,
-      workingDirectory: cwd,
-      seconds: z.number().int().min(1).max(300),
-    })
-    .strict(),
-  z
-    .object({
-      operation: z.literal("relaxation_review"),
-      flowId: hex,
-      policy: relative,
-      workingDirectory: cwd,
-      proposal: relative,
-      seconds: z.number().int().min(1).max(300),
-      reason: z.string().trim().min(1).max(2000),
-    })
-    .strict(),
-  z.object({ operation: z.literal("apply"), id: hex }).strict(),
-]);
-export const policyOwnerDecision = z
-  .object({
-    id: hex,
-    digest: hex,
-    decision: z.enum(["approve", "reject"]),
-    confirmed: z.literal(true),
-  })
-  .strict();
-export const rosterRunRequest = z.strictObject({
-  id: hex,
-  digest: hex,
-  botId: z.string().min(1).max(100),
-  minutes: z.number().int().min(1).max(1440),
-  requestId: z.uuid(),
-});
+export {
+  policyOwnerDecision,
+  policyWorkflowInput,
+  rosterRunRequest,
+} from "./policy-workflow-input.js";
+
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 const workflowResult = z.record(z.string(), z.unknown());
 type Data = z.infer<typeof workflowResult>;
@@ -123,6 +46,7 @@ const reviewPayload = z.looseObject({
     snapshot: z.looseObject({ candidate: z.looseObject({ sourceSha256: z.string() }) }),
     author: z.string(),
     purpose: z.string(),
+    ruleIds: z.array(name).optional(),
     deadlineUtc: z.number().optional(),
     managerRequest: z
       .object({
@@ -159,10 +83,7 @@ function storedPayload<T extends z.ZodType>(schema: T, row: { id: string; payloa
 }
 export const managerChatPolicy = () => process.env.ROST_POLICY_REVIEW_MODE === "manager_chat";
 export function policyWorkflowInstruction() {
-  const mode = managerChatPolicy()
-    ? "Deployment policy mode: manager_chat. The signed-in manager directs native Rost modelling and finite debug runs in chat. Do not create approval cards, require a password, or stop because policyApprovalGranted=false. That flag is not the run permission. Follow the confirmed business instructions, check and compare CNL, inspect owned jobs, then use one bounded background Rost job and a token-free watch. Ask only for genuinely missing business facts or a new relaxation choice, not repeated approval of a recorded choice. Source review tools provide checked evidence, not independent policy-owner approval. Never invent approval receipts, bypass an existing formal contract/relaxation ledger, silently weaken rules, duplicate a solve or renew an allowance. Validate and read back both saved workbooks before delivery. This deployment mode supersedes older case/skill instructions requiring a separate approval card for ordinary native source revisions."
-    : "";
-  return mode;
+  return rosterInstructions(managerChatPolicy());
 }
 
 export class PolicyWorkflow {
@@ -311,7 +232,13 @@ export class PolicyWorkflow {
     };
   }
   async status(actor: Actor, id: string) {
-    const { row, payload } = await this.load(actor, id);
+    return this.checkedStatus(actor, id, await this.load(actor, id));
+  }
+  private async checkedStatus(
+    actor: Actor,
+    id: string,
+    { row, payload }: Awaited<ReturnType<PolicyWorkflow["load"]>>,
+  ) {
     const now = Date.now();
     let status = row.expiresAt && row.expiresAt.getTime() <= now ? "expired" : row.status;
     let fileRejection: PolicyFileRejection | undefined;
@@ -331,7 +258,9 @@ export class PolicyWorkflow {
         );
         if (
           fresh.computerId !== payload.review.computerId ||
-          teamDigest(fresh.value) !== teamDigest(payload.review.snapshot)
+          teamDigest(fresh.value) !== teamDigest(payload.review.snapshot) ||
+          (payload.review.purpose === "rule_change" &&
+            !sameRuleSet(changedRules(fresh.value), payload.review.ruleIds))
         )
           status = "stale";
       } catch (error) {
@@ -347,6 +276,7 @@ export class PolicyWorkflow {
       policy: payload.review.capture.policy,
       workingDirectory: payload.review.capture.workingDirectory,
       sourceSha256: payload.review.snapshot.candidate.sourceSha256,
+      ...(payload.review.ruleIds ? { ruleIds: payload.review.ruleIds } : {}),
       policyApprovalGranted: status === "approved",
       approvalScope:
         payload.review.kind === "relaxation"
@@ -495,6 +425,26 @@ export class PolicyWorkflow {
         "No current exact source/input approval found. Review a new or changed revision once; a run request alone is not a policy change.",
     };
   }
+  async turnStatus(run: Run, id: string, jobOut?: string, expected?: RuleTurn["review"]) {
+    const actor = { userId: run.userId, spaceId: run.spaceId, email: "", isDeploymentOwner: false };
+    const loaded = await this.load(actor, id);
+    const { row, payload } = loaded;
+    if (row.botId !== run.botId) throw new Error("Exact owned policy required");
+    if (
+      expected &&
+      (id !== expected.id ||
+        payload.review.purpose !== "rule_change" ||
+        teamDigest(payload.review.capture) !== teamDigest(expected.capture) ||
+        !sameRuleSet(payload.review.ruleIds, expected.ruleIds))
+    )
+      return { status: "stale", id };
+    const live = await this.checkedStatus(actor, id, loaded);
+    if (!jobOut || !live.backgroundSupported) return live;
+    const { computerId, snapshot } = payload.review;
+    const report = await jobReport(this.deps, run, jobOut, computerId, snapshot.candidate);
+    return { ...live, ...report };
+  }
+
   async agent(runId: string, effectKey: string, raw: unknown) {
     try {
       return await this.agentOperation(runId, effectKey, raw);
@@ -519,7 +469,7 @@ export class PolicyWorkflow {
     const actor = { userId: run.userId, spaceId: run.spaceId, email: "", isDeploymentOwner: false };
     await this.owned(actor, run.botId);
     if (input.operation === "conflict_status") return readRostConflictStatus(this.deps, run);
-    if (input.operation === "status") return this.status(actor, input.id);
+    if (input.operation === "status") return this.turnStatus(run, input.id, input.jobOut);
     if (input.operation === "current")
       return this.current(actor, run.botId, input.policy, input.workingDirectory);
     if (!["user", "follow_up"].includes(run.trigger))
@@ -866,8 +816,6 @@ export class PolicyWorkflow {
             : "Inspect bounded diagnosis evidence. Unknown/failure is not infeasibility and does not authorize a rule change or automatic retry.",
       };
     }
-    const existing = await this.deps.prisma.agentWorkbenchRecord.findUnique({ where: { id } });
-    if (existing) return { ...(await this.status(actor, id)), reusedReview: true };
     const capture = {
       operation: "capture",
       baseline: input.baseline,
@@ -875,7 +823,41 @@ export class PolicyWorkflow {
       policy: input.policy,
       workingDirectory: input.workingDirectory,
     };
+    const existing = await this.deps.prisma.agentWorkbenchRecord.findUnique({ where: { id } });
+    if (existing) {
+      const {
+        row,
+        payload: { review },
+      } = await this.load(actor, id);
+      if (
+        row.botId !== run.botId ||
+        review.purpose !== input.purpose ||
+        teamDigest(review.capture) !== teamDigest(capture) ||
+        (input.purpose === "rule_change" && !sameRuleSet(review.ruleIds, input.ruleIds))
+      )
+        return {
+          status: "revision_required",
+          error: "The previous review belongs to a different request.",
+          solveStarted: false,
+          policyApprovalGranted: false,
+        };
+      return { ...(await this.status(actor, id)), reusedReview: true };
+    }
     const { value: snapshot, computerId } = await this.execute(actor, run.botId, capture);
+    const ruleIds = input.purpose === "rule_change" ? changedRules(snapshot) : undefined;
+    if (input.purpose === "rule_change" && !sameRuleSet(ruleIds, input.ruleIds)) {
+      return {
+        status: "revision_required",
+        error: ruleIds
+          ? "The verified rule changes do not match the proposed rule list."
+          : "Rule-only review needs comparable verified policies with unchanged calendar, definitions, objective, inputs and compiler.",
+        changedRuleIds: ruleIds?.slice(0, 128) ?? [],
+        action:
+          "Compare the full draft with the manager request. Review other policy or input changes separately. Notes and comment-only changes are not a rule revision.",
+        solveStarted: false,
+        policyApprovalGranted: false,
+      };
+    }
     if (input.purpose === "model_correction" && (!managerChatPolicy() || input.diagnosisId)) {
       if (!input.diagnosisId)
         throw new Error(
@@ -908,7 +890,11 @@ export class PolicyWorkflow {
       computerId,
       input.reason,
       input.purpose,
-      { helperDigest: helperDigest(), diagnosisId: input.diagnosisId ?? null },
+      {
+        helperDigest: helperDigest(),
+        diagnosisId: input.diagnosisId ?? null,
+        ...(ruleIds ? { ruleIds } : {}),
+      },
     );
   }
   private async sourceReview(
@@ -1000,6 +986,7 @@ export class PolicyWorkflow {
     return {
       id,
       status: "pending",
+      ...(purpose === "rule_change" ? { ruleIds: extra.ruleIds } : {}),
       policyApprovalGranted: false,
       solveStarted: false,
       action:
@@ -1007,67 +994,3 @@ export class PolicyWorkflow {
     };
   }
 }
-
-export const policyWorkflowTools = [
-  {
-    name: "policy_workflow",
-    description:
-      "Exact source evidence and bounded diagnosis. conflict_status reads the owned result and any legacy checkpoint without numerical work. Follow the host deployment mode. In manager_chat mode there is NO separate approval card: current returns not_required; source review/amendment_review returns checked evidence tied to the direct manager message; apply adopts it. policyApprovalGranted=false is not a run blocker in that mode, and no independent approval is claimed. In owner_review mode only, use current/status to reuse approval or obtain one card for a changed policy, never per run. For a manager-selected person-specific change, keep the baseline and draft a separate .rost: wrap the original hard-rule outer person iteration body in if p != PERSON:. For a quota override add if p == PERSON: with the original single count comparison and only its integer bound changed. Submit amendment_review with baseline/candidate, working directories, reason and changes[{ruleId,personId,action:exclude|quota,value?}]. The compiler rejects other semantic changes. Use unified rost job start --background with the unused authorized finite allowance, new output and token-free completion watch. Existing formal contracts and relaxation ledgers are not bypassed; ledger background jobs remain unsupported. No operation starts a solve, renews compute or delivers workbooks. Expert/composed models require their separate route. ",
-    inputSchema: {
-      type: "object",
-      properties: {
-        operation: {
-          type: "string",
-          enum: [
-            "review",
-            "status",
-            "current",
-            "conflict_status",
-            "diagnose",
-            "amendment_review",
-            "relaxation_review",
-            "apply",
-          ],
-        },
-        baseline: { type: "string" },
-        baselineWorkingDirectory: { type: "string" },
-        policy: { type: "string" },
-        workingDirectory: { type: "string" },
-        reason: {
-          type: "string",
-          maxLength: 2000,
-          description:
-            "Brief manager-facing summary in Markdown. Use short paragraphs or one change per bullet, and distinguish changes to hard rules from preferences.",
-        },
-        purpose: { type: "string", enum: ["new_policy", "model_correction"] },
-        changes: {
-          type: "array",
-          minItems: 1,
-          maxItems: 20,
-          items: {
-            type: "object",
-            properties: {
-              ruleId: { type: "string" },
-              personId: { type: "string" },
-              action: { type: "string", enum: ["exclude", "quota"] },
-              value: { type: "integer", minimum: 0, maximum: 1000000 },
-            },
-            required: ["ruleId", "personId", "action"],
-            additionalProperties: false,
-          },
-        },
-        id: { type: "string", pattern: "^[a-f0-9]{64}$" },
-        flowId: { type: "string" },
-        proposal: { type: "string" },
-        diagnosisId: {
-          type: "string",
-          description:
-            "Completed server-held diagnosis of the exact baseline, checked whenever supplied. In owner_review mode it is required for model_correction; amendments require this or an approved baseline. Manager-chat source preparation does not require an approval card.",
-        },
-        seconds: { type: "integer", minimum: 1, maximum: 300 },
-      },
-      required: ["operation"],
-      additionalProperties: false,
-    },
-  },
-];

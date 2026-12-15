@@ -741,6 +741,7 @@ export async function selectRunTools(
     ...managedTools({
       runtime: deps.runtime.describe().id,
       roster: bot.profile !== "general",
+      privateRoster: bot.profile === "roster" && bot.computer?.scope === "dedicated",
       direct:
         run.userId === bot.userId &&
         !conversationThread.groupId &&
@@ -917,7 +918,7 @@ export async function loadComputerInstructions(
   const { heldForTakeover } = hold.takeover;
   const { bot } = parts.records;
   const { context } = parts.connected;
-  const { computerKind, computerMode, graphical, runComputer, storedComputer } = parts.computer;
+  const { computerKind, computerMode, graphical, storedComputer } = parts.computer;
   const { disabledBuiltinTools, graphicalToolsAllowed } = parts.capabilities;
   const { tools } = parts.tools;
   const baseComputerInstruction = persistentComputerInstruction({

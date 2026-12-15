@@ -21,6 +21,7 @@ import {
 } from "../../native-control.js";
 import { nativeHelper } from "../../native-helper.js";
 import { policyWorkflowInstruction } from "../../policy/policy-workflow.js";
+import { beginRuleTurn, trackRuleResult } from "../../policy/rule-turn.js";
 import { isStrategicInitiativeRun } from "../../routines/strategic-initiative.js";
 import { personSpeaker } from "../../runtime/context/history-speakers.js";
 import { backgroundHelpersAllowed } from "../../tasks/background-helpers.js";
@@ -208,6 +209,16 @@ async function modelTurnRequest(
   const { ctx } = turn;
   const { script, state } = turn.ctx;
   const managed = deps.runtime.describe().id === "codex";
+  const reminder =
+    currentTurnMessage?.role === "user" && !scripted
+      ? await beginRuleTurn(
+          ctx,
+          currentTurnMessage.id,
+          currentTurnMessage.blocks
+            .map((block) => (block.kind === "text" ? block.text : ""))
+            .join("\n"),
+        )
+      : undefined;
   const openRuntimeSession =
     managed && deps.sandbox.openRuntimeSession
       ? async (request: Parameters<NonNullable<AgentRunRequest["openRuntimeSession"]>>[0]) => {
@@ -312,7 +323,7 @@ async function modelTurnRequest(
         operationId: runId,
       });
     },
-    prompt: turnData ? `${prompt}\n\n${turnData}` : prompt,
+    prompt: [prompt, turnData, reminder].filter(Boolean).join("\n\n"),
     ...(speakers &&
     (run.trigger === "user" || (run.trigger === "follow_up" && sourceMessage?.role === "user"))
       ? { promptSpeaker: personSpeaker(people, run.userId) }
@@ -463,7 +474,9 @@ async function modelTurnRequest(
       : async (name, args, executionId, route, observer) => {
           if (typeof run.checkpointGeneration === "number")
             await assertCheckpointGeneration(deps.prisma, thread.id, run.checkpointGeneration);
-          return applyTool(ctx, name, args, executionId, route, observer);
+          const edit = state.ruleTurn;
+          const result = await applyTool(ctx, name, args, executionId, route, observer);
+          return trackRuleResult(ctx, edit, name, args, result);
         },
     searchTools: scripted ? undefined : (request) => searchRunTools(ctx, request),
     resolveModel: scripted
@@ -497,8 +510,8 @@ async function modelTurnRequest(
       );
       return audited;
     },
-    claimSteering: (seenIds) =>
-      claimRunSteering(
+    claimSteering: async (seenIds) => {
+      const messages = await claimRunSteering(
         deps,
         {
           threadId: thread.id,
@@ -517,7 +530,13 @@ async function modelTurnRequest(
           computerMode: ctx.computer.mode,
           resumeAnswerReplyContexts,
         },
-      ),
+      );
+      for (const message of messages) {
+        if (message.origin === "user" && message.historyText && !scripted)
+          await beginRuleTurn(ctx, message.messageId, message.historyText);
+      }
+      return messages;
+    },
   };
 }
 

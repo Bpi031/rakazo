@@ -18,6 +18,7 @@ import {
   retainsConversationTurn,
 } from "../../memory/conversation-memory.js";
 import { returnBotMessageOutcome } from "../../messaging/bot-messages.js";
+import { ruleTurnSummary } from "../../policy/rule-turn.js";
 import { clearRoutineBackoff } from "../../routines/routine-backoff.js";
 import { deleteSpentRoutine } from "../../routines/routine-end.js";
 import { isStrategicInitiativeRun } from "../../routines/strategic-initiative.js";
@@ -127,7 +128,11 @@ export async function completeRun(ctx: RunContext) {
   await ctx.computer.checkpoint.flush();
   ctx.state.terminalCheckpointComplete = true;
 
-  const { blocks, text, groupSilentEnd } = await finalReply(ctx);
+  const replyResult = await finalReply(ctx);
+  const { blocks, groupSilentEnd } = replyResult;
+  const ruleStatus = await ruleTurnSummary(ctx);
+  if (ruleStatus) blocks.unshift({ kind: "text", text: `${ruleStatus}\n\n` });
+  const text = ruleStatus ?? replyResult.text;
   if (!(await renewRunLease(deps, runId, ctx.workerId, ctx.fence))) return;
   const botMessageOutcome =
     run.trigger === "bot_message"
