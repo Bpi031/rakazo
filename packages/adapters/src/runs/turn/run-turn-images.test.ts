@@ -8,6 +8,7 @@ import {
 } from "../../media/tool-result-image.js";
 import type { ExecutorDeps } from "../executor/executor-deps.js";
 import {
+  claimRunSteering,
   loadCurrentTurnImages,
   withLatestStepScreenshot,
   withRecentTurnImages,
@@ -47,6 +48,37 @@ it("sends a PNG labeled as JPEG with its actual type on the current turn and in 
   expect(
     await withRecentTurnImages(deps, [message], [{ id: message.id, blocks }], context),
   ).toEqual([{ ...message, images }]);
+});
+
+it.each([0, 1])("reports Codex requeue only for a confirmed write (count=%i)", async (count) => {
+  const lease = { threadId: "thread", botId: "bot", runId: "run", leaseOwner: "worker", leaseFence: 1 };
+  const claimSteering = vi.fn().mockResolvedValue([
+    { id: "pending", messageId: "msg", text: "follow-up", blocks: [] },
+  ]);
+  const tx = {
+    $queryRaw: vi.fn(),
+    run: { findFirst: vi.fn().mockResolvedValue({ id: "run" }) },
+    steeringMessage: { updateMany: vi.fn().mockResolvedValue({ count }) },
+  };
+  const deps = {
+    events: { claimSteering },
+    prisma: {
+      message: { findFirst: vi.fn().mockRejectedValue(new Error("reply unavailable")) },
+      $transaction: (fn: (db: typeof tx) => unknown) => fn(tx),
+    },
+  } as unknown as ExecutorDeps;
+  const context = {
+    operationId: "op", traceId: "trace", spaceId: "space", userId: "user",
+    botId: "bot", runId: "run", signal: new AbortController().signal,
+  };
+  await expect(
+    claimRunSteering(deps, lease, ["sent"], context, [], { hasImages: false, managedCodex: true }),
+  ).rejects.toThrow(count ? "Unsent follow-up returned to the queue" : "reply unavailable");
+  expect(claimSteering).toHaveBeenCalledWith({ ...lease, seenIds: ["sent"], singleMessage: true });
+  expect(tx.steeringMessage.updateMany).toHaveBeenCalledExactlyOnceWith({
+    where: { id: { in: ["pending"] }, runId: "run", botId: "bot", message: { threadId: "thread" } },
+    data: { runId: null, claimedAt: null },
+  });
 });
 
 let cachedOversizedPng: Promise<Buffer> | undefined;

@@ -5,6 +5,7 @@ import type {
   RuntimeSessionRequest,
 } from "@rakazo/adapter-kit";
 export const managedModelPhase: unique symbol;
+export function runtimePostMayHaveArrived(error: unknown): boolean;
 export function openComputerRuntime(
   base: string,
   token: string,

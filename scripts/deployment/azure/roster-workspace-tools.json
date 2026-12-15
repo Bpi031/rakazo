@@ -1,0 +1,9 @@
+{
+  "schema": "rost/rakazo-workspace-tools/v1",
+  "description": "Operator-selected workspace tools for a dedicated roster bot; apply through Rakazo's existing per-bot disabledBuiltinTools settings, not to every bot.",
+  "enabled_builtin_tools": [
+    "list_files", "read_file", "write_file", "attach_file", "shell",
+    "ask_user", "message_user", "rule_priorities", "present_report", "render_plot", "skill_read", "search_history", "read_history",
+    "schedule_create", "schedule_list", "schedule_cancel", "web_search", "web_fetch"
+  ]
+}

@@ -1,6 +1,7 @@
 import type { MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
+import { SESSION_WIRE_BYTES } from "./codex-sessions.mjs";
 import { maxUploadSizeBytes } from "./context.js";
 
 export const MAX_SUPERVISOR_REQUEST_BYTES = 1024 * 1024;
@@ -18,6 +19,8 @@ export function supervisorRequestBodyLimit(
   pathname: string,
   maxBytes = maxUploadSizeBytes,
 ): number {
+  if (method === "POST" && /^\/computers\/[^/]+\/agent-sessions\/[^/]+\/?$/.test(pathname))
+    return SESSION_WIRE_BYTES;
   return method === "POST" && /^\/computers\/[^/]+\/files\/?$/.test(pathname)
     ? supervisorFileContentLimit(maxBytes) + 64 * 1024
     : MAX_SUPERVISOR_REQUEST_BYTES;

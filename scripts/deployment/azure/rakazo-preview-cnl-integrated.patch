@@ -1,0 +1,141 @@
+diff --git a/packages/adapters/src/policy-workflow.py b/packages/adapters/src/policy-workflow.py
+--- a/packages/adapters/src/policy-workflow.py
++++ b/packages/adapters/src/policy-workflow.py
+@@ -26,7 +26,7 @@ def run(request, library):
+             work.command(['cnl', str(source), '--output', str(cnl)], directory)
+             work.command(['cnl', str(source), '--output', str(cnl), '--verify'], directory)
+             manifest = json.loads(read(Path(str(cnl) + '.manifest.json'), 4 * 1024**2))
+-            text = read(cnl).decode('utf8')
++            text = read(cnl, library['MAX_CNL']).decode('utf8')
+             if (manifest.get('source', {}).get('sha256') != sha(raw) or
+                     manifest.get('cnl', {}).get('sha256') != sha(text.encode())):
+                 raise ValueError('CNL manifest does not bind the captured source and review')
+diff --git a/apps/web/src/components/TeamWorkflowsPanel.tsx b/apps/web/src/components/TeamWorkflowsPanel.tsx
+--- a/apps/web/src/components/TeamWorkflowsPanel.tsx
++++ b/apps/web/src/components/TeamWorkflowsPanel.tsx
+@@ -396,7 +396,7 @@ export function TeamWorkflowsPanel() {
+                         {item.participants.find((p) => p.botId === s.botId)?.name}
+                         <span className="ml-2 text-muted-foreground">{s.status}</span>
+                       </strong>
+-                      <ChatMarkdown>{s.text}</ChatMarkdown>
++                      {s.text && <ChatMarkdown>{s.text}</ChatMarkdown>}
+                     </li>
+                   ))}
+                 </ul>
+diff --git a/packages/adapters/src/codex-team-workspace.test.ts b/packages/adapters/src/codex-team-workspace.test.ts
+--- a/packages/adapters/src/codex-team-workspace.test.ts
++++ b/packages/adapters/src/codex-team-workspace.test.ts
+@@ -126,7 +126,7 @@
+     });
+     const image = {
+       name: "fixture.png",
+-      mimeType: "image/png",
++      mimeType: "image/png" as const,
+       data: Buffer.from(
+         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf2kAAAAASUVORK5CYII=",
+         "base64",
+diff --git a/packages/adapters/src/teams/team-service.ts b/packages/adapters/src/teams/team-service.ts
+--- a/packages/adapters/src/teams/team-service.ts
++++ b/packages/adapters/src/teams/team-service.ts
+@@ -63,18 +63,23 @@ export class TeamService {
+     const rows = [];
+     for (const member of members) {
+       const where = { userId: member.userId, space: { organizationId: scope.organizationId } };
+-      const usage = await this.db.usageRecord.aggregate({
+-        where: { ...where, createdAt: { gte: since } },
+-        _sum: { inputTokens: true, outputTokens: true, totalTokens: true, costUsd: true },
+-        _count: {
+-          _all: true,
+-          inputTokens: true,
+-          outputTokens: true,
+-          totalTokens: true,
+-          costUsd: true,
+-        },
+-      });
++      // Usage survives deletion and deliberately has no Prisma relations.
++      const [usage] = await this.db.$queryRaw<Array<{
++        calls: number;
++        inputTokens: number | null;
++        outputTokens: number | null;
++        totalTokens: number | null;
++        costUsd: number | null;
++        unknownCostCalls: number;
++      }>>`
++        SELECT count(*)::float8 AS calls,
++          CASE WHEN count(u."inputTokens")=count(*) THEN coalesce(sum(u."inputTokens"),0)::float8 END AS "inputTokens",
++          CASE WHEN count(u."outputTokens")=count(*) THEN coalesce(sum(u."outputTokens"),0)::float8 END AS "outputTokens",
++          CASE WHEN count(u."totalTokens")=count(*) THEN coalesce(sum(u."totalTokens"),0)::float8 END AS "totalTokens",
++          CASE WHEN count(u."costUsd")=count(*) THEN coalesce(sum(u."costUsd"),0)::float8 END AS "costUsd",
++          (count(*)-count(u."costUsd"))::float8 AS "unknownCostCalls"
++        FROM usage_records u JOIN spaces s ON s.id=u."spaceId"
++        WHERE s."organizationId"=${scope.organizationId} AND u."userId"=${member.userId} AND u."createdAt">=${since}`;
++      if (!usage) throw new Error("Usage aggregate did not return a row");
+       const control = await this.db.teamMemberControl.findUnique({
+@@ -115,8 +120,6 @@ export class TeamService {
+           computers = [{ available: false, reason: "observation_unavailable" }];
+         }
+       }
+-      const complete = (name: "inputTokens" | "outputTokens" | "totalTokens" | "costUsd") =>
+-        usage._count[name] === usage._count._all ? (usage._sum[name] ?? 0) : null;
+       const spaces = await this.db.spaceMember.findMany({
+@@ -134,14 +137,7 @@ export class TeamService {
+         quotaBytes: Number(control?.quotaBytes ?? DEFAULT_MEMBER_BYTES),
+         storage,
+         computers,
+-        usage: {
+-          calls: usage._count._all,
+-          inputTokens: complete("inputTokens"),
+-          outputTokens: complete("outputTokens"),
+-          totalTokens: complete("totalTokens"),
+-          costUsd: complete("costUsd"),
+-          unknownCostCalls: usage._count._all - usage._count.costUsd,
+-        },
++        usage,
+         activeRuns: runs,
+diff --git a/packages/adapters/src/teams/team-postgres-smoke.ts b/packages/adapters/src/teams/team-postgres-smoke.ts
+--- a/packages/adapters/src/teams/team-postgres-smoke.ts
++++ b/packages/adapters/src/teams/team-postgres-smoke.ts
+@@ -160,6 +160,17 @@
+   const run = await db.run.findFirstOrThrow({ where: { botId: bots[0]!.id } });
+   assert.equal(run.trigger, "bot_message");
+   checks++;
++  const usage = { userId: ids[1]!, provider: "synthetic", model: "fixture", inputTokens: 4 };
++  await db.usageRecord.createMany({ data: [
++    { ...usage, spaceId: scope(1).spaceId, outputTokens: 3, totalTokens: 7, costUsd: 0.1 },
++    { ...usage, spaceId: scope(1).spaceId, outputTokens: 2, totalTokens: 6 },
++    { ...usage, spaceId: scope(2).spaceId, inputTokens: 100, outputTokens: 100, totalTokens: 200, costUsd: 7 },
++  ] });
+   const memberView = await service.overview(scope(1));
++  assert.deepEqual(memberView.members[0]!.usage, {
++    calls: 2, inputTokens: 8, outputTokens: 5, totalTokens: 13, costUsd: null, unknownCostCalls: 1,
++  });
++  checks++;
+   assert.equal(memberView.members.length, 1);
+@@ -202,4 +213,5 @@
+ } finally {
++  await db.usageRecord.deleteMany({ where: { userId: { in: ids } } });
+   await db.organization.deleteMany({ where: { id: { in: [org, foreign] } } });
+diff --git a/apps/api/src/account-admin-postgres-smoke.ts b/apps/api/src/account-admin-postgres-smoke.ts
+--- a/apps/api/src/account-admin-postgres-smoke.ts
++++ b/apps/api/src/account-admin-postgres-smoke.ts
+@@ -28,7 +28,7 @@ try {
+   assert.equal(await db.user.count(), 0, "Account smoke requires an empty database");
++  process.env.AGENT_RUNTIME = "codex";
+   process.env.TEAM_MANAGEMENT_ENABLED = "0";
+   process.env.TEAM_MESSAGING_ENABLED = "1";
+-  await db.deploymentSettings.create({
++  await db.managedSignupPolicy.create({
+     data: {
+       id: "default",
+       signupsEnabled: true,
+@@ -59,6 +59,12 @@ try {
+   const user = await db.user.findUniqueOrThrow({ where: { email: credentials.email } });
+   await db.user.update({ where: { id: user.id }, data: { emailVerified: true } });
++  assert.equal((await requireMembership(db, user)).isDeploymentOwner, false);
++  checks++;
++  await db.deploymentSettings.update({
++    where: { id: "default" },
++    data: { ownerUserId: user.id },
++  });
+   const actor = await requireMembership(db, user);
+   assert.equal(actor.isDeploymentOwner, true);

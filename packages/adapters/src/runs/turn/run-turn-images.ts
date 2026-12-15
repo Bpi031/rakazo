@@ -6,7 +6,9 @@ import {
   storedImageMimeType,
 } from "@rakazo/contracts";
 import { blocksToAgentHistoryText } from "@rakazo/core";
+import { deferSteering } from "@rakazo/db";
 import { MODEL_IMAGE_MAX_RAW_BYTES, prepareImageForModel } from "../../media/tool-result-image.js";
+import { SteeringRequeued } from "../../native-attempt.js";
 import { listCurrentTurnFiles } from "../../storage/thread-artifacts.js";
 import { currentTurnFilesInstruction } from "../../storage/thread-artifacts.prompt.js";
 import { loadReplyContext } from "../assembly/reply-context.js";
@@ -377,11 +379,16 @@ export async function claimRunSteering(
   currentTurn: {
     messageId?: string;
     hasImages: boolean;
+    managedCodex?: boolean;
     computerMode?: Parameters<typeof listCurrentTurnFiles>[3];
     resumeAnswerReplyContexts?: ReadonlyMap<string, string>;
   },
 ): Promise<AgentSteeringMessage[]> {
-  const steering = await deps.events.claimSteering({ ...lease, seenIds });
+  const steering = await deps.events.claimSteering({
+    ...lease,
+    seenIds,
+    ...(currentTurn.managedCodex ? { singleMessage: true } : {}),
+  });
   return Promise.all(
     steering.map(async (item) => {
       const { images, files, unavailableInstruction } = await settleSteeringAttachmentLoads(
@@ -392,17 +399,18 @@ export async function claimRunSteering(
         item.blocks,
         context.signal,
       );
-      if (files.length) pendingTurnFiles.push(item.blocks);
       const filesInstruction = currentTurnFilesInstruction(files);
       const answerReplyContext = currentTurn.resumeAnswerReplyContexts?.get(item.messageId);
+      const reply =
+        answerReplyContext ?? (await loadReplyContext(deps.prisma, lease.threadId, item.messageId));
+      if (files.length) pendingTurnFiles.push(item.blocks);
       return {
         id: item.id,
         messageId: item.messageId,
         origin: item.origin,
         historyText: item.text,
         text: [
-          answerReplyContext ??
-            (await loadReplyContext(deps.prisma, lease.threadId, item.messageId)),
+          reply,
           answerReplyContext === undefined ? item.text : undefined,
           filesInstruction,
           unavailableInstruction,
@@ -422,7 +430,18 @@ export async function claimRunSteering(
         ),
       };
     }),
-  );
+  ).catch(async (error) => {
+    // No ID has reached the adapter's dispatch protection or its cleanup set yet.
+    if (currentTurn.managedCodex && steering.length) {
+      const returned = await deferSteering(deps.prisma, {
+        ...lease,
+        seenIds,
+        ids: steering.map((item) => item.id),
+      });
+      if (returned && !context.signal.aborted) throw new SteeringRequeued();
+    }
+    throw error;
+  });
 }
 
 /**

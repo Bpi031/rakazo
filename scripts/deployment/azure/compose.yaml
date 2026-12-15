@@ -1,0 +1,150 @@
+name: ${ROST_COMPOSE_PROJECT:-rost-rakazo}
+
+x-app: &app
+  image: ${ROST_DEPLOY_APP_IMAGE:-rost-rakazo-app:20261019-workspace3}
+  platform: linux/amd64
+  init: true
+  restart: unless-stopped
+  env_file: ./config/app.env
+  volumes:
+    - ${ROST_DATA_ROOT:-./data}:/data
+    - ${ROST_STORAGE_CONTROL_ROOT:-./storage-control}:/run/rost-team-storage:ro
+  secrets:
+    - capability_key
+  environment: &environment
+    DATA_DIR: /data
+    DATABASE_URL: postgres://rakazo:${POSTGRES_PASSWORD:?Set the generated database secret}@postgres:5432/rakazo
+    SANDBOX_SUPERVISOR_URL: http://supervisor:7091
+    SANDBOX_PROVIDER: docker
+    COMPUTER_DEFAULT_MODE: ${COMPUTER_DEFAULT_MODE:-team}
+    SANDBOX_MAX_COMPUTERS_PER_USER: ${SANDBOX_MAX_COMPUTERS_PER_USER:-0}
+    WAKEUP_DRIVER: graphile
+    AGENT_RUNTIME: codex
+    CODEX_CAPABILITY_KEY_FILE: /run/secrets/capability_key
+    CODEX_INFERENCE_BASE_URL: http://rost-inference:8080/v1
+    CODEX_DEPLOYMENTS: ${CODEX_DEPLOYMENTS:?Set actual deployment names}
+    TEAM_MANAGEMENT_ENABLED: ${TEAM_MANAGEMENT_ENABLED:-0}
+    TEAM_MESSAGING_ENABLED: ${TEAM_MESSAGING_ENABLED:-1}
+    ROST_SOLVER_USER_IDS: ${ROST_SOLVER_USER_IDS:-}
+    ROST_CODEX_WORKBENCH: ${ROST_CODEX_WORKBENCH:-1}
+    ROST_AGENT_NATIVE: ${ROST_AGENT_NATIVE:-0}
+    ROST_POLICY_REVIEW_MODE: ${ROST_POLICY_REVIEW_MODE:-owner_review}
+    ROST_DEVELOPER_USER_IDS: ${ROST_DEVELOPER_USER_IDS:-}
+    TEAM_STORAGE_SOCKET: /run/rost-team-storage/broker.sock
+    TEAM_STORAGE_MAPPINGS: /run/rost-team-storage/mappings
+  depends_on:
+    postgres: {condition: service_healthy}
+    supervisor: {condition: service_started}
+    inference: {condition: service_started}
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:?Set a reviewed postgres image digest}
+    platform: linux/amd64
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: rakazo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set generated database secret}
+      POSTGRES_DB: rakazo
+    volumes: [pgdata:/var/lib/postgresql/data]
+    mem_limit: 2g
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U rakazo -d rakazo]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  supervisor:
+    image: ${ROST_DEPLOY_SUPERVISOR_IMAGE:-rost-rakazo-supervisor:20261019-workspace3}
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    environment:
+      DATA_DIR: /data
+      SUPERVISOR_HOST: 0.0.0.0
+      SUPERVISOR_PORT: "7091"
+      DOCKER_SOCKET: /var/run/docker.sock
+      SANDBOX_SUPERVISOR_TOKEN: ${SANDBOX_SUPERVISOR_TOKEN:?Set generated supervisor token}
+      RAKAZO_COMPUTER_IMAGE: ${ROST_DEPLOY_MANAGER_IMAGE:-rost-rakazo-codex:0.1.7-workspace3}
+      RAKAZO_MEMBER_IMAGE: ${ROST_DEPLOY_MEMBER_IMAGE:-rost-rakazo-member:0.1.7-workspace3}
+      TEAM_MANAGEMENT_ENABLED: ${TEAM_MANAGEMENT_ENABLED:-0}
+      TEAM_STORAGE_MAPPINGS: /run/rost-team-storage/mappings
+      RAKAZO_COMPUTER_MEMORY: ${RAKAZO_COMPUTER_MEMORY:-32g}
+      RAKAZO_COMPUTER_CPUS: ${RAKAZO_COMPUTER_CPUS:-8}
+      RAKAZO_COMPUTER_PIDS_LIMIT: "2048"
+      SANDBOX_MAX_COMPUTERS_PER_SPACE: ${SANDBOX_MAX_COMPUTERS_PER_SPACE:-0}
+      SANDBOX_SCREEN_NETWORK: isolated
+      SANDBOX_COMPUTER_EGRESS: restricted
+      CODEX_GATEWAY_CONTAINER: ${ROST_GATEWAY_CONTAINER:-rost-inference}
+      ROST_AGENT_NATIVE: ${ROST_AGENT_NATIVE:-0}
+      ROST_POLICY_REVIEW_MODE: ${ROST_POLICY_REVIEW_MODE:-owner_review}
+      CODEX_INFERENCE_BASE_URL: http://rost-inference:8080/v1
+      CODEX_DEPLOYMENTS: ${CODEX_DEPLOYMENTS:?Set actual deployment names}
+      ROST_GUROBI_LICENSE_HOST: ${ROST_GUROBI_LICENSE_HOST:?Set absolute VM license path}
+    volumes:
+      - ${ROST_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+      - ${ROST_DATA_ROOT:-./data}:/data
+      - ${ROST_STORAGE_CONTROL_ROOT:-./storage-control}:/run/rost-team-storage:ro
+    mem_limit: 512m
+
+  inference:
+    image: ${ROST_DEPLOY_GATEWAY_IMAGE:-rost-inference:20261019-workspace3}
+    dns:
+      - ${ROST_GATEWAY_DNS_PRIMARY:-1.1.1.1}
+      - ${ROST_GATEWAY_DNS_SECONDARY:-8.8.4.4}
+    platform: linux/amd64
+    container_name: ${ROST_GATEWAY_CONTAINER:-rost-inference}
+    networks:
+      default:
+        aliases: [rost-inference]
+    init: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    volumes:
+      - ./config/routes.json:/etc/rost/routes.json:ro
+      - inference-state:/state
+    secrets: [capability_key, foundry_key]
+    mem_limit: 256m
+    pids_limit: 64
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+
+  api:
+    <<: *app
+    command: [bash, -lc, pnpm --filter @rakazo/db exec prisma migrate deploy && pnpm --filter @rakazo/api start]
+    environment:
+      <<: *environment
+      API_HOST: 0.0.0.0
+    mem_limit: 2g
+
+  worker:
+    <<: *app
+    command: [pnpm, --filter, '@rakazo/worker', start]
+    environment:
+      <<: *environment
+      BETTER_AUTH_SECRET: ""
+      SCREEN_PROXY_SECRET: ""
+    mem_limit: 2g
+
+  web:
+    image: ${ROST_DEPLOY_APP_IMAGE:-rost-rakazo-app:20261019-workspace3}
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    command: [pnpm, --filter, '@rakazo/web', preview, --host, 0.0.0.0, --port, '5173']
+    environment:
+      API_PROXY_TARGET: http://api:3100
+      SCREEN_PROXY_SECRET: ${SCREEN_PROXY_SECRET:?Set generated screen token}
+      RAKAZO_HOST: ${RAKAZO_HOST:-localhost}
+    ports: ["127.0.0.1:${ROST_WEB_BIND_PORT:-5173}:5173"]
+    mem_limit: 512m
+    depends_on: [api]
+
+secrets:
+  capability_key: {file: ./secrets/capability_key}
+  foundry_key: {file: ./secrets/foundry_key}
+
+volumes:
+  pgdata:
+  inference-state:

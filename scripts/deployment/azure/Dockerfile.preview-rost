@@ -1,0 +1,37 @@
+# syntax=docker/dockerfile:1
+ARG RUNTIME_IMAGE=debian:bookworm-slim
+FROM ${RUNTIME_IMAGE}
+ARG TARGETARCH
+RUN test "$TARGETARCH" = amd64 \
+    && apt-get update && apt-get install -y --no-install-recommends \
+       python3 python3-venv libstdc++6 libgomp1 ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1000 rakazo && useradd --uid 1000 --gid 1000 --create-home rakazo \
+    && python3 -m venv /opt/rost-python
+COPY requirements-solver.lock /tmp/requirements-solver.lock
+COPY gurobi/ /opt/gurobi/
+COPY runtime/link_native.py /tmp/link_native.py
+RUN /opt/rost-python/bin/python3 -m pip install --no-cache-dir --require-hashes -r /tmp/requirements-solver.lock \
+    && ln -s libgurobi.so.14.0.0 /opt/gurobi/lib/libgurobi140.so \
+    && /opt/rost-python/bin/python3 -I /tmp/link_native.py 14.0.0 \
+    && printf '%s\n' /opt/gurobi/lib > /etc/ld.so.conf.d/rost-gurobi.conf \
+    && ldconfig
+COPY rost-preview/bin/ /opt/rost/bin/
+COPY rost-preview/share/rost/ /opt/rost/skills/rost/
+COPY runtime/ /opt/rost/deploy/
+COPY rost-preview/LICENSE rost-preview/README.md rost-preview/PREVIEW_EVIDENCE.json build-input.json /opt/rost/
+RUN /opt/rost-python/bin/python3 -I /opt/rost/deploy/write_bundle_manifest.py \
+    && chmod -R go-w /opt/rost /opt/gurobi /opt/rost-python \
+    && install -d -m 0750 -o 0 -g 1000 /run/rost-license
+ENV PATH=/opt/rost/bin:/opt/gurobi/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    GUROBI_HOME=/opt/gurobi \
+    ROST_RUNTIME_PYTHON=/opt/rost-python/bin/python3 \
+    ROST_AGENT_SKILL_DIR=/opt/rost/skills/rost \
+    GRB_LICENSE_FILE=/run/rost-license/gurobi.lic \
+    GUROBI_THREADS=0
+LABEL org.opencontainers.image.version="0.1.8-dev.3" rost.gurobi.version="14.0.0"
+USER 1000:1000
+WORKDIR /home/rakazo
+RUN /opt/rost-python/bin/python3 -B -I /opt/rost/deploy/container_check.py \
+    && gurobi_cl --version
+CMD ["rost", "doctor", "--json"]

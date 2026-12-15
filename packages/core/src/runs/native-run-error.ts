@@ -5,7 +5,7 @@ const modelReplies = new Map([
   ["ROST_INFERENCE_REQUEST_REJECTED", "The gateway rejected the model request before sending it."],
   [
     "ROST_MODEL_IMAGE_BYTES",
-    "Use smaller images or start a new chat. Images already in this chat count toward the 1 MB limit.",
+    "The connected model service could not accept this image request. Try sending fewer images together.",
   ],
   [
     "ROST_MODEL_IMAGE_INVALID",
@@ -104,6 +104,26 @@ export function nativeRunError(details: string): { summary: string; details: str
       summary: "Rakazo stopped receiving updates from the bot's computer.",
       details:
         "No automatic retry was made. Check the bot's computer and any existing roster job before continuing.",
+    };
+  }
+  if (code === "ROST_TOOL_DELIVERY_UNKNOWN") {
+    return {
+      summary: "Rakazo could not confirm that Codex received a tool result.",
+      details:
+        "The tool may already have run. No automatic retry was made. Check existing work and saved outputs before continuing.",
+    };
+  }
+  if (code === "ROST_STEERING_REQUEUE_UNKNOWN") {
+    return {
+      summary: "Rakazo could not confirm that your follow-up was queued.",
+      details: "Check the chat and any ongoing work before resending your message.",
+    };
+  }
+  if (code === "ROST_STEERING_DELIVERY_UNKNOWN") {
+    return {
+      summary: "Rakazo could not confirm that Codex received your follow-up.",
+      details:
+        "Your message remains in the chat. Rakazo did not resend it. Check existing work before continuing.",
     };
   }
   if (

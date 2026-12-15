@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { getLogger } from "@rakazo/logging";
 import {
   isInternalTermination,
@@ -6,6 +7,7 @@ import {
   terminatingReplyText,
 } from "./approvals/approval-effect.js";
 import { canonicalToolPaths } from "./bot-path-contract.mjs";
+import { fitsSessionEvent } from "../../core/src/codex-media.mjs";
 import { codexImages, codexQuestion } from "./codex-inputs.mjs";
 import {
   boundedToolResult,
@@ -22,12 +24,14 @@ import {
   toolWireSchema,
   usageFromCodex,
 } from "./codex-protocol-wire.mjs";
-import { managedModelPhase } from "./codex-transport.mjs";
+import { managedModelPhase, runtimePostMayHaveArrived } from "./codex-transport.mjs";
 import { managedEffort } from "./managed-reasoning.mjs";
 import { liftMcpResultImages } from "./mcp/mcp-result-images.js";
 import { MCP_IMAGE_OMITTED_TEXT_MODEL } from "./mcp/mcp-result-images.prompt.js";
-import { NativeAttemptLostError } from "./native-attempt.js";
+import { NativeAttemptLostError, SteeringRequeued } from "./native-attempt.js";
 import { NativeFileObservationRejected } from "./native-control.js";
+import { midTaskMessageFromPrompt, midTaskMessagePrompt } from "./runs/assembly/run-replies.prompt.js";
+import { neutralizeSpeakerLabels } from "./runtime/context/history-speakers.js";
 import {
   boundedCapabilities,
   completionOutputSchema,
@@ -162,7 +166,7 @@ export class CodexProtocolRuntime {
             instructions: request.sessionInstructions ?? request.instructions,
             tools: request.tools,
             guidance: scopedTaskGuidance(request.tools, request.workspace),
-            protocol: "0.144.5",
+            protocol: "0.177.3",
             boundary: "stable-instructions-v2",
           }),
         )
@@ -261,6 +265,10 @@ export class CodexProtocolRuntime {
     let pendingWatches = 0;
     let closed;
     const close = () => (closed ??= Promise.resolve().then(() => session.close()));
+    const deliveryUnknown = () =>
+      new Error("ROST_TOOL_DELIVERY_UNKNOWN: Could not verify the tool result reached Codex.");
+    let toolDelivery,
+      postingToolResult = false;
     owner.close = close;
     const interrupt = () => {
       void close().catch(() => {
@@ -280,8 +288,10 @@ export class CodexProtocolRuntime {
       registeredTools = new Map();
     let pause = false;
     const seenSteering = new Set(),
-      unacknowledgedSteering = new Set(),
-      steeringRequests = new Map();
+      deferrableSteering = new Set(),
+      pendingSteering = new Set();
+    const steeringUnknown = () =>
+      new Error("ROST_STEERING_DELIVERY_UNKNOWN: Codex did not confirm the follow-up.");
     let nativeTools,
       nativeInstructions,
       models,
@@ -312,16 +322,82 @@ export class CodexProtocolRuntime {
       answer = { id, phase, text: content, complete };
     };
     let steeringPending,
+      postingSteering = false,
+      steeringDeferred = false,
       steeringPoll,
       steeringTimer,
       steeringFailure,
+      terminalAwaitingSteer,
+      steerDrainTimer,
+      steerDrainExpired = false,
+      finishing = false,
       closing = false;
-    const send = async (method, params) => {
+    const returnFollowUps = async () => {
+      if (!deferrableSteering.size || !request.deferSteering) return;
+      const ids = [...deferrableSteering];
+      // A failed write may have committed. Never repeat it during cleanup.
+      deferrableSteering.clear();
+      let confirmed = true;
+      for (let start = 0; start < ids.length; start += 1000) {
+        try {
+          if ((await request.deferSteering(ids.slice(start, start + 1000))) === false)
+            confirmed = false;
+        } catch {
+          confirmed = false;
+        }
+      }
+      if (!confirmed)
+        throw new Error("ROST_STEERING_REQUEUE_UNKNOWN: Follow-up queue update unconfirmed.");
+    };
+    const finishSteering = async () => {
+      finishing = true;
+      // Join any unfinished claim, but never wait for a POST after its RPC reply.
+      if (!postingSteering) await steeringPoll;
+      if (pendingSteering.size) throw steeringUnknown();
+      if (steeringFailure) throw steeringFailure;
+      await returnFollowUps();
+    };
+    const steeringText = (message) => {
+      if (typeof message.text !== "string" || message.images?.length) return null;
+      const speaker = request.promptSpeaker;
+      const text = speaker ? neutralizeSpeakerLabels(message.text) : message.text;
+      if (message.origin !== "user") return midTaskMessageFromPrompt(text, message.origin);
+      const name = toolWireName("message_user");
+      const reply = registeredTools.get(name);
+      return midTaskMessagePrompt(
+        speaker ? `[${speaker}]: ${text}` : text,
+        Boolean(reply && !reply.denied),
+        name,
+      );
+    };
+    const canSteer = () =>
+      !steeringDeferred &&
+      !finishing &&
+      !pause &&
+      !closing &&
+      !postingToolResult &&
+      !toolDelivery &&
+      !context.signal.aborted;
+    const send = async (method, params, steeringId) => {
       context.signal.throwIfAborted();
       const id = ++sequence;
-      pending.set(id, method);
+      // The app-server reply can arrive before the supervisor's send request returns.
+      pending.set(id, { method, steeringId, expectedTurnId: params?.expectedTurnId });
       await session.send({ id, method, params });
-      return id;
+    };
+    const recordSteeringReply = (message, { steeringId, expectedTurnId }) => {
+      if (
+        message.result === undefined &&
+        Number.isInteger(message.error?.code) &&
+        typeof message.error.message === "string"
+      ) {
+        deferrableSteering.add(steeringId);
+        steeringDeferred = true;
+      } else if (message.error !== undefined || message.result?.turnId !== expectedTurnId) {
+        throw steeringUnknown();
+      }
+      pending.delete(message.id);
+      pendingSteering.delete(steeringId);
     };
     const usageEvent = () => ({
       type: "usage",
@@ -481,6 +557,7 @@ export class CodexProtocolRuntime {
       if (compacting && compactAcknowledged && compactCompleted) {
         retiredCompactionTurn = turnId;
         compacting = false;
+        session.retireManagedModelStatus?.();
         await startTurn();
       }
     };
@@ -548,8 +625,19 @@ export class CodexProtocolRuntime {
         clientInfo: { name: "rost_rakazo", version: "0.1.0" },
         capabilities: { experimentalApi: true },
       });
-      for await (const message of session.messages) {
+      for await (let message of session.messages) {
         if (context.signal?.aborted) return;
+        if (terminalAwaitingSteer) {
+          if (steerDrainExpired) throw steeringUnknown();
+          const call = message.method === undefined && pending.get(message.id);
+          if (call?.method !== "turn/steer") continue;
+          if (Buffer.byteLength(JSON.stringify(message)) > MAX_FRAME_BYTES) throw steeringUnknown();
+          recordSteeringReply(message, call);
+          if (pendingSteering.size) continue;
+          clearTimeout(steerDrainTimer);
+          message = terminalAwaitingSteer;
+          terminalAwaitingSteer = undefined;
+        }
         if (message[managedModelPhase]) {
           if (turnId && !compacting && !request.nativeWorker) {
             const label = {
@@ -561,11 +649,15 @@ export class CodexProtocolRuntime {
           }
           continue;
         }
-        if (Buffer.byteLength(JSON.stringify(message)) > MAX_FRAME_BYTES)
-          throw new Error("Codex frame exceeds cap");
+        if (!fitsSessionEvent(message, MAX_FRAME_BYTES)) throw new Error("Codex frame exceeds cap");
         if (message.id !== undefined && !message.method) {
-          const method = pending.get(message.id);
-          if (!method) throw new Error("Unmatched Codex response");
+          const call = pending.get(message.id);
+          if (!call) throw new Error("Unmatched Codex response");
+          const { method } = call;
+          if (method === "turn/steer") {
+            recordSteeringReply(message, call);
+            continue;
+          }
           pending.delete(message.id);
           if (method === "fs/watch") {
             await request.nativeControl.observe("watch", {
@@ -573,12 +665,6 @@ export class CodexProtocolRuntime {
               ...(message.error ? { reason: "Native file watching unavailable" } : {}),
             });
             if (--pendingWatches === 0) await startTurn();
-            continue;
-          }
-          if (method === "turn/steer") {
-            if (!message.error && message.result?.turnId === turnId) {
-              unacknowledgedSteering.delete(steeringRequests.get(message.id));
-            } else if (!message.error) throw new Error("Steering acknowledged a different turn");
             continue;
           }
           if (message.error) throw rpcFailure(method, message.error);
@@ -729,36 +815,65 @@ export class CodexProtocolRuntime {
             )
               throw new Error("Codex turn identity is missing or changed");
             turnId = started;
-            if (request.claimSteering && request.deferSteering && !steeringTimer)
+            if (
+              request.claimSteering &&
+              request.protectSteering &&
+              request.deferSteering &&
+              !steeringTimer
+            )
               steeringTimer = setInterval(() => {
-                if (steeringPending || completed || pause || closing || context.signal?.aborted)
-                  return;
+                if (steeringPending || pendingSteering.size || !canSteer()) return;
                 steeringPending = true;
                 steeringPoll = (async () => {
                   try {
                     const messages = await request.claimSteering([...seenSteering]);
-                    for (const m of messages) unacknowledgedSteering.add(m.id);
-                    if (completed || pause || closing || context.signal?.aborted) return;
-                    if (messages.length > 16) throw new Error("Steering batch exceeds cap");
                     for (const m of messages) {
-                      if (completed || pause || closing || context.signal?.aborted) break;
+                      if (!seenSteering.has(m.id)) deferrableSteering.add(m.id);
+                    }
+                    if (!canSteer()) return;
+                    // The store may return the entire backlog. Bound work per poll,
+                    // leaving untouched IDs eligible for the next poll or deferral.
+                    for (const m of messages.slice(0, 16)) {
+                      if (!canSteer()) break;
                       if (seenSteering.has(m.id)) continue;
                       seenSteering.add(m.id);
-                      if (
-                        typeof m.text !== "string" ||
-                        Buffer.byteLength(m.text) > 32000 ||
-                        m.images?.length
-                      )
+                      const text = steeringText(m);
+                      if (text === null || Buffer.byteLength(text) > 32000) {
+                        // Later messages can refer to this attachment or instruction.
+                        // Keep the entire suffix for the normal follow-up turn.
+                        steeringDeferred = true;
+                        break;
+                      }
+                      if (!(await request.protectSteering(m.id))) {
+                        deferrableSteering.delete(m.id);
                         continue;
-                      const id = await send("turn/steer", {
-                        threadId,
-                        expectedTurnId: turnId,
-                        input: [{ type: "text", text: m.text }],
-                      });
-                      steeringRequests.set(id, m.id);
+                      }
+                      if (!canSteer()) return;
+                      deferrableSteering.delete(m.id);
+                      pendingSteering.add(m.id);
+                      postingSteering = true;
+                      try {
+                        await send(
+                          "turn/steer",
+                          {
+                            threadId,
+                            expectedTurnId: turnId,
+                            input: [{ type: "text", text }],
+                          },
+                          m.id,
+                        );
+                      } catch {
+                        // The POST response is not the Codex acknowledgement.
+                        // Keep reading for the exact reply, and do not resend.
+                      } finally {
+                        postingSteering = false;
+                      }
+                      if (pendingSteering.has(m.id)) break;
                     }
                   } catch (error) {
-                    if (!completed && !pause && !closing) steeringFailure = error;
+                    // A confirmed requeue belongs to the next turn. Do not claim it again.
+                    if (error instanceof SteeringRequeued) steeringDeferred = true;
+                    else if (finishing || canSteer()) steeringFailure = error;
                   } finally {
                     steeringPending = false;
                   }
@@ -793,7 +908,7 @@ export class CodexProtocolRuntime {
           )
         )
           continue;
-        const resuming = [...pending.values()].includes("thread/resume")
+        const resuming = [...pending.values()].some(({ method }) => method === "thread/resume")
           ? preparation?.previous?.threadId
           : undefined;
         if (
@@ -810,6 +925,28 @@ export class CodexProtocolRuntime {
           throw new Error("Cross-thread Codex event");
         if (p.turnId !== undefined && turnId && p.turnId !== turnId)
           throw new Error("Cross-turn Codex event");
+        if (toolDelivery) {
+          if (!notification || message.method === "turn/completed") throw deliveryUnknown();
+          if (
+            message.method === "item/completed" &&
+            p.item?.type === "dynamicToolCall" &&
+            p.item.id === toolDelivery.callId
+          ) {
+            if (
+              p.threadId !== threadId ||
+              p.turnId !== turnId ||
+              p.item.tool !== toolDelivery.tool ||
+              p.item.namespace != null ||
+              p.item.error != null ||
+              p.item.status !== (toolDelivery.result.success ? "completed" : "failed") ||
+              p.item.success !== toolDelivery.result.success ||
+              !isDeepStrictEqual(p.item.contentItems, toolDelivery.result.contentItems)
+            )
+              throw deliveryUnknown();
+            clearTimeout(toolDelivery.timer);
+            toolDelivery = undefined;
+          } else if (message.method !== "serverRequest/resolved") continue;
+        }
         // The pinned server allocates these IDs once per process. They are independent of
         // both model tool-call IDs and our outgoing RPC IDs.
         if (notification && message.method === "serverRequest/resolved") {
@@ -1022,6 +1159,7 @@ export class CodexProtocolRuntime {
             if (isTerminatingReplyResult(value)) {
               const text = terminatingReplyText(value);
               if (!text) throw new Error("The terminating tool did not provide a reply");
+              await finishSteering();
               await close();
               await accountUsage(usageEvent());
               context.signal.throwIfAborted();
@@ -1075,10 +1213,22 @@ export class CodexProtocolRuntime {
             result.contentItems = result.content;
             delete result.content;
           }
-          await session.send({
-            id: message.id,
-            result: boundedToolResult(result, tool.name, executionId),
-          });
+          const wireResult = boundedToolResult(result, tool.name, executionId);
+          postingToolResult = true;
+          try {
+            await session.send({ id: message.id, result: wireResult });
+          } catch (error) {
+            if (context.signal.aborted) return;
+            if (pause || !runtimePostMayHaveArrived(error)) throw deliveryUnknown();
+            // The HTTP POST is never repeated. Only the pinned app-server's exact tool result can confirm delivery.
+            const timer = setTimeout(() => {
+              void close().catch(() => {});
+            }, 10_000);
+            timer.unref?.();
+            toolDelivery = { timer, callId: p.callId, tool: p.tool, result: wireResult };
+          } finally {
+            postingToolResult = false;
+          }
           if (pause) return;
         } else if (message.method === "item/tool/requestUserInput" && message.id !== undefined) {
           if (!turnId || p.threadId !== threadId || p.turnId !== turnId)
@@ -1126,7 +1276,9 @@ export class CodexProtocolRuntime {
             (turnId && turnId !== started) ||
             (!turnId &&
               !compacting &&
-              ![...pending.values()].some((m) => m === "turn/start" || m === "review/start"))
+              ![...pending.values()].some(
+                ({ method }) => method === "turn/start" || method === "review/start",
+              ))
           )
             throw new Error("Unsolicited Codex turn");
           turnId = started;
@@ -1161,6 +1313,18 @@ export class CodexProtocolRuntime {
           if (p.threadId !== threadId) throw new Error("Unbound Codex terminal event");
           if (!turnId || p.turn?.id !== turnId)
             throw new Error("Codex turn identity is missing or changed");
+          if (!compacting) {
+            finishing = true;
+            if (pendingSteering.size) {
+              // A terminal notification can precede the independent turn/steer reply.
+              terminalAwaitingSteer = message;
+              steerDrainTimer = setTimeout(() => {
+                steerDrainExpired = true;
+                void close().catch(() => getLogger().warn("Codex steering drain close failed"));
+              }, 10_000);
+              continue;
+            }
+          }
           if (p.turn.status !== "completed") throw runtimeFailure(p.turn.error);
           if (compacting) {
             if (compactCompleted) throw new Error("Codex repeated the compaction terminal event");
@@ -1168,6 +1332,7 @@ export class CodexProtocolRuntime {
             await continueAfterCompaction();
             continue;
           }
+          await finishSteering();
           const event = usageEvent();
           await accountUsage(event);
           if (context.signal.aborted) return;
@@ -1262,15 +1427,23 @@ export class CodexProtocolRuntime {
       if (!context.signal.aborted && !completed && !pause)
         throw new Error("Codex stream ended without a terminal event");
     } catch (error) {
-      if (!context.signal.aborted) throw error;
+      if (!context.signal.aborted) {
+        if (toolDelivery) throw deliveryUnknown();
+        if (pendingSteering.size) throw steeringUnknown();
+        throw error;
+      }
     } finally {
       closing = true;
+      clearTimeout(toolDelivery?.timer);
+      clearTimeout(steerDrainTimer);
       if (steeringTimer) clearInterval(steeringTimer);
       context.signal?.removeEventListener("abort", interrupt);
       try {
+        // The RPC reply can precede the HTTP POST response. Abort outstanding
+        // transport I/O before joining the poll; the finalizer awaits this same close.
+        if (steeringPending && !finalizedPause) void close().catch(() => {});
         await steeringPoll;
-        if (unacknowledgedSteering.size && request.deferSteering)
-          await request.deferSteering([...unacknowledgedSteering]);
+        await returnFollowUps();
       } finally {
         try {
           if (lastUsage && !usageAttempted) {

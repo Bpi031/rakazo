@@ -231,7 +231,10 @@ describe("manual compaction", () => {
 
   it("does not treat another turn's terminal event as successful compaction", async () => {
     const f = scenario([], null, undefined, [], [compactStart, complete("old-turn")]);
+    const retire = vi.fn();
+    f.session.retireManagedModelStatus = retire;
     await expect(f.run()).rejects.toThrow("Codex turn identity is missing or changed");
+    expect(retire).not.toHaveBeenCalled();
     expect(f.sent.filter((event) => event.method === "turn/start")).toHaveLength(0);
     expect(f.finished).toEqual([expect.objectContaining({ completed: false })]);
   });
@@ -254,6 +257,13 @@ describe("manual compaction", () => {
       ],
       [compactStart, complete("compact")],
     );
+    const retire = vi.fn();
+    f.session.retireManagedModelStatus = retire;
+    const send = f.session.send;
+    f.session.send = async (frame) => {
+      if (frame.method === "turn/start") expect(retire).toHaveBeenCalledOnce();
+      return send(frame);
+    };
     f.request.nativeControl.receipt = async () => ({ message: "Finished", status: "complete" });
     await f.run();
     expect(f.sent.filter((event) => event.method === "turn/start")).toHaveLength(1);

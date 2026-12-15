@@ -16,7 +16,7 @@ export function boundedCapabilities(models, skills, requirements) {
   )
     throw new Error("Native capability response is incompatible");
   return {
-    protocol: "0.144.5",
+    protocol: "0.177.3",
     models: models.data.map((m) => ({
       id: String(m.id ?? m.model).slice(0, 128),
       efforts: (m.supportedReasoningEfforts ?? [])

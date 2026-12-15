@@ -1,0 +1,10 @@
+ARG RUNTIME_IMAGE
+FROM ${RUNTIME_IMAGE}
+USER root
+COPY runtime/codex_session.py runtime/native_protocol_smoke.py runtime/gateway_proxy_smoke.py runtime/inference_gateway.py /opt/team/runtime/
+COPY runtime/gateway/ /opt/team/runtime/gateway/
+COPY runtime/roster-workflow.md runtime/agent-ui.md /opt/team/runtime/
+COPY runtime/manager-roster-bot.md /opt/team/runtime/
+COPY runtime/rost-direct/ /opt/team/runtime/rost-direct/
+RUN chmod 0644 /opt/team/runtime/codex_session.py /opt/team/runtime/native_protocol_smoke.py /opt/team/runtime/inference_gateway.py
+USER rakazo

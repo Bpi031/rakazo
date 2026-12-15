@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { createInterface } from "node:readline";
+import type { Readable } from "node:stream";
 import { cliEnv, stopProcessTree } from "../../../cli-models/cli-process.js";
 
 /**
@@ -28,6 +28,10 @@ const BRIDGE_ENV = {
   DISABLE_AUTO_COMPACT: "1",
   DISABLE_COMPACT: "1",
   CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "0",
+  CLAUDE_CODE_MAX_RETRIES: "0",
+  CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: "1",
+  // Capability fallback can resend requests outside the ordinary retry budget.
+  CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "1",
   CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
   CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
   ENABLE_TOOL_SEARCH: "false",
@@ -70,6 +74,50 @@ export interface ClaudeCodeProcess {
 
 const STDERR_TAIL_CHARS = 2_000;
 const EXIT_WAIT_MS = 1_000;
+const MAX_STDOUT_FRAME_BYTES = 4 * 1024 * 1024;
+
+async function* streamJsonLines(stdout: Readable): AsyncGenerator<string> {
+  // Frame bytes before decoding so invalid UTF-8 cannot rewrite tool arguments.
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  let buffer = Buffer.alloc(4096);
+  let size = 0;
+  for await (const chunk of stdout) {
+    const bytes: Buffer = chunk;
+    for (let offset = 0; offset < bytes.length; ) {
+      const newline = bytes.indexOf(10, offset);
+      const end = newline < 0 ? bytes.length : newline;
+      const needed = size + end - offset;
+      if (needed > MAX_STDOUT_FRAME_BYTES) {
+        throw new Error(
+          "ROST_CLAUDE_TERMINAL_MISMATCH: Claude Code stdout frame exceeds its byte limit.",
+        );
+      }
+      if (needed > buffer.length) {
+        const grown = Buffer.allocUnsafe(
+          Math.min(MAX_STDOUT_FRAME_BYTES, Math.max(needed, 2 * buffer.length)),
+        );
+        buffer.copy(grown, 0, 0, size);
+        buffer = grown;
+      }
+      bytes.copy(buffer, size, offset, end);
+      size = needed;
+      if (newline < 0) break;
+      let line;
+      try {
+        line = decoder.decode(buffer.subarray(0, size));
+      } catch {
+        throw new Error("ROST_CLAUDE_TERMINAL_MISMATCH: Claude Code sent invalid UTF-8.");
+      }
+      size = 0;
+      offset = newline + 1;
+      yield line;
+    }
+  }
+  if (size)
+    throw new Error(
+      "ROST_CLAUDE_TERMINAL_MISMATCH: Claude Code sent an unterminated stdout frame.",
+    );
+}
 
 export function startClaudeCode(
   args: string[],
@@ -96,9 +144,7 @@ export function startClaudeCode(
   });
   // A broken pipe after the CLI exits surfaces as its exit; it must not crash the worker.
   child.stdin.on("error", () => {});
-  const lines = createInterface({ input: child.stdout, crlfDelay: Number.POSITIVE_INFINITY })[
-    Symbol.asyncIterator
-  ]();
+  const lines = streamJsonLines(child.stdout);
   return {
     async nextLine() {
       if (spawnError) throw spawnError;
@@ -127,8 +173,9 @@ export function startClaudeCode(
       child.stdin.end();
     },
     stop() {
-      lines.return?.();
       stopProcessTree(child);
+      child.stdout.destroy();
+      void lines.return(undefined).catch(() => {});
     },
     stderrTail() {
       return stderr.trim();

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, symlinkSync } from "node:fs";
-import { readdir, readFile, rm, stat } from "node:fs/promises";
+import { constants, mkdirSync, symlinkSync } from "node:fs";
+import { lstat, open, readdir, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { bestEffort } from "@rakazo/logging";
 import { privateFolder } from "../../../cli-models/cli-process.js";
@@ -21,6 +21,8 @@ export interface SavedSession {
   id: string;
   /** The CLI's id for its last entry before the reply; the reply and the rest are sent again. */
   resumeAt: string;
+  replyId: string;
+  promptId: string;
   /** The CLI's config dir and working folder, which decide where its session files live. */
   configDir: string;
   cwd: string;
@@ -30,8 +32,7 @@ export interface SavedSession {
 /** Kept a little past the prompt cache's longest lifetime, after which a resume saves nothing. */
 const SESSION_IDLE_MS = 70 * 60_000;
 const MAX_SESSIONS = 100;
-/** Session files older than this in Rakazo's project folder were left by an earlier process. */
-const STALE_FILE_MS = 24 * 60 * 60_000;
+const MAX_TRANSCRIPT_BYTES = 16 * 1024 * 1024;
 
 /** Keyed by a hash of the host conversation, CLI project, prompt and transcript. */
 const sessions = new Map<string, SavedSession>();
@@ -61,7 +62,7 @@ export function takeSession(
     if (!session) continue;
     sessions.delete(key);
     if (Date.now() - session.savedAt > SESSION_IDLE_MS) {
-      forgetSessionFiles(session);
+      void forgetSessionFiles(session);
       continue;
     }
     return { session, held: index, key };
@@ -71,80 +72,117 @@ export function takeSession(
 
 export function saveSession(hash: string, session: SavedSession): void {
   const replaced = sessions.get(hash);
-  if (replaced && replaced.id !== session.id) forgetSessionFiles(replaced);
+  if (replaced && replaced.id !== session.id) void forgetSessionFiles(replaced);
   sessions.delete(hash);
   sessions.set(hash, session);
   const now = Date.now();
   for (const [key, entry] of sessions) {
     if (sessions.size <= MAX_SESSIONS && now - entry.savedAt <= SESSION_IDLE_MS) break;
     sessions.delete(key);
-    forgetSessionFiles(entry);
+    void forgetSessionFiles(entry);
   }
 }
 
 /** The CLI keeps a session's transcript in `<config dir>/projects/<folder named for its cwd>/`. */
-const projectFolders = new Map<string, string>();
-
 async function findProjectFolder(session: { id: string; configDir: string }) {
   const projects = join(session.configDir, "projects");
   const entries = await readdir(projects, { withFileTypes: true }).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   });
+  let found: string | undefined;
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const folder = join(projects, entry.name);
-    const found = await stat(join(folder, `${session.id}.jsonl`)).then(
-      () => true,
-      () => false,
-    );
-    if (!found) continue;
-    // The folder belongs to Rakazo's own working folder, so anything old in it is a leftover.
-    for (const file of await readdir(folder)) {
-      const path = join(folder, file);
-      // Another cleanup may have removed it since the listing.
-      const info = await stat(path).catch((error: unknown) => {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-        throw error;
-      });
-      if (info && Date.now() - info.mtimeMs > STALE_FILE_MS) {
-        await rm(path, { recursive: true, force: true });
-      }
-    }
-    return folder;
+    const info = await lstat(join(folder, `${session.id}.jsonl`)).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (!info) continue;
+    // A project can move or contain a local copy. Do not pick one of two matches.
+    if (found || !info.isFile()) return undefined;
+    found = folder;
   }
-  return undefined;
-}
-
-type SessionPlace = Pick<SavedSession, "id" | "configDir" | "cwd">;
-
-async function sessionFolder(session: SessionPlace): Promise<string | undefined> {
-  const key = JSON.stringify([session.configDir, session.cwd]);
-  const found = projectFolders.get(key) ?? (await findProjectFolder(session));
-  if (found) projectFolders.set(key, found);
   return found;
 }
 
-/** The CLI's id for the entry its session saved just before this one, if the session has both. */
-export async function entryBefore(session: SessionPlace, entry: string) {
-  const folder = await sessionFolder(session);
+type SessionPlace = Pick<SavedSession, "id" | "configDir">;
+
+/** The saved resume point, only if the root reply descends from the live prompt. */
+export async function entryBefore(session: SessionPlace, entry: string, prompt: string) {
+  const folder = await findProjectFolder(session);
   if (!folder) return undefined;
-  const lines = (await readFile(join(folder, `${session.id}.jsonl`), "utf8")).split("\n");
-  for (const line of lines) {
-    if (!line.includes(entry)) continue;
-    const saved = JSON.parse(line) as { uuid?: unknown; parentUuid?: unknown };
-    if (saved.uuid === entry)
-      return typeof saved.parentUuid === "string" ? saved.parentUuid : undefined;
+  const file = await open(
+    join(folder, `${session.id}.jsonl`),
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  let bytes: Buffer;
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.size > MAX_TRANSCRIPT_BYTES) return undefined;
+    bytes = Buffer.alloc(info.size);
+    for (let offset = 0; offset < bytes.length; ) {
+      const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) return undefined;
+      offset += bytesRead;
+    }
+  } finally {
+    await file.close();
+  }
+  // A trailing record may still be in flight. Only inspect complete JSONL rows.
+  const end = bytes.lastIndexOf(10);
+  if (end < 0) return undefined;
+  const records = new Map<
+    string,
+    { row: number; type: unknown; parent: unknown; session: unknown } | null
+  >();
+  try {
+    const lines = new TextDecoder("utf-8", { fatal: true })
+      .decode(bytes.subarray(0, end))
+      .split("\n");
+    for (const [row, line] of lines.entries()) {
+      if (!line.trim()) continue;
+      const record = JSON.parse(line) as Record<string, unknown> | null;
+      if (typeof record?.uuid !== "string") continue;
+      records.set(
+        record.uuid,
+        records.has(record.uuid)
+          ? null
+          : { row, type: record.type, parent: record.parentUuid, session: record.sessionId },
+      );
+    }
+  } catch {
+    // JSON parsing errors can include the transcript contents.
+    return undefined;
+  }
+  const reply = records.get(entry);
+  if (
+    reply?.type !== "assistant" ||
+    reply.session !== session.id ||
+    typeof reply.parent !== "string"
+  )
+    return undefined;
+  const anchor = reply.parent;
+  let previous = reply;
+  let id: unknown = anchor;
+  // Claude may insert an attachment (e.g. its prompt snapshot) after the user frame.
+  while (typeof id === "string") {
+    const record = records.get(id);
+    if (!record || record.row >= previous.row || record.session !== session.id) return undefined;
+    if (id === prompt) return record.type === "user" ? anchor : undefined;
+    if (record.type !== "attachment") return undefined;
+    previous = record;
+    id = record.parent;
   }
   return undefined;
 }
 
-/** Removes a session Rakazo no longer continues, so the CLI's sessions do not pile up. */
-export function forgetSessionFiles(session: SessionPlace): void {
-  void bestEffort(
+/** Removes only the exact session Rakazo started, never other contents of a CLI project. */
+export function forgetSessionFiles(session: SessionPlace) {
+  return bestEffort(
     "Remove a finished Claude Code session",
     (async () => {
-      const folder = await sessionFolder(session);
+      const folder = await findProjectFolder(session);
       if (!folder) return;
       await rm(join(folder, `${session.id}.jsonl`), { force: true });
       await rm(join(folder, session.id), { recursive: true, force: true });

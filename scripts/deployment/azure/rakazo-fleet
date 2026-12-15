@@ -1,0 +1,403 @@
+#!/usr/bin/env python3
+"""Operator CLI for independent Rakazo deployments (Python 3.9+)."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+import http.client
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import selectors
+import shlex
+import socket
+import subprocess
+import sys
+import time
+
+
+SERVICES = ("web", "api", "worker", "postgres", "supervisor", "inference")
+INVENTORY = Path.home() / ".config/rakazo-fleet/organizations.json"
+ORG_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
+SSH_ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,252}")
+DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+DOMAIN = re.compile(DNS_LABEL + r"(?:\." + DNS_LABEL + r")*\.[a-z][a-z0-9-]{0,61}[a-z0-9]")
+MAX_OUTPUT = 1024**2
+TIMEOUT = 20
+MUTATIONS = {
+    "create": ("create", "--no-recreate", "--no-build", "--pull", "never"),
+    "start": ("start",),
+    "stop": ("stop", "--timeout", "30"),
+    "delete": ("rm", "--force"),
+}
+STOPPED = {"exited", "created", "dead"}
+PS_ARGS = ("ps", "--all", "--orphans=false", "--format", "json", *SERVICES)
+
+
+class FleetError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Organization:
+    ssh: str
+    directory: str
+    project: str
+    sudo: bool = False
+    images_env: bool = True
+    allow_changes: bool = False
+    domain: str = ""
+    web_port: int = 5173
+    ssh_user: str = ""
+    identity_file: str = ""
+
+
+def unique_object(pairs):
+    row = {}
+    for key, value in pairs:
+        if key in row:
+            raise FleetError("duplicate key in inventory")
+        row[key] = value
+    return row
+
+
+def load_inventory(path):
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(65_537)
+        if len(raw) > 65_536:
+            raise FleetError("inventory exceeds the 64 KiB limit")
+        doc = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
+    except OSError as error:
+        raise FleetError(f"cannot read inventory: {error.strerror}") from None
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+        raise FleetError("inventory is not valid UTF-8 JSON") from None
+    if not isinstance(doc, dict) or set(doc) != {"organizations"}:
+        raise FleetError("expected an organizations object")
+    rows = doc["organizations"]
+    if not isinstance(rows, dict) or not rows:
+        raise FleetError("define at least one organization in the inventory")
+    result = {}
+    for name, row in rows.items():
+        if not ORG_NAME.fullmatch(name):
+            raise FleetError("use lowercase organization names with letters, numbers, hyphens or underscores")
+        if not isinstance(row, dict) or not {"ssh", "directory", "project"} <= set(row) <= {
+            "ssh", "directory", "project", "sudo", "images_env", "allow_changes", "domain", "web_port",
+            "ssh_user", "identity_file"
+        }:
+            raise FleetError(f"{name}: missing required or unrecognized inventory fields")
+        ssh, directory, project = (row[key] for key in ("ssh", "directory", "project"))
+        if not isinstance(ssh, str) or not SSH_ALIAS.fullmatch(ssh):
+            raise FleetError(f"{name}: ssh must be an SSH config alias or hostname")
+        if not isinstance(project, str) or not ORG_NAME.fullmatch(project):
+            raise FleetError(f"{name}: invalid Compose project name")
+        if (not isinstance(directory, str) or len(directory) > 512 or directory.startswith("//")
+                or not directory.startswith("/") or directory == "/" or ".." in PurePosixPath(directory).parts
+                or not directory.isprintable()):
+            raise FleetError(f"{name}: directory must be an absolute deployment directory without traversal")
+        if any(type(row[key]) is not bool for key in ("sudo", "images_env", "allow_changes") if key in row):
+            raise FleetError(f"{name}: sudo, images_env and allow_changes must be booleans")
+        if "domain" in row and (not isinstance(row["domain"], str) or len(row["domain"]) > 253
+                                or not DOMAIN.fullmatch(row["domain"])):
+            raise FleetError(f"{name}: domain must be a canonical DNS hostname without a URL, port or path")
+        if "web_port" in row and (type(row["web_port"]) is not int or not 1024 <= row["web_port"] <= 65535):
+            raise FleetError(f"{name}: web_port must be an integer between 1024 and 65535")
+        if "ssh_user" in row and (not isinstance(row["ssh_user"], str)
+                                   or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", row["ssh_user"])):
+            raise FleetError(f"{name}: invalid SSH login name")
+        if "identity_file" in row and (not isinstance(row["identity_file"], str)
+                                         or not Path(row["identity_file"]).is_absolute()
+                                         or not row["identity_file"].isprintable()):
+            raise FleetError(f"{name}: identity_file must be an absolute local SSH key path")
+        result[name] = Organization(**row)
+    scopes = {(org.ssh.lower(), org.project) for org in result.values()}
+    if len(scopes) != len(result):
+        raise FleetError("each organization must have a distinct SSH host/project pair")
+    domains = [org.domain for org in result.values() if org.domain]
+    if len(domains) != len(set(domains)):
+        raise FleetError("each organization must have a distinct public domain")
+    return result
+
+
+def ssh_command(org, *compose_args, guarded=False):
+    docker = ["sudo", "-n", "docker"] if org.sudo else ["docker"]
+    compose = [*docker, "compose", "--file", "compose.yaml", "--project-name", org.project, "--env-file", ".env"]
+    if org.images_env:
+        compose += ["--env-file", "images.env"]
+    prefix = f"cd {shlex.quote(org.directory)} || exit 1\n"
+    if guarded:
+        # Check both current managed labels and legacy names on the dedicated VM.
+        filters = ["--all", "--quiet", *[f"--filter=status={state}" for state in ("running", "paused", "restarting", "created")]]
+        scan = shlex.join([*docker, "ps", *filters])
+        failure = "{ printf '%s\\n' RAKAZO_FLEET_BOT_CHECK_FAILED >&2; exit 76; }"
+        prefix += (f"bots=$({scan} --filter=label=rakazo.managed=true) || {failure}\n"
+                   f"legacy=$({scan} --filter=name=rakazo-bot-) || {failure}\n"
+                   "if [ -n \"$bots$legacy\" ]; then printf '%s\\n' RAKAZO_FLEET_BOTS_PRESENT >&2; exit 77; fi\n")
+    remote = prefix + "exec " + shlex.join([*compose, *compose_args])
+    if compose_args[0] == "logs":
+        remote += " 2>&1"
+    ssh = ["ssh", "-T", "-a", "-x", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+           "-o", "UpdateHostKeys=no", "-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=8",
+           "-o", "ControlPath=none", "-o", "PermitLocalCommand=no"]
+    if org.ssh_user:
+        ssh.extend(["-l", org.ssh_user])
+    if org.identity_file:
+        ssh.extend(["-i", org.identity_file, "-o", "IdentitiesOnly=yes"])
+    return [*ssh, "--", org.ssh, remote]
+
+
+def run_remote(org, *compose_args, timeout=TIMEOUT, guarded=False):
+    try:
+        process = subprocess.Popen(ssh_command(org, *compose_args, guarded=guarded), stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except FileNotFoundError:
+        raise FleetError("the OpenSSH client is not installed") from None
+    except OSError:
+        raise FleetError("could not start the OpenSSH client") from None
+    deadline = time.monotonic() + timeout
+    buffers = {stream: bytearray() for stream in (process.stdout, process.stderr)}
+    try:
+        with selectors.DefaultSelector() as selector:
+            for stream in buffers:
+                selector.register(stream, selectors.EVENT_READ)
+            while selector.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise FleetError("SSH or remote command timed out")
+                for key, _ in selector.select(remaining):
+                    chunk = os.read(key.fd, 65_536)
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+                        continue
+                    buffers[key.fileobj].extend(chunk)
+                    if sum(map(len, buffers.values())) > MAX_OUTPUT:
+                        raise FleetError("remote output exceeded 1 MiB; use a shorter log tail")
+        code = process.wait(timeout=max(0.0, deadline - time.monotonic()))
+        if code:
+            error = buffers[process.stderr].decode("utf-8", errors="replace").lower()
+            if guarded and code == 77 and "rakazo_fleet_bots_present" in error:
+                raise FleetError("maintenance blocked: live or pending bot computers exist; drain and stop them in Rakazo first")
+            if guarded and code == 76 and "rakazo_fleet_bot_check_failed" in error:
+                raise FleetError("maintenance blocked: cannot verify bot computer state")
+            if code == 255 and ("host key verification failed" in error or "host identification has changed" in error):
+                raise FleetError("SSH host key did not verify; confirm it outside the fleet tool")
+            if code == 255 and "permission denied" in error:
+                raise FleetError("SSH authentication failed; check the alias and operator key")
+            if code == 255:
+                raise FleetError("SSH connection or remote session failed")
+            raise FleetError(f"remote Compose command failed (exit {code}); check the deployment directory, project and Docker access")
+        return buffers[process.stdout].decode("utf-8", errors="replace")
+    except subprocess.TimeoutExpired:
+        raise FleetError("SSH or remote command timed out") from None
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        for stream in buffers:
+            stream.close()
+
+
+def compose_status(output, project):
+    output = output.strip()
+    try:
+        # Compose releases have emitted both arrays and JSON Lines.
+        rows = json.loads(output) if output.startswith("[") else [
+            json.loads(line) for line in output.splitlines() if line.strip()
+        ]
+        if not all(isinstance(row, dict) and row.get("Project") == project
+                   and isinstance(row.get("Service"), str) and isinstance(row.get("State"), str)
+                   and isinstance(row.get("Health", ""), str) for row in rows):
+            raise ValueError
+    except ValueError:
+        raise FleetError("unexpected Compose status or project identity") from None
+    by_service = {}
+    for service in SERVICES:
+        replicas = [{"state": row["State"], "health": row.get("Health", "")}
+                    for row in rows if row["Service"] == service]
+        if not replicas:
+            by_service[service] = {"status": "missing", "replicas": []}
+            continue
+        ok = all(x["state"] == "running" and x["health"] in ("", "healthy") for x in replicas)
+        by_service[service] = {"status": "running" if ok else "attention", "replicas": replicas}
+    return by_service
+
+
+def probe(name, org):
+    try:
+        services = compose_status(run_remote(org, *PS_ARGS), org.project)
+        ok = all(row["status"] == "running" for row in services.values())
+        return {"organization": name, "status": "running" if ok else "attention", "services": services}
+    except FleetError as error:
+        return {"organization": name, "status": "unavailable", "error": str(error)}
+
+
+def safe_terminal(text):
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+    return "".join(char for char in text if char in "\n\t" or char.isprintable())
+
+
+def tail_count(value):
+    if not re.fullmatch(r"[0-9]{1,3}|1000", value) or int(value) < 1:
+        raise argparse.ArgumentTypeError("tail must be between 1 and 1000 lines")
+    return int(value)
+
+
+def poll_interval(value):
+    if not re.fullmatch(r"[0-9]{1,3}", value) or not 5 <= int(value) <= 300:
+        raise argparse.ArgumentTypeError("interval must be between 5 and 300 seconds")
+    return int(value)
+
+
+def change(org, name, operation, confirmed, maintenance):
+    if not org.allow_changes:
+        raise FleetError(f"{name}: lifecycle changes are disabled in the inventory")
+    if confirmed != name:
+        raise FleetError("use --confirm with the exact organization name")
+    guarded = operation in ("stop", "delete")
+    if guarded and not maintenance:
+        raise FleetError("stop/delete require a drained maintenance window and --maintenance-window")
+    if operation == "delete":
+        services = compose_status(run_remote(org, *PS_ARGS), org.project)
+        if any(row["state"] not in STOPPED for item in services.values() for row in item["replicas"]):
+            raise FleetError("stop the organization before deleting its service containers")
+    try:
+        run_remote(org, *MUTATIONS[operation], *SERVICES, timeout=120, guarded=guarded)
+    except FleetError as error:
+        raise FleetError(f"{error}; check status before attempting any retry") from None
+    if operation == "delete":
+        services = compose_status(run_remote(org, *PS_ARGS), org.project)
+        if any(item["replicas"] for item in services.values()):
+            raise FleetError("some service containers remain; inspect status before retrying")
+        print(f"{name}: stopped core containers removed; persisted data was not deleted")
+    else:
+        print(f"{name}: {operation} command completed; run status to inspect container state")
+
+
+def snapshots(fleet, name):
+    if name is not None:
+        return [probe(name, fleet[name])]
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        return list(workers.map(lambda org: probe(org, fleet[org]), sorted(fleet)))
+
+
+def print_status(replies, as_json=False, compact=False):
+    if as_json:
+        print(json.dumps(replies, indent=2))
+        return
+    for reply in replies:
+        print(f"{reply['organization']}: {reply['status']}")
+        if "error" in reply:
+            print(f"  {reply['error']}")
+        for service, row in reply.get("services", {}).items():
+            if compact and row["status"] == "running":
+                continue
+            details = ", ".join(f"{x['state']}/{x['health'] or 'no health check'}" for x in row["replicas"])
+            print(safe_terminal(f"  {service:<11} {details or 'missing'}"))
+
+
+def domain_command(org, plan):
+    if not org.domain:
+        raise FleetError("configure domain in the organization inventory first")
+    if plan:
+        print(f"Canonical origin: https://{org.domain}")
+        print("Proposed Caddy route (not applied):")
+        print(f"{org.domain} {{\n    reverse_proxy 127.0.0.1:{org.web_port}\n}}")
+        return 0
+    connection = http.client.HTTPSConnection(org.domain, timeout=8)
+    try:
+        addresses = sorted({row[4][0] for row in socket.getaddrinfo(org.domain, 443, type=socket.SOCK_STREAM)})
+        print(f"{org.domain}: local DNS resolves to {', '.join(addresses)}")
+        connection.request("GET", "/sign-in", headers={"Accept": "text/html"})
+        result = connection.getresponse()
+        print(f"HTTPS /sign-in: {result.status} (TLS verified; application identity not checked)")
+        return 0 if result.status == 200 else 1
+    except socket.gaierror:
+        raise FleetError("the domain did not resolve through the local DNS resolver") from None
+    except (OSError, http.client.HTTPException):
+        raise FleetError("could not verify HTTPS; check ingress routing and the certificate") from None
+    finally:
+        connection.close()
+
+
+def add_targets(parser):
+    destination = parser.add_mutually_exclusive_group(required=True)
+    destination.add_argument("organization", nargs="?")
+    destination.add_argument("--all", action="store_true")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--inventory", type=Path, default=INVENTORY, help=f"organization JSON (default: {INVENTORY})")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("list", help="show configured organizations without connecting")
+    status = commands.add_parser("status", help="check core containers for one organization or the fleet")
+    add_targets(status)
+    status.add_argument("--json", action="store_true")
+    monitor = commands.add_parser("monitor", help="repeat compact core container status until Ctrl-C")
+    add_targets(monitor)
+    monitor.add_argument("--every", type=poll_interval, metavar="SECONDS", default=15)
+    stats = commands.add_parser("stats", help="take a core service CPU and memory snapshot")
+    stats.add_argument("organization")
+    domain = commands.add_parser("domain", help="check public DNS/HTTPS or print the reverse proxy route")
+    domain.add_argument("organization")
+    domain.add_argument("--plan", action="store_true", help="print a Caddy route without changing DNS or the server")
+    check = commands.add_parser("check", help="validate the remote Compose configuration without changing it")
+    check.add_argument("organization")
+    logs = commands.add_parser("logs", help="read the recent logs of one core service")
+    logs.add_argument("organization")
+    logs.add_argument("service", choices=SERVICES)
+    logs.add_argument("--tail", type=tail_count, default=100)
+    for operation, help_text in (
+            ("create", "create missing core containers from already loaded images"),
+            ("start", "start existing core containers"),
+            ("stop", "stop core services during a drained maintenance window"),
+            ("delete", "remove stopped core containers without deleting persisted data")):
+        action = commands.add_parser(operation, help=help_text)
+        action.add_argument("organization")
+        action.add_argument("--confirm", required=True, metavar="ORGANIZATION")
+        if operation in ("stop", "delete"):
+            action.add_argument("--maintenance-window", action="store_true", required=True)
+    args = parser.parse_args(argv)
+    try:
+        fleet = load_inventory(args.inventory.expanduser())
+        if args.command == "list":
+            for name, org in sorted(fleet.items()):
+                print(f"{name:<20} {org.ssh:<24} {org.project:<16} {'changes enabled' if org.allow_changes else 'read-only'}")
+            return 0
+        name = args.organization
+        if name is not None and name not in fleet:
+            raise FleetError("unknown organization; run list to see configured names")
+        if args.command == "status":
+            replies = snapshots(fleet, name)
+            print_status(replies, as_json=args.json)
+            return 1 if any(reply["status"] != "running" for reply in replies) else 0
+        if args.command == "domain":
+            return domain_command(fleet[name], args.plan)
+        if args.command == "monitor":
+            while True:
+                print(time.strftime("%Y-%m-%d %H:%M:%S %Z"))
+                print_status(snapshots(fleet, name), compact=True)
+                print(flush=True)
+                time.sleep(args.every)
+        elif args.command == "check":
+            run_remote(fleet[name], "config", "--quiet")
+            print(f"{name}: Compose configuration valid; no service was changed")
+        elif args.command == "logs":
+            lines = run_remote(fleet[name], "logs", "--no-color", "--tail", str(args.tail), args.service)
+            print(safe_terminal(lines), end="")
+        elif args.command == "stats":
+            print(safe_terminal(run_remote(fleet[name], "stats", "--no-stream")), end="")
+        else:
+            change(fleet[name], name, args.command, args.confirm, getattr(args, "maintenance_window", False))
+        return 0
+    except FleetError as error:
+        print(f"rakazo-fleet: {error}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("\nInterrupted; check status before retrying a lifecycle command.", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

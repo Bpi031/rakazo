@@ -1,0 +1,63 @@
+# syntax=docker/dockerfile:1
+ARG RUST_IMAGE=rust@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1
+ARG RUNTIME_IMAGE=debian@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587
+FROM ${RUST_IMAGE} AS rust-builder
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    cmake ninja-build clang libclang-dev git pkg-config python3 protobuf-compiler \
+    && rm -rf /var/lib/apt/lists/*
+RUN protoc --version
+WORKDIR /build
+COPY rost-source/ /build/
+COPY highs.bundle /tmp/highs.bundle
+COPY runtime/collect_notices.py /tmp/collect_notices.py
+ARG HIGHS_COMMIT
+RUN git clone /tmp/highs.bundle /build/solvers/upstream/HiGHS \
+    && test "$(git -C /build/solvers/upstream/HiGHS rev-parse HEAD)" = "$HIGHS_COMMIT"
+ENV CARGO_TARGET_DIR=/build/target
+ARG BUILD_JOBS=4
+ARG BUILD_CACHE_ID
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,id=rost-amd64-${BUILD_CACHE_ID},target=/build/target,sharing=locked \
+    cargo build --locked --release --jobs "$BUILD_JOBS" --manifest-path rost/Cargo.toml --bin rost \
+    && cargo build --locked --release --jobs "$BUILD_JOBS" --manifest-path solver/Cargo.toml --bin roster-solve \
+    && cargo build --locked --release --jobs "$BUILD_JOBS" --manifest-path rostc/Cargo.toml --bin rostc \
+    && cargo build --locked --release --jobs "$BUILD_JOBS" --manifest-path rost-mcp/Cargo.toml --bin rost-mcp \
+    && install -d /build/dist \
+    && install -m 0755 /build/target/release/rost /build/target/release/rostc \
+       /build/target/release/roster-solve /build/target/release/rost-mcp /build/dist/ \
+    && python3 -I /tmp/collect_notices.py
+
+FROM ${RUNTIME_IMAGE}
+ARG TARGETARCH
+RUN test "$TARGETARCH" = amd64 \
+    && apt-get update && apt-get install -y --no-install-recommends \
+       python3 python3-venv libstdc++6 libgomp1 ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1000 rakazo && useradd --uid 1000 --gid 1000 --create-home rakazo \
+    && python3 -m venv /opt/rost-python
+COPY requirements-solver.lock /tmp/requirements-solver.lock
+RUN /opt/rost-python/bin/python3 -m pip install --no-cache-dir --require-hashes -r /tmp/requirements-solver.lock
+COPY gurobi/ /opt/gurobi/
+RUN ln -s libgurobi.so.13.0.3 /opt/gurobi/lib/libgurobi130.so
+COPY runtime/link_native.py /tmp/link_native.py
+RUN /opt/rost-python/bin/python3 -I /tmp/link_native.py
+COPY --from=rust-builder /build/dist/ /opt/rost/bin/
+COPY --from=rust-builder /build/notices/ /opt/rost/notices/
+COPY rost-source/skills/rost/ /opt/rost/skills/rost/
+COPY runtime/ /opt/rost/deploy/
+COPY rost-source/LICENSE /opt/rost/LICENSE
+COPY build-input.json /opt/rost/build-input.json
+RUN /opt/rost-python/bin/python3 -I /opt/rost/deploy/write_bundle_manifest.py \
+    && chmod -R go-w /opt/rost /opt/gurobi /opt/rost-python \
+    && install -d -m 0750 -o 0 -g 1000 /run/rost-license
+ENV PATH=/opt/rost/bin:/opt/gurobi/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    GUROBI_HOME=/opt/gurobi \
+    ROST_RUNTIME_PYTHON=/opt/rost-python/bin/python3 \
+    ROST_AGENT_SKILL_DIR=/opt/rost/skills/rost \
+    GRB_LICENSE_FILE=/run/rost-license/gurobi.lic \
+    GUROBI_THREADS=0
+USER 1000:1000
+WORKDIR /home/rakazo
+RUN /opt/rost-python/bin/python3 -B -I /opt/rost/deploy/container_check.py
+CMD ["rost", "doctor", "--json"]

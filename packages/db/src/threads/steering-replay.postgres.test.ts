@@ -7,7 +7,12 @@ import { provisionMessagingIdentity } from "../messaging/messaging.js";
 import { expireStuckRun } from "../runs/expire-stuck-run.js";
 import { finalizeRun, sendUserMessage } from "./events.js";
 import { createThreadMessage, loadRunHistoryMessages } from "./messages.js";
-import { claimSteering, createPendingSteeringRun } from "./thread-steering.js";
+import {
+  claimSteering,
+  createPendingSteeringRun,
+  deferSteering,
+  protectSteering,
+} from "./thread-steering.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 const describePostgres =
@@ -144,6 +149,74 @@ describePostgres("steering after a run ends without completing (PostgreSQL)", ()
       }),
     );
   }
+
+  it.each(["unconfirmed", "rejected", "expired"] as const)(
+    "only requeues a durably dispatched follow-up after an explicit rejection (%s)",
+    async (outcome) => {
+      await system.steeringMessage.deleteMany({ where: { botId } });
+      const fixture = await runSteeredByMessage("running");
+      const message = await system.steeringMessage.findFirstOrThrow({
+        where: { runId: fixture.run.id },
+        include: { message: { select: { branchId: true } } },
+      });
+      await system.run.update({
+        where: { id: fixture.run.id },
+        data: { branchId: message.message.branchId },
+      });
+      const scope = {
+        threadId,
+        botId,
+        runId: fixture.run.id,
+        leaseOwner: "worker-1",
+        leaseFence: 1,
+      };
+      await expect(
+        asOwner(() => protectSteering(prisma, { ...scope, leaseFence: 9, id: message.id })),
+      ).resolves.toBe(false);
+      await expect(
+        asOwner(() => protectSteering(prisma, { ...scope, id: message.id })),
+      ).resolves.toBe(true);
+      await expect(
+        asOwner(() => protectSteering(prisma, { ...scope, id: message.id })),
+      ).resolves.toBe(false);
+      await expect(
+        asOwner(() => claimSteering(prisma, { ...scope, seenIds: [] })),
+      ).resolves.toEqual([]);
+      if (outcome === "rejected") {
+        await asOwner(() => deferSteering(prisma, { ...scope, seenIds: [], ids: [message.id] }));
+      }
+      const result =
+        outcome === "expired"
+          ? await (async () => {
+              const { updatedAt } = await system.run.update({
+                where: { id: fixture.run.id },
+                data: { status: "waiting_takeover", leaseOwner: null },
+              });
+              return system.$transaction((tx) =>
+                expireStuckRun(tx, {
+                  runId: fixture.run.id,
+                  threadId,
+                  status: "waiting_takeover",
+                  updatedAt,
+                  now: new Date(),
+                }),
+              );
+            })()
+          : await failRun(fixture);
+      if (!result) throw new Error("The fixture run did not reach its terminal state.");
+      if (outcome !== "rejected") {
+        expect(result).toMatchObject({ continuationRunId: null });
+        expect(await system.steeringMessage.findUnique({ where: { id: message.id } })).toBeNull();
+      } else {
+        expect(result.continuationRunId).toEqual(expect.any(String));
+        const deferred = await system.steeringMessage.findUniqueOrThrow({
+          where: { id: message.id },
+        });
+        expect(deferred.runId).toBe(result.continuationRunId);
+      }
+      expect(await system.message.findUnique({ where: { id: message.messageId } })).not.toBeNull();
+    },
+  );
 
   it.each(["app", "direct", "channel"] as const)(
     "keeps private app steering out of a delegated result originating in %s",

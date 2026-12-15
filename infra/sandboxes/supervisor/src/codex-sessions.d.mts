@@ -1,5 +1,6 @@
 import type Docker from "dockerode";
 import type { Hono } from "hono";
+export const SESSION_WIRE_BYTES: number;
 export function mountCodexSessions(
   app: Hono,
   options: {

@@ -1,0 +1,63 @@
+name: Rakazo Codex compatibility
+
+on:
+  pull_request:
+  push:
+    branches: [main, "codex/gateway-*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rakazo-compatibility-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          # Packaging tests reconstruct the pinned integration from Git.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-workspace
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.13"
+      - name: Install test dependencies and the managed Codex pin
+        env:
+          DATABASE_URL: postgres://rakazo:rakazo@127.0.0.1:5433/rakazo
+        run: |
+          pnpm db:generate
+          python -m pip install --only-binary=:all: jsonschema==4.25.1
+          pin="$(python -c 'from scripts.deployment.azure.runtime.codex_session import CODEX_VERSION; print(CODEX_VERSION)')"
+          npm install --prefix "$RUNNER_TEMP/codex" --no-audit --no-fund \
+            --no-save --ignore-scripts --include=optional "@openai/codex@$pin"
+      - name: Replay incidents and compare the real CLI protocol
+        env:
+          ROST_TEST_LOOPBACK_TLS: "1"
+          ROST_TEST_LOOPBACK_PROXY: "1"
+        run: |
+          vendor="$RUNNER_TEMP/codex/node_modules/@openai/codex-linux-x64/vendor"
+          python tools/run_azure_local_checks.py --worker-checkout . \
+            --codex "$vendor/x86_64-unknown-linux-musl/bin/codex" \
+            --out "$RUNNER_TEMP/rakazo-checks"
+      - name: Summarize scoped results
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/rakazo-checks" || exit 0
+          if test -f report.json; then
+            jq -r '.checks[] | "- \(.name): \(.status // (if .returncode == 0 then "passed" else "failed" end))"' report.json >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if test -f codex-schema.log; then cat codex-schema.log; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: rakazo-offline-compatibility
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/rakazo-checks/report.json
+            ${{ runner.temp }}/rakazo-checks/codex-schema.log

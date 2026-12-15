@@ -1,0 +1,39 @@
+{
+  "schema": "rost/managed-models/v1",
+  "default_model": "DeepSeek-V4.1-Flash",
+  "native_output_schemas": {"DeepSeek-V4.1-Flash": false},
+  "budgets": {
+    "DeepSeek-V4.1-Flash": {"calls": 1000, "output_tokens": 8192000},
+    "GPT-6.1-Sol": {"calls": 500, "output_tokens": 4096000}
+  },
+  "models": [
+    {
+      "model": "DeepSeek-V4.1-Flash",
+      "label": "DeepSeek 4.1 Flash",
+      "provider": "requesty",
+      "base_url": "https://router.requesty.ai/v1",
+      "upstream_model": "deepseek/deepseek-v4.1-flash-1017",
+      "secret_name": "requesty_key",
+      "credential_source": null,
+      "reasoning_effort": "medium",
+      "reasoning_efforts": ["low", "medium", "high", "max"],
+      "buffered_responses": true,
+      "opaque_reasoning_replay": true,
+      "upstream_api": "chat_completions",
+      "input_modalities": ["text"],
+      "enabled": false
+    },
+    {
+      "model": "GPT-6.1-Sol",
+      "label": "GPT 6.1 Sol",
+      "provider": "openai",
+      "base_url": "https://api.openai.com/v1",
+      "upstream_model": "gpt-6.1-sol",
+      "secret_name": "openai_key",
+      "credential_source": null,
+      "reasoning_effort": "medium",
+      "reasoning_efforts": ["low", "medium", "high", "xhigh", "max"],
+      "enabled": false
+    }
+  ]
+}
