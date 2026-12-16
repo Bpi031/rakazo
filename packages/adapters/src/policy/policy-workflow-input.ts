@@ -100,11 +100,18 @@ export const policyOwnerDecision = z
     confirmed: z.literal(true),
   })
   .strict();
+export const rosterMinutes = z.number().int().min(1).max(1440);
+export const rosterPreferenceRequest = z.strictObject({
+  id: hex,
+  digest: hex,
+  botId: z.string().min(1).max(100),
+  minutes: rosterMinutes.nullable(),
+});
 export const rosterRunRequest = z.strictObject({
   id: hex,
   digest: hex,
   botId: z.string().min(1).max(100),
-  minutes: z.number().int().min(1).max(1440),
+  minutes: rosterMinutes,
   requestId: z.uuid(),
   approve: z.strictObject({ confirmed: z.literal(true) }).optional(),
 });

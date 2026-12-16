@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { PolicyWorkflow } from "@rakazo/adapters";
 import {
   asSystem,
   createDb,
   createThreadEvents,
   provisionMessagingIdentity,
   runAsSystem,
+  runAsTenant,
 } from "@rakazo/db";
 import { expect, it, vi } from "vitest";
 import { rosterRunDispatch } from "./policy-workflow-http.js";
@@ -35,6 +37,11 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
         },
       });
       const recordApproval = vi.fn(async () => {}).mockRejectedValueOnce(new Error("stale review"));
+      const reviewBranch = {
+        threadId,
+        branchId: author.branchId,
+        checkpointGeneration: author.checkpointGeneration,
+      };
       const enqueue = vi.fn(async () => {});
       const submit = rosterRunDispatch(
         {
@@ -43,6 +50,7 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
             workingDirectory: "workspace",
             computerId: bot.computerId!,
             reviewRunId: author.id,
+            reviewBranch,
             recordApproval,
           }),
         },
@@ -61,6 +69,12 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
         approve: { confirmed: true as const },
       };
       const before = await prisma.message.count({ where: { threadId } });
+      reviewBranch.checkpointGeneration++;
+      await expect(submit(actor, input)).rejects.toThrow();
+      expect(recordApproval).not.toHaveBeenCalled();
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(await prisma.message.count({ where: { threadId } })).toBe(before);
+      reviewBranch.checkpointGeneration--;
       await expect(submit(actor, input)).rejects.toThrow("stale review");
       expect(await prisma.message.count({ where: { threadId } })).toBe(before);
       expect(await prisma.run.count({ where: { threadId } })).toBe(1);
@@ -78,6 +92,38 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
       expect(queued.clientNonce).toMatch(/^roster-timed:/);
       expect(queued.task.prompt).toContain("3600 seconds total");
       expect(await prisma.steeringMessage.count({ where: { runId: author.id } })).toBe(0);
+      const worker = new PolicyWorkflow({ prisma: db.prisma, sandbox: { execute: vi.fn() } });
+      vi.spyOn(worker, "prepareRosterRun").mockResolvedValue({
+        policy: "policy.rost",
+        workingDirectory: "workspace",
+        computerId: bot.computerId,
+        reviewRunId: author.id,
+        reviewBranch,
+        recordApproval: undefined,
+      });
+      const verify = () => runAsTenant(actor, () => worker.verifyQueuedRun(queued));
+      await prisma.run.update({ where: { id: author.id }, data: { status: "completed" } });
+      await prisma.run.update({ where: { id: queued.id }, data: { status: "running" } });
+      expect(await verify()).toBe(true);
+      await prisma.message.create({
+        data: {
+          threadId,
+          branchId: queued.branchId,
+          role: "user",
+          authorUserId: userId,
+          seq:
+            (await prisma.message.aggregate({ where: { threadId }, _max: { seq: true } }))._max
+              .seq! + 1,
+          blocks: [{ kind: "text", text: "Wait" }],
+        },
+      });
+      expect(await verify()).toBe(false);
+      await prisma.run.update({ where: { id: queued.id }, data: { status: "failed" } });
+      await expect(submit(actor, input)).resolves.toMatchObject({
+        queued: false,
+        alreadyEnded: true,
+      });
+      expect(await prisma.run.count({ where: { threadId } })).toBe(2);
       expect(recordApproval).toHaveBeenCalledTimes(2);
       expect(enqueue).toHaveBeenCalledOnce();
     } finally {

@@ -19,6 +19,17 @@ type CurrentReview = ReviewIdentity & {
   historical?: false;
   status: string;
   timedRunAvailable?: boolean;
+  maximumMinutes?: number;
+  hints?: {
+    requestedMinutes?: number;
+    defaultMinutes?: number;
+    currentForReruns?: boolean;
+    activeRun?: boolean;
+    lastMinutes?: number;
+    lastElapsedSeconds?: number;
+    medianSeconds?: number;
+    sampleCount?: number;
+  };
   review: {
     reason: string;
     purpose: string;
@@ -35,6 +46,15 @@ type CurrentReview = ReviewIdentity & {
   };
 };
 type Review = CurrentReview | (ReviewIdentity & { historical: true; recordedStatus: string });
+function suggestedLimit(review: Review) {
+  if (review.historical || !review.timedRunAvailable) return "";
+  if (review.hints?.currentForReruns === false) return "";
+  const hint =
+    review.status === "pending"
+      ? review.hints?.requestedMinutes
+      : (review.hints?.defaultMinutes ?? review.hints?.lastMinutes);
+  return hint && hint <= (review.maximumMinutes ?? 1440) ? String(hint) : "";
+}
 class RosterBusyError extends Error {}
 async function api(path: string, body?: unknown, spaceId?: string | null) {
   const response = await fetch("/api/policy-workflow/" + path, {
@@ -48,24 +68,43 @@ async function api(path: string, body?: unknown, spaceId?: string | null) {
   if (!response.ok) throw new Error("Review unavailable or changed");
   return response.json();
 }
-export function PolicyOwnerCard({ botId, reviewId }: { botId: string; reviewId: string }) {
+export function PolicyOwnerCard(props: { botId: string; reviewId: string }) {
+  const spaceId = useBoundSpaceId();
+  return <ReviewCard key={JSON.stringify([spaceId, props.botId, props.reviewId])} {...props} />;
+}
+function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
   const [review, setReview] = useState<Review | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [error, setError] = useState("");
   const [continued, setContinued] = useState(false);
   const [duration, setDuration] = useState("");
-  const [queued, setQueued] = useState<false | "waiting" | "requested">(false);
+  const [queued, setQueued] = useState<false | "waiting" | "requested" | "ended">(false);
   const requestId = useRef<string | null>(null);
+  const edited = useRef(false);
   const durationId = useId();
   const minutes = Number(duration);
-  const validDuration = Number.isInteger(minutes) && minutes > 0 && minutes <= 1440;
+  const maxMinutes = review && !review.historical ? (review.maximumMinutes ?? 1440) : 1440;
+  const validDuration = Number.isInteger(minutes) && minutes > 0 && minutes <= maxMinutes;
   const write = useManagedOperation();
-  const busy = write.pending;
+  const [refreshing, setRefreshing] = useState(false);
+  const busy = write.pending || refreshing;
   const spaceId = useBoundSpaceId();
   async function refresh() {
-    const value = await api("review/" + reviewId, undefined, spaceId);
-    if (value.botId !== botId || value.id !== reviewId) throw new Error("Review ownership changed");
-    setReview(value);
+    if (busy) return;
+    setRefreshing(true);
+    try {
+      const value = await api("review/" + reviewId, undefined, spaceId);
+      if (value.botId !== botId || value.id !== reviewId)
+        throw new Error("Review ownership changed");
+      setConfirmed(false);
+      if (!edited.current || value.digest !== review?.digest) setDuration(suggestedLimit(value));
+      requestId.current = null;
+      setQueued(false);
+      setError("");
+      setReview(value);
+    } finally {
+      setRefreshing(false);
+    }
   }
   useEffect(() => {
     let live = true;
@@ -79,7 +118,10 @@ export function PolicyOwnerCard({ botId, reviewId }: { botId: string; reviewId: 
     void api("review/" + reviewId, undefined, spaceId)
       .then((v) => {
         if (v.id !== reviewId || v.botId !== botId) throw new Error("Review ownership changed");
-        if (live) setReview(v);
+        if (live) {
+          setReview(v);
+          setDuration(suggestedLimit(v));
+        }
       })
       .catch(() => {
         if (live) setError("Review unavailable. Refresh or check the existing review.");
@@ -88,6 +130,33 @@ export function PolicyOwnerCard({ botId, reviewId }: { botId: string; reviewId: 
       live = false;
     };
   }, [botId, reviewId, spaceId]);
+  function changePreference(current: CurrentReview) {
+    const selected = current.hints?.defaultMinutes ? null : minutes;
+    if (busy || (selected !== null && !validDuration)) return;
+    write.run(async (scope) => {
+      setError("");
+      try {
+        const result = await api(
+          "preference",
+          { id: current.id, digest: current.digest, botId, minutes: selected },
+          scope.spaceId,
+        );
+        if (
+          result.id !== current.id ||
+          result.digest !== current.digest ||
+          result.minutes !== selected
+        )
+          throw new Error("Unexpected preference");
+        if (scope.isCurrent())
+          setReview({
+            ...current,
+            hints: { ...current.hints, defaultMinutes: selected ?? undefined },
+          });
+      } catch {
+        if (scope.isCurrent()) setError("Rerun preference not confirmed. Refresh to check.");
+      }
+    });
+  }
   async function continueInChat(client: RpcClient) {
     await client.threads.followUp({
       botId,
@@ -110,22 +179,40 @@ export function PolicyOwnerCard({ botId, reviewId }: { botId: string; reviewId: 
       },
       space,
     );
-    if (response.id !== reviewId || response.requestId !== nonce || response.queued !== true)
+    if (response.id !== reviewId || response.requestId !== nonce)
       throw new Error("Run request not confirmed");
-    if (approve && (response.digest !== current.digest || response.status !== "approved"))
+    if (response.digest !== current.digest || response.status !== "approved")
       throw new Error("Approval not confirmed");
+    if (response.queued === false && response.alreadyEnded === true) return "ended";
+    if (response.queued !== true || response.alreadyEnded)
+      throw new Error("Run request not confirmed");
     return response.waiting === true ? "waiting" : "requested";
   }
   function requestRun(current: CurrentReview, approve = false) {
-    if (busy || !current.timedRunAvailable || !validDuration || (approve && !confirmed)) return;
+    if (
+      busy ||
+      queued ||
+      current.hints?.activeRun ||
+      !current.timedRunAvailable ||
+      !validDuration ||
+      (approve && !confirmed)
+    )
+      return;
     write.run(async (scope) => {
       setError("");
       try {
         const state = await queueRun(current, scope.spaceId, approve);
         if (scope.isCurrent()) {
-          if (approve) setReview({ ...current, status: "approved", expiresAt: null });
+          setReview({
+            ...current,
+            status: "approved",
+            expiresAt: null,
+            hints: { ...current.hints, lastMinutes: minutes },
+          });
           setQueued(state);
-          setDuration("");
+          edited.current = false;
+          const saved = current.hints?.defaultMinutes;
+          setDuration(String(saved && saved <= maxMinutes ? saved : minutes));
           requestId.current = null;
         }
       } catch (error) {
@@ -200,14 +287,14 @@ export function PolicyOwnerCard({ botId, reviewId }: { botId: string; reviewId: 
         id={durationId}
         type="number"
         min={1}
-        max={1440}
+        max={maxMinutes}
         step={1}
         inputMode="numeric"
         disabled={busy}
         value={duration}
         onChange={(event) => {
           setDuration(event.target.value);
-          setQueued(false);
+          edited.current = true;
           requestId.current = null;
         }}
       />
@@ -274,20 +361,81 @@ export function PolicyOwnerCard({ botId, reviewId }: { botId: string; reviewId: 
             <Button
               type="button"
               variant="outline"
-              disabled={busy || !validDuration}
+              disabled={busy || !validDuration || !!queued || review.hints?.activeRun === true}
               onClick={() => requestRun(review)}
             >
               <Play size={16} aria-hidden="true" />
               <Trans>Run again</Trans>
             </Button>
-            {queued && (
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              aria-label="Refresh run status"
+              title="Refresh run status"
+              disabled={busy}
+              onClick={() => void refresh().catch(() => setError("Review unavailable."))}
+            >
+              <RefreshCw aria-hidden="true" />
+            </Button>
+            {queued === "ended" ? (
               <span role="status">
-                {queued === "waiting" ? (
-                  <Trans>Queued behind the current reply</Trans>
-                ) : (
-                  <Trans>Run requested</Trans>
-                )}
+                <Trans>Previous request ended. No new run was queued.</Trans>
               </span>
+            ) : review.hints?.activeRun ? (
+              <span role="status">
+                <Trans>Another request or roster job is active.</Trans>
+              </span>
+            ) : (
+              queued && (
+                <span role="status">
+                  {queued === "waiting" ? (
+                    <Trans>Queued behind the current reply</Trans>
+                  ) : (
+                    <Trans>Run requested</Trans>
+                  )}
+                  {review.hints?.lastMinutes && (
+                    <Trans> · {review.hints.lastMinutes} min limit</Trans>
+                  )}
+                </span>
+              )
+            )}
+          </div>
+        )}
+        {review.timedRunAvailable && review.hints && (
+          <div className="space-y-2 text-body-sm">
+            {review.hints.lastElapsedSeconds != null && (
+              <p className="text-muted-foreground">
+                <Trans>Last solve: {Math.ceil(review.hints.lastElapsedSeconds)} s</Trans>
+                {review.hints.medianSeconds != null && (review.hints.sampleCount ?? 0) >= 3 && (
+                  <Trans>
+                    {" "}
+                    · Median: {Math.ceil(review.hints.medianSeconds)} s across{" "}
+                    {review.hints.sampleCount} runs
+                  </Trans>
+                )}
+              </p>
+            )}
+            {(review.hints.defaultMinutes ||
+              (validDuration && review.hints.currentForReruns !== false)) && (
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  disabled={busy}
+                  checked={!!review.hints.defaultMinutes}
+                  onChange={() => changePreference(review)}
+                />
+                {review.hints.defaultMinutes &&
+                (review.hints.defaultMinutes > maxMinutes ||
+                  review.hints.currentForReruns === false) ? (
+                  <Trans>Saved rerun limit: {review.hints.defaultMinutes} min (paused)</Trans>
+                ) : (
+                  <Trans>
+                    Use up to {review.hints.defaultMinutes ?? minutes} min when I say “rerun” for
+                    this revision
+                  </Trans>
+                )}
+              </label>
             )}
           </div>
         )}
@@ -360,7 +508,24 @@ export function PolicyOwnerCard({ botId, reviewId }: { botId: string; reviewId: 
           </p>
           {review.status === "pending" && (
             <>
-              {review.timedRunAvailable && durationInput}
+              {review.timedRunAvailable && (
+                <div className="flex flex-wrap items-end gap-2">
+                  {durationInput}
+                  {!duration &&
+                    review.hints?.lastMinutes != null &&
+                    review.hints.lastMinutes <= maxMinutes && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => setDuration(String(review.hints?.lastMinutes))}
+                      >
+                        <History size={16} aria-hidden="true" />
+                        <Trans>Use last limit: {review.hints.lastMinutes} min</Trans>
+                      </Button>
+                    )}
+                </div>
+              )}
               <label className="flex items-start gap-2 text-body">
                 <input
                   type="checkbox"

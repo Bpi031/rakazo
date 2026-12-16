@@ -9,6 +9,7 @@ import { noteOnlyReminder, pendingEditReminder } from "./roster-edit.prompt.js";
 import { sameRuleSet } from "./rule-delta.js";
 import type { RuleTurn } from "./rule-intent.js";
 import { asksToResumeEdit, noteRuleTool, ruleIntent, stopsRuleEdit } from "./rule-intent.js";
+import { isRerun } from "./solve-memory.js";
 
 const kind = "roster_rule_task";
 
@@ -41,6 +42,20 @@ export async function beginRuleTurn(ctx: RunContext, messageId: string, text: st
     return;
   const intent = ruleIntent(text);
   ctx.state.reviewJob = undefined;
+  if (
+    run.trigger === "user" &&
+    run.sourceMessageId === messageId &&
+    isRerun(text) &&
+    !ctx.state.ruleTurn
+  ) {
+    const grant = await bestEffort(
+      "check the manager's saved rerun limit",
+      new PolicyWorkflow(ctx.deps).chatRerun(run),
+    );
+    if (grant)
+      return `The manager requested one rerun of the approved review ${grant.reviewId}, up to ${grant.minutes * 60} seconds total. Recheck policy_workflow status, job ownership and active watches. Only if unchanged and idle, start one fresh bounded job, register its completion watch, validate and read back deliverables. Do not retry or add time.`;
+    return "No saved rerun permission was confirmed for this request. Inspect the current policy and job first. Do not launch from history; ask for any missing permission.";
+  }
   const current = ctx.state.ruleTurn;
   if (current?.intent === "edit") {
     if (intent === "notes" || (intent === "other" && stopsRuleEdit(text))) {

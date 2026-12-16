@@ -34,6 +34,21 @@ function fixture() {
   } as unknown as RunContext;
   return { ctx, findMany, upsert };
 }
+it("uses the single-turn ceiling only for the original private roster message", async () => {
+  const { ctx } = fixture();
+  ctx.run.sourceMessageId = "message";
+  const grant = vi
+    .spyOn(PolicyWorkflow.prototype, "chatRerun")
+    .mockResolvedValueOnce({ reviewId: "a".repeat(64), minutes: 60 })
+    .mockResolvedValue(undefined);
+  expect(await beginRuleTurn(ctx, "message", "rerun")).toContain("3600 seconds total");
+  expect(await beginRuleTurn(ctx, "message", "rerun")).toContain("Do not launch from history");
+  await beginRuleTurn(ctx, "steering", "rerun");
+  ctx.state.ruleTurn = undefined;
+  ctx.run.trigger = "follow_up";
+  await beginRuleTurn(ctx, "message", "rerun");
+  expect(grant).toHaveBeenCalledTimes(2);
+});
 it("leaves the work open when the agent writes only Markdown and memory", async () => {
   const { ctx, upsert } = fixture();
   await beginRuleTurn(

@@ -77,7 +77,21 @@ function database() {
       },
     },
     run: {
-      findFirst: vi.fn(async (): Promise<unknown> => null),
+      findFirst: vi.fn(
+        async ({ where }: { where: { id?: unknown } }): Promise<unknown> =>
+          typeof where.id === "string"
+            ? {
+                threadId: "t",
+                branchId: "main",
+                checkpointGeneration: 0,
+                thread: {
+                  activeBranchId: "main",
+                  checkpointGeneration: 0,
+                  checkpointBlocked: false,
+                },
+              }
+            : null,
+      ),
       findUniqueOrThrow: async () => ({
         status: "running",
         trigger: "user",
@@ -87,9 +101,17 @@ function database() {
         ...sourceMessage,
       }),
     },
-    message: { findFirstOrThrow: vi.fn(async () => ({ id: "m" })) },
-    routine: undefined as { findFirst: () => Promise<unknown> } | undefined,
+    message: {
+      findFirst: vi.fn(async () => ({
+        id: "approved-message",
+        authorUserId: "u",
+        clientNonce: "roster-run:c15af216-c1f7-4900-a319-3409daa07891",
+      })),
+      findFirstOrThrow: vi.fn(async () => ({ id: "m" })),
+    },
+    routine: { findFirst: async (): Promise<unknown> => null, findMany: async () => [] },
     agentWorkbenchRecord: {
+      findFirst: async () => null,
       findMany: async () => (row && row.kind === "policy_owner_review" ? [row] : []),
       findUnique: async ({ where }: { where: Lookup }) => (row?.id === where.id ? row : null),
       findFirstOrThrow: async ({
@@ -148,17 +170,35 @@ it("authorizes a timed run only against the live exact source receipt for that b
   expect(pending.recordApproval).toBeTypeOf("function");
   expect(row?.status).toBe("pending");
   await service.decide(actor, id, digest, "approve");
-  db.routine = { findFirst: async () => null };
+  db.routine.findFirst = async () => null;
   const queued = {
     ...actor,
+    id: "queued-run",
+    trigger: "follow_up",
+    sourceMessageId: "approved-message",
     botId: "b",
     threadId: "t",
+    branchId: "main",
+    checkpointGeneration: 0,
     clientNonce: `roster-timed:${id}:${digest}:10:${request.requestId}`,
   } as unknown as Parameters<PolicyWorkflow["verifyQueuedRun"]>[0];
   await expect(service.verifyQueuedRun(queued)).resolves.toBe(true);
-  db.routine = { findFirst: async () => ({ id: "new-watch" }) };
+  db.message.findFirst.mockResolvedValueOnce({
+    id: "correction",
+    authorUserId: "u",
+    clientNonce: "another",
+  });
   await expect(service.verifyQueuedRun(queued)).resolves.toBe(false);
-  db.routine = { findFirst: async () => null };
+  await expect(service.verifyQueuedRun({ ...queued, sourceMessageId: null })).resolves.toBe(false);
+  await expect(
+    service.verifyQueuedRun({ ...queued, clientNonce: queued.clientNonce + ":extra" }),
+  ).resolves.toBe(false);
+  await expect(service.verifyQueuedRun({ ...queued, checkpointGeneration: 1 })).resolves.toBe(
+    false,
+  );
+  db.routine.findFirst = async () => ({ id: "new-watch" });
+  await expect(service.verifyQueuedRun(queued)).resolves.toBe(false);
+  db.routine.findFirst = async () => null;
   await expect(service.prepareRosterRun(actor, request)).resolves.toMatchObject({
     policy: input.policy,
     workingDirectory: input.workingDirectory,
@@ -171,6 +211,29 @@ it("authorizes a timed run only against the live exact source receipt for that b
   snapshot.inputs.push({ sha256: "2".repeat(64) });
   await expect(service.verifyQueuedRun(queued)).resolves.toBe(false);
   await expect(service.prepareRosterRun(actor, request)).rejects.toThrow(/review/i);
+});
+it("disables the old timer and refuses a timed request after restoring the chat", async () => {
+  const { id, digest } = await proposed();
+  await service.decide(actor, id, digest, "approve");
+  db.run.findFirst.mockResolvedValue({
+    threadId: "t",
+    branchId: "main",
+    checkpointGeneration: 0,
+    thread: { activeBranchId: "restored", checkpointGeneration: 1, checkpointBlocked: false },
+  });
+  expect(await service.get(actor, id)).toMatchObject({ historical: true });
+  await expect(
+    service.prepareRosterRun(actor, {
+      id,
+      digest,
+      botId: "b",
+      minutes: 10,
+      requestId: "c15af216-c1f7-4900-a319-3409daa07891",
+    }),
+  ).rejects.toThrow();
+  expect(await service.current(actor, "b", input.policy, input.workingDirectory)).toMatchObject({
+    status: "review_required",
+  });
 });
 beforeEach(() => {
   vi.stubEnv("ROST_POLICY_REVIEW_MODE", "owner_review");
@@ -728,7 +791,7 @@ it("exposes read-only conflict recovery without letting the model supply identit
   expect(
     policyWorkflowInput.safeParse({ operation: "conflict_status", botId: "foreign" }).success,
   ).toBe(false);
-  db.routine = { findFirst: vi.fn(async () => null) };
+  db.routine.findFirst = vi.fn(async () => null);
   expect(await service.agent("run", "resume", { operation: "conflict_status" })).toMatchObject({
     status: "no_current_conflict",
     solveStarted: false,

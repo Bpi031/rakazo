@@ -1,9 +1,15 @@
 import type { JobPublisher } from "@rakazo/adapter-kit";
 import type { PolicyWorkflow } from "@rakazo/adapters";
-import { policyOwnerDecision, rosterRunRequest, wakeRun } from "@rakazo/adapters";
+import {
+  policyOwnerDecision,
+  rosterPreferenceRequest,
+  rosterRunRequest,
+  wakeRun,
+} from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
-import { ACTIVE_RUN_STATUSES, ROSTER_RUN_NONCE_PREFIX } from "@rakazo/core";
+import { ACTIVE_RUN_STATUSES, isTerminal, ROSTER_RUN_NONCE_PREFIX } from "@rakazo/core";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
+import { runAsTenant } from "@rakazo/db";
 import type { Hono } from "hono";
 import type { z } from "zod";
 import { assertTeachingSendAllowed } from "./bots/taught-skills.js";
@@ -37,6 +43,7 @@ export function rosterRunDispatch(
     });
     if (!bot.thread) throw new Error("An owned roster chat is required");
     const threadId = bot.thread.id;
+    if (approval.reviewBranch.threadId !== threadId) throw new Error("Review chat changed");
     await assertTeachingSendAllowed(prisma, actor.spaceId, input.botId);
     const summary = `Run the approved roster for up to ${input.minutes} minutes.`;
     const marker =
@@ -59,7 +66,16 @@ export function rosterRunDispatch(
       claim: async (tx, sent) => {
         if (!sent.runId) return false;
         const run = await tx.run.findFirst({
-          where: { id: sent.runId, sourceMessageId: sent.messageId, threadId },
+          where: {
+            id: sent.runId,
+            sourceMessageId: sent.messageId,
+            ...approval.reviewBranch,
+            thread: {
+              checkpointBlocked: false,
+              activeBranchId: approval.reviewBranch.branchId,
+              checkpointGeneration: approval.reviewBranch.checkpointGeneration,
+            },
+          },
           select: { id: true },
         });
         if (!run) return false;
@@ -113,25 +129,30 @@ export function rosterRunDispatch(
       },
     });
     if (!sent.taskId || !sent.runId || sent.pruned) throw new Error("Run unavailable");
+    let alreadyEnded = false;
     if (!created) {
       // A nonce replay must represent this exact permission, not just the same message.
-      await prisma.run.findFirstOrThrow({
+      const prior = await prisma.run.findFirstOrThrow({
         where: {
           id: sent.runId,
           botId: input.botId,
           userId: actor.userId,
-          threadId,
+          ...approval.reviewBranch,
+          sourceMessageId: sent.messageId,
+          trigger: "follow_up",
           clientNonce: marker,
         },
-        select: { id: true },
+        select: { status: true },
       });
+      alreadyEnded = isTerminal(prior.status);
     } else await wakeRun(jobs, sent.runId);
     return {
       id: input.id,
       digest: input.digest,
       status: "approved",
       requestId: input.requestId,
-      queued: true,
+      queued: !alreadyEnded,
+      alreadyEnded,
       waiting,
     };
   };
@@ -142,7 +163,8 @@ class RosterBusyError extends Error {}
 export function mountPolicyWorkflow(
   app: Hono,
   deps: {
-    service: Pick<PolicyWorkflow, "get" | "decide">;
+    service: Pick<PolicyWorkflow, "get" | "decide"> &
+      Partial<Pick<PolicyWorkflow, "setPreference">>;
     actor: (request: Request) => Promise<Actor | null>;
     requestRun?: (actor: Actor, input: RunRequest) => Promise<unknown>;
     webOrigin: string;
@@ -157,8 +179,8 @@ export function mountPolicyWorkflow(
     try {
       const route = new URL(c.req.url).pathname.slice("/api/policy-workflow/".length);
       if (c.req.method === "GET" && route.startsWith("review/"))
-        return c.json(await deps.service.get(actor, route.slice(7)));
-      if ((route !== "decide" && route !== "run") || c.req.method !== "POST")
+        return c.json(await runAsTenant(actor, () => deps.service.get(actor, route.slice(7))));
+      if (!["decide", "run", "preference"].includes(route) || c.req.method !== "POST")
         return c.json({ error: "Not found" }, 404);
       if (route === "run" && !deps.requestRun) return c.json({ error: "Not found" }, 404);
       if (
@@ -193,10 +215,22 @@ export function mountPolicyWorkflow(
         reader.releaseLock();
       }
       const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      if (route === "run" && deps.requestRun)
-        return c.json(await deps.requestRun(actor, rosterRunRequest.parse(body)));
+      if (route === "preference") {
+        if (!deps.service.setPreference) return c.json({ error: "Not found" }, 404);
+        const input = rosterPreferenceRequest.parse(body);
+        return c.json(await runAsTenant(actor, () => deps.service.setPreference!(actor, input)));
+      }
+      const requestRun = deps.requestRun;
+      if (route === "run" && requestRun)
+        return c.json(
+          await runAsTenant(actor, () => requestRun(actor, rosterRunRequest.parse(body))),
+        );
       const input = policyOwnerDecision.parse(body);
-      return c.json(await deps.service.decide(actor, input.id, input.digest, input.decision));
+      return c.json(
+        await runAsTenant(actor, () =>
+          deps.service.decide(actor, input.id, input.digest, input.decision),
+        ),
+      );
     } catch (error) {
       if (error instanceof RosterBusyError)
         return c.json(

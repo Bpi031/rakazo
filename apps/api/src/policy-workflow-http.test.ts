@@ -1,3 +1,4 @@
+import { currentDbContext } from "@rakazo/db";
 import { Hono } from "hono";
 import { beforeEach, expect, it, vi } from "vitest";
 import { mountPolicyWorkflow, rosterRunDispatch } from "./policy-workflow-http.js";
@@ -93,10 +94,39 @@ it("rejects credential fields rather than retaining them in approval records", a
   expect((await post({ ...input, password: "not-needed" })).status).toBe(409);
   expect(service.decide).not.toHaveBeenCalled();
 });
+it("binds every policy action to the signed-in user's space", async () => {
+  const calls: unknown[] = [];
+  const capture = async () => {
+    calls.push(currentDbContext());
+    return {};
+  };
+  service.get.mockImplementationOnce(capture);
+  service.decide.mockImplementationOnce(capture);
+  requestRun.mockImplementationOnce(capture);
+  Object.assign(service, { setPreference: capture });
+  const data = { id: input.id, digest: input.digest, botId: "b", minutes: 20 };
+  await app.request("https://test/api/policy-workflow/review/" + input.id);
+  await post();
+  await post(data, {}, "preference");
+  await post({ ...data, requestId: "c15af216-c1f7-4900-a319-3409daa07891" }, {}, "run");
+  expect(calls).toEqual(Array(4).fill({ kind: "tenant", userId: "u", spaceId: "s" }));
+});
 it("reads an authenticated review without applying it", async () => {
   const response = await app.request("https://test/api/policy-workflow/review/" + input.id);
   expect(response.status).toBe(200);
   expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(service.decide).not.toHaveBeenCalled();
+});
+it("saves or revokes a signed-in preference without dispatching or approving", async () => {
+  const save = vi.fn(async () => ({ minutes: 60 }));
+  Object.assign(service, { setPreference: save });
+  const body = { id: input.id, digest: input.digest, botId: "b", minutes: 60 };
+  expect((await post(body, { authorization: "Bearer agent" }, "preference")).status).toBe(403);
+  expect((await post({ ...body, minutes: -1 }, {}, "preference")).status).toBe(409);
+  expect((await post(body, {}, "preference")).status).toBe(200);
+  expect((await post({ ...body, minutes: null }, {}, "preference")).status).toBe(200);
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(requestRun).not.toHaveBeenCalled();
   expect(service.decide).not.toHaveBeenCalled();
 });
 
@@ -104,6 +134,7 @@ it("claims a fresh owned turn and never adds time to an active turn or watched s
   type Deps = Parameters<typeof rosterRunDispatch>[1];
   const prepareRosterRun = vi.fn(async () => ({
     reviewRunId: "authoring-turn",
+    reviewBranch: { threadId: "thread", branchId: "main", checkpointGeneration: 1 },
     recordApproval: undefined,
     policy: "workspace/new.rost",
     workingDirectory: "workspace",
@@ -180,10 +211,11 @@ it("queues the run behind the exact card author and records approval in the same
     workingDirectory: "workspace",
     computerId: "computer",
     reviewRunId: "author",
+    reviewBranch: { threadId: "thread", branchId: "main", checkpointGeneration: 2 },
     recordApproval,
   }));
   const enqueue = vi.fn();
-  const findFirstOrThrow = vi.fn();
+  const findFirstOrThrow = vi.fn(async () => ({ status: "queued" }));
   const saved = { messageId: "m", runId: "new", taskId: "t", seq: 2 };
   const sendUserMessage = vi.fn<Deps["events"]["sendUserMessage"]>(async (send) => {
     expect(send.allowParallelRun).toBe(true);
@@ -217,6 +249,16 @@ it("queues the run behind the exact card author and records approval in the same
     waiting: true,
     status: "approved",
   });
+  expect(tx.run.findFirst).toHaveBeenCalledWith(
+    expect.objectContaining({
+      where: expect.objectContaining({
+        threadId: "thread",
+        branchId: "main",
+        checkpointGeneration: 2,
+        thread: { activeBranchId: "main", checkpointGeneration: 2, checkpointBlocked: false },
+      }),
+    }),
+  );
   expect(tx.run.findFirst.mock.calls[1]?.[0].where.NOT).toMatchObject({
     id: "author",
     status: "running",

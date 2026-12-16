@@ -1,6 +1,7 @@
 """Read one private Rost job. No solving, control writes, licenses or model calls."""
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import stat
@@ -96,6 +97,46 @@ def saved_candidate(directory, candidate):
     raise ValueError('missing checked candidate')
 
 
+def installed_file(path, limit, *, digest=False):
+    # Only the operator-installed tree can attest a bundled executable.
+    for parent in path.parents:
+        meta = parent.lstat()
+        if not stat.S_ISDIR(meta.st_mode) or meta.st_uid or meta.st_mode & 0o022:
+            raise ValueError('untrusted install directory')
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as f:
+        meta = os.fstat(f.fileno())
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid or meta.st_mode & 0o022
+                or not 0 < meta.st_size <= limit):
+            raise ValueError('untrusted installed file')
+        if not digest:
+            return json.loads(f.read(limit + 1))
+        sha = hashlib.sha256()
+        size = 0
+        while chunk := f.read(1024**2):
+            size += len(chunk)
+            if size > limit:
+                raise ValueError('oversized launcher')
+            sha.update(chunk)
+        if size != meta.st_size or os.fstat(f.fileno()).st_ctime_ns != meta.st_ctime_ns:
+            raise ValueError('launcher changed')
+        return sha.hexdigest()
+
+
+def installed_compiler(engine):
+    if not isinstance(engine, str) or len(engine) != 64 or any(c not in '0123456789abcdef' for c in engine):
+        raise ValueError('invalid packaged engine identity')
+    base = Path('/opt/rost')
+    launcher = installed_file(base / 'bin/rost', 128 * 1024**2, digest=True)
+    if engine == launcher:
+        return launcher
+    build = installed_file(base / 'BUILD_PROVENANCE.json', 256 * 1024)
+    if (build.get('schema') != 'rost/private-development-release/v1'
+            or build.get('target') != 'x86_64-unknown-linux-gnu'
+            or build.get('binaries', {}).get('rost') != engine):
+        raise ValueError('unmatched packaged engine')
+    return launcher
+
+
 def checked_revision(proof, intent, status, root, directory):
     policy = Path(intent['policy'])
     cwd = Path(intent['cwd'])
@@ -104,7 +145,8 @@ def checked_revision(proof, intent, status, root, directory):
             not cwd.resolve(strict=True).is_relative_to(root) or
             cwd != cwd.resolve(strict=True) or
             intent['policy_sha256'] != proof['source'] or
-            intent['rost_sha256'] != proof['compiler'] or
+            (intent['rost_sha256'] != proof['compiler'] and
+             installed_compiler(intent['rost_sha256']) != proof['compiler']) or
             status.get('status') not in ('running', 'checking', 'completed', 'stopped') or
             status.get('observed_status') == 'recovery_required'):
         raise ValueError('unmatched revision')
@@ -178,6 +220,17 @@ def observe(relative, *, workspace=Path("/home/rakazo/workspace"), proof=None):
         raise ValueError("unsupported observed status")
     classification = outcome(status)
     evidence = {}
+    elapsed = status.get('elapsed_wall_s')
+    if (proof is None and status['status'] == 'completed' and classification == 'candidate_needs_validation'
+            and type(elapsed) in (int, float) and math.isfinite(elapsed) and 0 < elapsed <= 604800):
+        # Timing is advisory. Missing package metadata must never suppress a completion.
+        try:
+            compiler = installed_compiler(intent['rost_sha256'])
+        except (ValueError, OSError, TypeError, AttributeError):
+            compiler = None
+        if compiler is not None:
+            evidence['timing'] = {'compiler': compiler, 'source': intent['policy_sha256'],
+                                  'elapsedSeconds': round(elapsed, 3), 'requestedSeconds': intent['seconds']}
     if proof is not None:
         if proof['binding'] != binding:
             raise ValueError('job identity changed')

@@ -1,14 +1,17 @@
 import { randomUUID } from "node:crypto";
 import type { SandboxProvider } from "@rakazo/adapter-kit";
 import type { Actor } from "@rakazo/contracts";
+import { isTimedRosterRun } from "@rakazo/core";
 import type { Prisma, PrismaClient, Run } from "@rakazo/db";
 import { readJsonColumn } from "@rakazo/db";
+import { bestEffort } from "@rakazo/logging";
 import { z } from "zod";
 import { toComputerRef } from "../computers/screens/computer-support.js";
 import { readRostConflictStatus } from "../rost-conflict-status.js";
 import { managerRole, teamDigest } from "../teams/team-policy.js";
 import { memberScope } from "../teams/team-storage.js";
 import { PolicyFileRejection, policyFileRejection } from "./policy-file-rejection.js";
+import type { rosterPreferenceRequest } from "./policy-workflow-input.js";
 import {
   cwd,
   hex,
@@ -20,6 +23,13 @@ import {
 import { rosterInstructions } from "./roster-edit.prompt.js";
 import { changedRules, sameRuleSet } from "./rule-delta.js";
 import type { RuleTurn } from "./rule-intent.js";
+import {
+  claimChatRerun,
+  maximumMinutes,
+  reviewScope,
+  runHints,
+  setRerunDefault,
+} from "./solve-memory.js";
 import { jobReport } from "./verified-job.js";
 
 export { policyWorkflowTools } from "./policy-workflow.tool-definition.js";
@@ -37,6 +47,7 @@ import {
 export {
   policyOwnerDecision,
   policyWorkflowInput,
+  rosterPreferenceRequest,
   rosterRunRequest,
 } from "./policy-workflow-input.js";
 
@@ -179,18 +190,24 @@ export class PolicyWorkflow {
     const payload = storedPayload(reviewPayload, row);
     if (row.digest !== teamDigest(payload.review))
       throw new Error("Review identity/version changed");
-    const current =
+    const helperCurrent =
       payload.review.helperDigest ===
       (payload.review.kind === "relaxation"
         ? relaxationDigest()
         : payload.review.kind === "amendment"
           ? amendmentDigest()
           : helperDigest());
+    const scoped = !managerChatPolicy() && payload.review.kind !== "relaxation";
+    const context =
+      helperCurrent && scoped
+        ? await reviewScope(this.deps.prisma, row, payload.review.computerId)
+        : undefined;
+    const current = helperCurrent && (!scoped || !!context);
     if (!current && !allowHistory) throw new Error("Review identity/version changed");
-    return { row, payload, current };
+    return { row, payload, current, context };
   }
   async get(actor: Actor, id: string) {
-    const { row, payload, current } = await this.load(actor, id, true);
+    const { row, payload, current, context } = await this.load(actor, id, true);
     const approvalMode = managerChatPolicy() ? "manager_chat" : "owner_review";
     if (!current)
       return {
@@ -205,6 +222,22 @@ export class PolicyWorkflow {
         policyApprovalGranted: false,
         solveStarted: false,
       };
+    const timedRunAvailable =
+      approvalMode === "owner_review" && payload.review.kind !== "relaxation";
+    const hints =
+      timedRunAvailable && ["pending", "approved"].includes(row.status)
+        ? await bestEffort(
+            "load optional roster timing hints",
+            runHints(
+              this.deps.prisma,
+              row,
+              payload.review.computerId,
+              payload.review.snapshot.candidate,
+              undefined,
+              context,
+            ),
+          )
+        : undefined;
     return {
       id,
       botId: row.botId,
@@ -214,18 +247,22 @@ export class PolicyWorkflow {
       approvalMode,
       historical: false as const,
       review: payload.review,
-      timedRunAvailable: approvalMode === "owner_review" && payload.review.kind !== "relaxation",
+      timedRunAvailable,
+      maximumMinutes: maximumMinutes(),
+      hints,
       receipt: payload.receipt ?? null,
       solveStarted: false,
     };
   }
   async prepareRosterRun(actor: Actor, input: z.infer<typeof rosterRunRequest>) {
     if (managerChatPolicy()) throw new Error("Policy review is disabled");
+    if (input.minutes > maximumMinutes()) throw new Error("Deployment time limit exceeded");
     const loaded = await this.load(actor, input.id);
     const { row, payload } = loaded;
     if (
       row.botId !== input.botId ||
       row.digest !== input.digest ||
+      !loaded.context ||
       payload.review.kind === "relaxation"
     )
       throw new Error("An exact native source review is required");
@@ -233,7 +270,9 @@ export class PolicyWorkflow {
     const approving = input.approve?.confirmed && current.status === "pending";
     if (!approving && (!current.policyApprovalGranted || !current.backgroundSupported))
       throw new Error("Review the current source and inputs first");
+    const { threadId, branchId, checkpointGeneration } = loaded.context.scope;
     return {
+      reviewBranch: { threadId, branchId, checkpointGeneration },
       reviewRunId: row.runId,
       // Only a fresh send runs this callback. Replays have already committed both records.
       recordApproval: approving ? this.decisionWriter(actor, loaded, "approve") : undefined,
@@ -242,9 +281,49 @@ export class PolicyWorkflow {
       computerId: payload.review.computerId,
     };
   }
+  async setPreference(actor: Actor, input: z.infer<typeof rosterPreferenceRequest>) {
+    const loaded = await this.load(actor, input.id);
+    const { row, payload } = loaded;
+    if (
+      managerChatPolicy() ||
+      row.digest !== input.digest ||
+      row.botId !== input.botId ||
+      payload.review.kind === "relaxation" ||
+      row.status !== "approved"
+    )
+      throw new Error("Approved revision required");
+    const current = loaded.context;
+    if (!current) throw new Error("Review belongs to a different branch");
+    if (
+      input.minutes !== null &&
+      !(await this.checkedStatus(actor, input.id, loaded)).backgroundSupported
+    )
+      throw new Error("Review is not current");
+    await setRerunDefault(this.deps.prisma, current.scope, row, input.minutes);
+    return { id: input.id, digest: input.digest, minutes: input.minutes };
+  }
+  async chatRerun(run: Run) {
+    if (managerChatPolicy() || run.trigger !== "user") return;
+    const actor = { userId: run.userId, spaceId: run.spaceId, email: "", isDeploymentOwner: false };
+    const { bot } = await this.owned(actor, run.botId);
+    if (!bot.computerId) return;
+    return claimChatRerun(this.deps.prisma, run, bot.computerId, async (id, digest, minutes) => {
+      await this.prepareRosterRun(actor, {
+        id,
+        digest,
+        botId: run.botId,
+        minutes,
+        requestId: randomUUID(),
+      });
+      return this.canStart(run);
+    });
+  }
   /** Recheck after waiting: the authoring turn could have started a job or changed the draft. */
   async verifyQueuedRun(run: Run) {
-    const [, id, digest, minutes, requestId] = (run.clientNonce ?? "").split(":");
+    if (!isTimedRosterRun(run) || !run.sourceMessageId || run.retryOfRunId) return false;
+    const parts = (run.clientNonce ?? "").split(":");
+    if (parts.length !== 5) return false;
+    const [, id, digest, minutes, requestId] = parts;
     const actor = { userId: run.userId, spaceId: run.spaceId, email: "", isDeploymentOwner: false };
     try {
       const input = rosterRunRequest.parse({
@@ -254,30 +333,70 @@ export class PolicyWorkflow {
         requestId,
         botId: run.botId,
       });
-      await this.prepareRosterRun(actor, input);
-      const { threadId, botId } = run;
-      const pending = await this.deps.prisma.run.findFirst({
+      const { reviewBranch } = await this.prepareRosterRun(actor, input);
+      if (
+        reviewBranch.threadId !== run.threadId ||
+        reviewBranch.branchId !== run.branchId ||
+        reviewBranch.checkpointGeneration !== run.checkpointGeneration
+      )
+        return false;
+      if (!(await this.canStart(run))) return false;
+      // A timed card can wait behind the turn that created it. Do not treat an
+      // older launch as current after the manager has sent another instruction.
+      const newest = await this.deps.prisma.message.findFirst({
         where: {
-          threadId,
-          botId,
-          id: { not: run.id },
-          status: { in: ["waiting_input", "waiting_takeover", "leased", "running"] },
+          threadId: run.threadId,
+          branchId: run.branchId,
+          role: "user",
+          thread: {
+            activeBranchId: run.branchId,
+            checkpointGeneration: run.checkpointGeneration,
+            checkpointBlocked: false,
+            runs: {
+              some: {
+                id: run.id,
+                status: "running",
+                sourceMessageId: run.sourceMessageId,
+                clientNonce: run.clientNonce,
+                botId: run.botId,
+                userId: run.userId,
+              },
+            },
+          },
         },
-        select: { id: true },
+        orderBy: { seq: "desc" },
+        select: { id: true, authorUserId: true, clientNonce: true },
       });
-      if (pending) return false;
-      return !(await this.deps.prisma.routine.findFirst({
-        where: {
-          threadId,
-          botId,
-          active: true,
-          jobWatch: { path: ["schema"], equals: "rost/job-watch/v1" },
-        },
-        select: { id: true },
-      }));
+      return (
+        newest?.id === run.sourceMessageId &&
+        newest.authorUserId === run.userId &&
+        newest.clientNonce === `roster-run:${input.requestId}`
+      );
     } catch {
       return false;
     }
+  }
+  private async canStart(run: Run) {
+    const { threadId, botId } = run;
+    const pending = await this.deps.prisma.run.findFirst({
+      where: {
+        threadId,
+        botId,
+        id: { not: run.id },
+        status: { in: ["waiting_input", "waiting_takeover", "leased", "running"] },
+      },
+      select: { id: true },
+    });
+    if (pending) return false;
+    return !(await this.deps.prisma.routine.findFirst({
+      where: {
+        threadId,
+        botId,
+        active: true,
+        jobWatch: { path: ["schema"], equals: "rost/job-watch/v1" },
+      },
+      select: { id: true },
+    }));
   }
   async status(actor: Actor, id: string) {
     return this.checkedStatus(actor, id, await this.load(actor, id));
@@ -454,7 +573,9 @@ export class PolicyWorkflow {
           value.review.capture.workingDirectory !== workingDirectory
         )
           continue;
-        const status = await this.status(actor, row.id);
+        const loaded = await this.load(actor, row.id, true);
+        if (!loaded.current) continue;
+        const status = await this.checkedStatus(actor, row.id, loaded);
         if (status.status === "approved") return { ...status, reusedApproval: true };
         if (status.status === "verification_unavailable" || "code" in status) return status;
         return {
@@ -495,6 +616,37 @@ export class PolicyWorkflow {
     )
       return { status: "stale", id };
     const live = await this.checkedStatus(actor, id, loaded);
+    if (
+      !jobOut &&
+      live.backgroundSupported &&
+      live.policyApprovalGranted &&
+      run.trigger === "user"
+    ) {
+      const hints = await bestEffort(
+        "read optional roster timing history",
+        runHints(
+          this.deps.prisma,
+          row,
+          payload.review.computerId,
+          payload.review.snapshot.candidate,
+          run,
+          loaded.context,
+        ),
+      );
+      // Never expose the saved automatic limit as part of model-readable approval evidence.
+      if (hints && (hints.lastMinutes || hints.lastElapsedSeconds)) {
+        const { lastMinutes, lastElapsedSeconds, medianSeconds, sampleCount } = hints;
+        return {
+          ...live,
+          timingHistory: {
+            advisoryOnly: true,
+            lastRequestedMinutes: lastMinutes,
+            lastElapsedSeconds,
+            ...(sampleCount && sampleCount >= 3 ? { medianSeconds, sampleCount } : {}),
+          },
+        };
+      }
+    }
     if (!jobOut || !live.backgroundSupported) return live;
     const { computerId, snapshot } = payload.review;
     const report = await jobReport(this.deps, run, jobOut, computerId, snapshot.candidate);
@@ -1008,7 +1160,9 @@ export class PolicyWorkflow {
         teamDigest(prior.snapshot) !== teamDigest(snapshot)
       )
         continue;
-      const live = await this.status(actor, row.id);
+      const loaded = await this.load(actor, row.id, true);
+      if (!loaded.current) continue;
+      const live = await this.checkedStatus(actor, row.id, loaded);
       if ((chat ? ["checked"] : ["approved", "pending"]).includes(live.status))
         return { ...live, reusedApproval: live.status === "approved", reusedReview: true };
       if (live.status === "stale" || live.status === "verification_unavailable") return live;

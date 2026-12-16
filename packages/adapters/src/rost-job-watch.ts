@@ -26,8 +26,15 @@ export const RostJobOut = z
       value.split("/").every((part) => part !== "" && part !== "." && part !== ".."),
     "Use an exact path relative to this bot's workspace",
   );
+export const solveTiming = z.strictObject({
+  compiler: z.string().regex(/^[a-f0-9]{64}$/),
+  source: z.string().regex(/^[a-f0-9]{64}$/),
+  elapsedSeconds: z.number().positive().max(604800),
+  requestedSeconds: z.number().positive().max(604800),
+});
 const Observation = z
   .object({
+    timing: solveTiming.optional().catch(undefined),
     revisionEvidence: z.enum(["applied", "validated"]).optional(),
     binding: z.string().regex(/^[a-f0-9]{64}$/),
     deadlineUtc: z.number().finite().positive(),
@@ -67,6 +74,7 @@ const Watch = z
     failures: z.number().int().min(0).max(3),
     lastCheckedAt: z.string().optional(),
     lastStatus: z.string().max(64).optional(),
+    timing: solveTiming.optional(),
     outcome: Observation.shape.outcome,
     wakeReason: z.enum(["completion", "failure", "required_decision"]).optional(),
   })
@@ -263,6 +271,12 @@ export function reduceRostWatch(raw: unknown, observation: unknown, at = new Dat
     lastCheckedAt: at.toISOString(),
     lastStatus: status,
     outcome: matching ? parsed.data.outcome : undefined,
+    ...(matching &&
+    status === "completed" &&
+    parsed.data.outcome === "candidate_needs_validation" &&
+    parsed.data.timing
+      ? { timing: parsed.data.timing }
+      : {}),
     ...(wakeReason ? { wakeReason } : {}),
   });
 }
@@ -283,6 +297,7 @@ export async function pollRostJobWatch(deps: Deps, scope: Scope, raw: unknown) {
         binding: current.binding,
         deadlineUtc: current.deadlineUtc,
         status: current.status,
+        ...(current.timing ? { timing: current.timing } : {}),
         ...(current.observedStatus ? { observedStatus: current.observedStatus } : {}),
         ...(current.outcome ? { outcome: current.outcome } : {}),
       };

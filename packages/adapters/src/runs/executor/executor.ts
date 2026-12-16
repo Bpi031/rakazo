@@ -1,5 +1,5 @@
 import { DEFAULT_CONTEXT_STRATEGY } from "@rakazo/adapter-kit";
-import { isTimedRosterRun, queuedProtectedInputAnswer } from "@rakazo/core";
+import { queuedProtectedInputAnswer } from "@rakazo/core";
 import type { ThreadEvents } from "@rakazo/db";
 import { retryWhileDatabaseUnavailable } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
@@ -7,6 +7,7 @@ import { createBrowserProvider } from "../../browser/browser-provider-factory.js
 import { createMediaGenerationProvider } from "../../media/media-generation-factory.js";
 import { createPaidServiceProvider } from "../../payments/paid-services-factory.js";
 import { PolicyWorkflow } from "../../policy/policy-workflow.js";
+import { needsTimedRunCheck } from "../../policy/solve-memory.js";
 import { promptTaskCallback } from "../../tasks/task-callbacks.js";
 import { teamMessagingEnabled } from "../../teams/team-policy.js";
 import { memberScope, TeamMembershipError } from "../../teams/team-storage.js";
@@ -137,7 +138,7 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
         onRunStarted?.();
         hold.dispatchHandedOff = Boolean(onRunStarted);
         if (hold.setupFailure) throw hold.setupFailure.error;
-        if (!run.startedAt && isTimedRosterRun(run)) {
+        if (needsTimedRunCheck(run)) {
           const ok = await new PolicyWorkflow(hold.deps).verifyQueuedRun(run);
           if (!ok) {
             await failRunBeforeTurn(
@@ -145,7 +146,7 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
               run,
               "",
               { attemptId: hold.attempt.id, workerId, fence: hold.fence },
-              "Roster request stopped. Check the current policy, pending questions and any existing job before retrying.",
+              "Roster request stopped. Check newer messages, the current policy and any existing job before retrying.",
             );
             return;
           }

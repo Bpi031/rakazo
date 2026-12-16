@@ -18,6 +18,7 @@ import time
 TIERS = ("critical", "high", "normal", "low")
 MAX_WEIGHT = 9_007_199_254_740_991
 MAX_SOURCE = 1024 * 1024
+MAX_COMPILER_BYTES = 128 * 1024**2
 MAX_CNL = 2 * 1024**2
 MAX_RESULT = 4 * 1024**2
 ID = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -67,6 +68,31 @@ def read_file(path, maximum=MAX_SOURCE, *, too_large=None):
     if len(raw) > maximum:
         raise too_large() if too_large else ValueError("Policy input exceeds the finite review limit")
     return raw
+
+
+def compiler_sha256(path):
+    # The installed launcher may embed its runtime. Keep its checksum bounded
+    # independently of policy inputs, without holding the executable in memory.
+    def too_large():
+        return PriorityDiagnostic("ROST_RULE_PRIORITIES_COMPILER",
+                                  "The installed Rost executable exceeds the policy-review executable limit.")
+
+    digest = hashlib.sha256()
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        initial = os.fstat(stream.fileno())
+        if not stat.S_ISREG(initial.st_mode): raise ValueError("A regular Rost executable is required")
+        if initial.st_size > MAX_COMPILER_BYTES: raise too_large()
+        size = 0
+        while chunk := stream.read(min(1024 * 1024, MAX_COMPILER_BYTES + 1 - size)):
+            size += len(chunk)
+            if size > MAX_COMPILER_BYTES: raise too_large()
+            digest.update(chunk)
+        final = os.fstat(stream.fileno())
+        if size != initial.st_size or (final.st_size, final.st_mtime_ns, final.st_ctime_ns) != (
+                initial.st_size, initial.st_mtime_ns, initial.st_ctime_ns):
+            raise ValueError("The installed Rost executable changed during policy review")
+    return digest.hexdigest()
 
 
 def encode_result(value):
@@ -188,7 +214,7 @@ class Workbench:
         self.root = Path(root).resolve(strict=True); self.rost = str(Path(rost).resolve(strict=True))
         self.allowed_roots = allowed_roots
         self.deadline = time.monotonic() + 90
-        self.version = sha(read_file(Path(self.rost), 64 * 1024**2))
+        self.version = compiler_sha256(Path(self.rost))
     def command(self, args, cwd, maximum=16 * 1024**2):
         remaining = self.deadline - time.monotonic()
         if remaining <= 0: raise ValueError("Policy review time allowance exhausted")

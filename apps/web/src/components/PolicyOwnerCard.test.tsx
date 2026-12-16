@@ -176,11 +176,153 @@ it("reuses approval, keeps the nonce after an unclear reply, and gives the next 
   const first = JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body));
   const repeated = JSON.parse(String(fetcher.mock.calls[2]?.[1]?.body));
   expect(repeated).toEqual(first);
+  expect(button("Run again").disabled).toBe(true);
+  await enterMinutes("15");
+  expect(button("Run again").disabled).toBe(true);
+  fetcher.mockResolvedValueOnce(timed("approved"));
+  await act(async () =>
+    host.querySelector<HTMLButtonElement>('[aria-label="Refresh run status"]')!.click(),
+  );
+  expect(host.querySelector<HTMLInputElement>("input[type=number]")!.value).toBe("15");
+  fetcher.mockImplementationOnce(acceptRun);
+  await act(async () => button("Run again").click());
+  expect(JSON.parse(String(fetcher.mock.calls[4]?.[1]?.body)).requestId).not.toBe(first.requestId);
+  expect(rpc.threads.followUp).not.toHaveBeenCalled();
+});
+it("carries a manager duration through approval without turning a timing estimate into consent", async () => {
+  fetcher.mockResolvedValueOnce(
+    Response.json({
+      ...row,
+      timedRunAvailable: true,
+      hints: { requestedMinutes: 60, lastElapsedSeconds: 45 },
+    }),
+  );
+  await render();
+  expect(host.querySelector<HTMLInputElement>("input[type=number]")!.value).toBe("60");
+  expect(button("Approve and run").disabled).toBe(true);
+  await confirm();
+  fetcher.mockImplementationOnce(acceptRun);
+  await act(async () => button("Approve and run").click());
+  expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body)).minutes).toBe(60);
+  expect(rpc.threads.followUp).not.toHaveBeenCalled();
+});
+it("does not present a finished request as a new run when its reply is replayed", async () => {
+  fetcher.mockResolvedValueOnce(timed("approved"));
+  await render();
+  await enterMinutes("10");
+  fetcher.mockImplementationOnce(async (_, req) =>
+    reply("approved", {
+      requestId: JSON.parse(String(req?.body)).requestId,
+      queued: false,
+      alreadyEnded: true,
+    }),
+  );
+  await act(async () => button("Run again").click());
+  expect(host.textContent).toContain("Previous request ended");
+  expect(host.textContent).not.toContain("Run requested");
+  expect(button("Run again").disabled).toBe(true);
+});
+it("rejects a rerun acknowledgement for a different approval", async () => {
+  fetcher.mockResolvedValueOnce(timed("approved"));
+  await render();
+  await enterMinutes("10");
+  fetcher.mockImplementationOnce(async (_, request) =>
+    reply("approved", {
+      queued: true,
+      digest: "e".repeat(64),
+      requestId: JSON.parse(String(request?.body)).requestId,
+    }),
+  );
+  await act(async () => button("Run again").click());
+  expect(host.textContent).toContain("Request not confirmed");
+  expect(host.textContent).not.toContain("Run requested");
+});
+it("keeps an active timed request disabled on refresh, even if the manager changes the next limit", async () => {
+  const active = {
+    ...row,
+    status: "approved",
+    timedRunAvailable: true,
+    hints: { lastMinutes: 60, activeRun: true },
+  };
+  fetcher.mockResolvedValueOnce(Response.json(active));
+  await render();
+  expect(button("Run again").disabled).toBe(true);
+  await enterMinutes("10");
+  expect(button("Run again").disabled).toBe(true);
+  fetcher.mockResolvedValueOnce(
+    Response.json({ ...active, hints: { lastMinutes: 60, activeRun: false } }),
+  );
+  await act(async () =>
+    host.querySelector<HTMLButtonElement>('[aria-label="Refresh run status"]')!.click(),
+  );
+  expect(button("Run again").disabled).toBe(false);
+});
+it("opts in without a solve and preserves the default after a single override", async () => {
+  fetcher.mockResolvedValueOnce(
+    Response.json({
+      ...row,
+      status: "approved",
+      timedRunAvailable: true,
+      hints: {
+        lastMinutes: 60,
+        lastElapsedSeconds: 60.38,
+        sampleCount: 4,
+        medianSeconds: 42.8,
+      },
+    }),
+  );
+  await render();
+  expect(host.textContent).toContain("Last solve: 61 s");
+  const toggle = host.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+  expect(toggle.checked).toBe(false);
+  fetcher.mockResolvedValueOnce(reply("approved", { minutes: 60 }));
+  await act(async () => toggle.click());
+  expect(fetcher.mock.calls[1]?.[0]).toBe("/api/policy-workflow/preference");
+  expect(toggle.checked).toBe(true);
   await enterMinutes("10");
   fetcher.mockImplementationOnce(acceptRun);
   await act(async () => button("Run again").click());
-  expect(JSON.parse(String(fetcher.mock.calls[3]?.[1]?.body)).requestId).not.toBe(first.requestId);
-  expect(rpc.threads.followUp).not.toHaveBeenCalled();
+  expect(JSON.parse(String(fetcher.mock.calls[2]?.[1]?.body)).minutes).toBe(10);
+  expect(host.textContent).toContain("10 min limit");
+  expect(host.querySelector<HTMLInputElement>("input[type=number]")!.value).toBe("60");
+  fetcher.mockResolvedValueOnce(reply("approved", { minutes: null }));
+  await act(async () => toggle.click());
+  expect(JSON.parse(String(fetcher.mock.calls[3]?.[1]?.body)).minutes).toBeNull();
+  expect(toggle.checked).toBe(false);
+});
+it("leaves a suspended default removable without suggesting an over-limit run", async () => {
+  fetcher.mockResolvedValueOnce(
+    Response.json({
+      ...row,
+      status: "approved",
+      timedRunAvailable: true,
+      maximumMinutes: 10,
+      hints: { defaultMinutes: 60 },
+    }),
+  );
+  await render();
+  expect(host.textContent).toContain("60 min (paused)");
+  expect(button("Run again").disabled).toBe(true);
+  fetcher.mockResolvedValueOnce(reply("approved", { minutes: null }));
+  await act(async () => host.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+  expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body)).minutes).toBeNull();
+  expect(host.textContent).not.toContain("(paused)");
+});
+it("never substitutes old runtime or a saved preference for a new review-only request", async () => {
+  fetcher.mockResolvedValueOnce(
+    Response.json({
+      ...row,
+      timedRunAvailable: true,
+      hints: { lastElapsedSeconds: 49, defaultMinutes: 20, lastMinutes: 60 },
+    }),
+  );
+  await render();
+  expect(button("Approve and continue")).toBeTruthy();
+  expect(host.querySelector<HTMLInputElement>("input[type=number]")!.value).toBe("");
+  await act(async () => button("Use last limit: 60 min").click());
+  expect(host.querySelector<HTMLInputElement>("input[type=number]")!.value).toBe("60");
+  expect(button("Approve and run").disabled).toBe(true);
+  expect(fetcher).toHaveBeenCalledTimes(1);
 });
 it("approves with the existing session and continues once using the same review nonce", async () => {
   await render();

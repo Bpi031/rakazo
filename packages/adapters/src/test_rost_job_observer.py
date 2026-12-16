@@ -14,6 +14,35 @@ spec.loader.exec_module(module)
 
 
 class ObserverTests(unittest.TestCase):
+    def test_package_engine_requires_an_exact_operator_manifest_and_launcher(self):
+        for engine in (None, "", "z" * 64):
+            with self.assertRaises(ValueError):
+                module.installed_compiler(engine)
+        package = {"schema": "rost/private-development-release/v1",
+                   "target": "x86_64-unknown-linux-gnu", "binaries": {"rost": "a"*64}}
+        with patch.object(module, "installed_file", side_effect=["b"*64, package]) as installed:
+            self.assertEqual(module.installed_compiler("a"*64), "b"*64)
+            self.assertEqual([str(call.args[0]) for call in installed.call_args_list],
+                             ["/opt/rost/bin/rost", "/opt/rost/BUILD_PROVENANCE.json"])
+        for invalid in [package, dict(package, schema="untrusted"), dict(package,target="other")]:
+            with patch.object(module, "installed_file", side_effect=["b"*64, invalid]):
+                with self.assertRaises(ValueError):
+                    module.installed_compiler("c"*64 if invalid is package else "a"*64)
+        with self.assertRaises(ValueError):
+            module.installed_file(self.path, 4096)
+
+    def test_completion_timing_is_advisory_and_never_inferred_from_a_stop(self):
+        completed={"schema":"rost/solve-job/v1","status":"completed","checked_candidate":{"stage":3},
+                   "elapsed_wall_s":60.3811}
+        with patch.object(module,"installed_compiler",return_value="f"*64):
+            self.assertEqual(self.observe(completed)["timing"],{"elapsedSeconds":60.381,
+                             "source":"a"*64, "compiler":"f"*64, "requestedSeconds":21600})
+            for change in [{"status":"stopped"},{"status":"failed"},{"elapsed_wall_s":-1},
+                           {"checked_candidate":None},{"observed_status":"recovery_required"}]:
+                self.assertNotIn("timing", self.observe({**completed,**change}))
+        with patch.object(module,"installed_compiler",side_effect=ValueError("not matched")):
+            self.assertEqual(self.observe(completed)["outcome"],"candidate_needs_validation")
+
     def test_team_observer_stays_within_the_selected_own_or_shared_root(self):
         for prefix in ('bots/a', 'shared'):
             root = self.root / prefix
@@ -93,6 +122,13 @@ class ObserverTests(unittest.TestCase):
             self.assertEqual(read(), "applied")
             status.update(status="completed", checked_candidate={"solution": str(solution), "solution_sha256": sha})
             self.assertEqual(read(), "validated")
+            proof["compiler"] = "c"*64
+            with patch.object(module, "installed_compiler", return_value="c"*64):
+                self.assertEqual(read(), "validated")
+            with patch.object(module, "installed_compiler", return_value="d"*64):
+                with self.assertRaisesRegex(ValueError, "unmatched revision"):
+                    read()
+            proof["compiler"] = self.intent["rost_sha256"]
             del status["checked_candidate"]["solution"]
             other = job / "checked" / "two" / "solution.json"
             other.parent.mkdir()
