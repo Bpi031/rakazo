@@ -30,6 +30,30 @@ it("gives the managed Codex rerun one launch path and does not suggest it in nat
   expect(scopedTaskGuidance(tools, undefined, true)).not.toMatch(/roster_action|rost job start/);
 });
 
+it("enables legacy rule tracking only on existing direct managed roster tools, never delegated launch", () => {
+  const input = {
+    runtime: "codex",
+    roster: true,
+    legacyRuleTracking: true,
+    direct: true,
+    completion: false,
+    rosterAction: true,
+  };
+  const tools = managedTools(input).map(({ name }) => name);
+  expect(tools).toContain("roster_rule_tasks");
+  expect(tools).not.toContain("roster_action");
+  for (const overrides of [
+    { runtime: "pi" },
+    { direct: false, completion: true },
+    { roster: false },
+    { legacyRuleTracking: false },
+  ]) {
+    expect(managedTools({ ...input, ...overrides }).map(({ name }) => name)).not.toContain(
+      "roster_rule_tasks",
+    );
+  }
+});
+
 it("gives Pi-hosted Claude Code policy tasks and reviews but not launch tools", () => {
   const input = {
     runtime: "pi",

@@ -743,6 +743,11 @@ export async function selectRunTools(
       runtime: deps.runtime.describe().id,
       roster: bot.profile !== "general",
       privateRoster: bot.profile === "roster" && bot.computer?.scope === "dedicated",
+      legacyRuleTracking:
+        bot.profile === null &&
+        bot.computer?.scope === "dedicated" &&
+        !conversationThread.externalConversationId &&
+        !disabledBuiltinTools.has("policy_workflow"),
       rosterAction:
         !conversationThread.groupId &&
         !conversationThread.externalConversationId &&

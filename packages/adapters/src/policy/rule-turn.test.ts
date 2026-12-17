@@ -6,6 +6,7 @@ import { PolicyWorkflow } from "./policy-workflow.js";
 import { reviewedRuleFingerprint } from "./rule-delta.js";
 import type { RuleTurn } from "./rule-intent.js";
 import { noteRuleTool, ruleIntent } from "./rule-intent.js";
+import { blocksRuleStorage, rosterMemoryContext, usesRosterStorage } from "./rule-storage.js";
 import { ruleTasksBlockRun } from "./rule-task-records.js";
 import {
   beginRuleTurn,
@@ -383,6 +384,118 @@ it("does not misroute a paired-ward rule or allow its scope to be relabeled", as
   findMany.mockResolvedValue([upsert.mock.lastCall![0].create]);
   expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-02", "a".repeat(64))).toBe(false);
   expect(await claimRuleCorrection(ctx)).toBe(false);
+});
+
+it("keeps a declarative ward exception open until its own model can be verified", async () => {
+  const { ctx, upsert, findMany } = fixture();
+  const text =
+    "The original portion rule has one exception when the senior works Saturday and covers the junior's subspecialty beds.";
+  await beginRuleTurn(ctx, "exception", text);
+  const edit = ctx.state.ruleTurn!;
+  expect(edit).toMatchObject({ intent: "edit", task: { target: "ward_allocation" } });
+  expect(blocksRuleStorage(edit, "write_file", { path: "workspace/draft.md" })).toBe(true);
+  edit.storageRefused = true;
+  expect(await claimRuleCorrection(ctx)).toBe(false);
+  expect(await ruleTurnSummary(ctx)).toContain("No executable ward allocation");
+  findMany.mockResolvedValue([upsert.mock.lastCall![0].create]);
+  ctx.state.ruleTurn = undefined;
+  expect(await beginRuleTurn(ctx, "later", "Prepare the ward assignments")).toContain(
+    "Open rule tasks: 1",
+  );
+  expect(ruleIntent("Explain why the original portion rule has one exception")).toBe("other");
+  expect(ruleIntent("Does this ward rule have an exception?")).toBe("other");
+  expect(ruleIntent("If the owner works, assign the original portion to them")).toBe("edit");
+});
+
+it("does not divert a monthly call change merely because an input is a ward workbook", async () => {
+  const { ctx } = fixture();
+  await beginRuleTurn(
+    ctx,
+    "monthly",
+    "Change the call quota for April 2027 using the Ward Assignment Excel.",
+  );
+  expect(ctx.state.ruleTurn?.task).toMatchObject({ target: "monthly_roster", from: "2027-04" });
+});
+
+it("refuses parallel rule books and policy memory without disabling preferences or Rost drafts", () => {
+  const edit: RuleTurn = { intent: "edit", messageId: "rule" };
+  expect(blocksRuleStorage(undefined, "write_file", { path: "workspace/./rules/ward.MD" })).toBe(
+    true,
+  );
+  expect(blocksRuleStorage(edit, "write_file", { path: "workspace/rules/draft.rost" })).toBe(false);
+  expect(
+    blocksRuleStorage(undefined, "write_file", {
+      path: "workspace/report.md",
+      content: "Service summary",
+    }),
+  ).toBe(false);
+  expect(
+    blocksRuleStorage(edit, "remember", {
+      operations: [{ action: "add", content: "Maximum two per week" }],
+    }),
+  ).toBe(true);
+  expect(
+    blocksRuleStorage(undefined, "remember", {
+      shared: true,
+      operations: [
+        { action: "add", content: "Prefer Excel" },
+        { action: "replace", content: "Weekend round quota: two" },
+      ],
+    }),
+  ).toBe(true);
+  expect(
+    blocksRuleStorage(undefined, "save_memory", {
+      content: "Original portion belongs to its owner",
+    }),
+  ).toBe(true);
+  expect(
+    blocksRuleStorage(undefined, "remember", {
+      operations: [{ action: "add", content: "Prefer Excel and a 60 minute time limit" }],
+    }),
+  ).toBe(false);
+  expect(
+    blocksRuleStorage(edit, "remember", {
+      operations: [{ action: "remove", old_text: "Old quota" }],
+    }),
+  ).toBe(false);
+});
+
+it("filters old rule-book pointers without removing unrelated preferences", () => {
+  const memory = "Prefer Excel\nRead workspace/rules/old.md for the full spec\nUse Chinese";
+  expect(rosterMemoryContext(memory)).toBe("Prefer Excel\nUse Chinese");
+});
+
+it("tracks legacy owner changes without enabling delegated compute or changing the profile", async () => {
+  const { ctx, upsert } = fixture();
+  expect(usesRosterStorage(ctx)).toBe(true);
+  ctx.bot.profile = null;
+  Object.assign(ctx.bot, { computer: { scope: "dedicated" } });
+  expect(usesRosterStorage(ctx)).toBe(true);
+  await beginRuleTurn(ctx, "old", "rerun");
+  expect(ctx.state.ruleTurn).toBeUndefined();
+  expect(upsert).not.toHaveBeenCalled();
+  Object.assign(ctx.tools, {
+    offered: [{ name: "policy_workflow" }, { name: "roster_rule_tasks" }],
+  });
+  const grant = vi.spyOn(PolicyWorkflow.prototype, "chatRerun");
+  ctx.run.sourceMessageId = "again";
+  await beginRuleTurn(ctx, "again", "rerun");
+  expect(grant).not.toHaveBeenCalled();
+  await beginRuleTurn(
+    ctx,
+    "legacy",
+    "The ward allocation rule has an exception when the senior works.",
+  );
+  expect(
+    await handleRuleTask(ctx, {
+      operation: "plan",
+      target: "ward_allocation",
+      waitingInputs: true,
+    }),
+  ).toMatchObject({ status: "scheduled" });
+  expect(ctx.bot.profile).toBeNull();
+  ctx.bot.profile = "general";
+  expect(usesRosterStorage(ctx)).toBe(false);
 });
 
 it("links only exact verified rule IDs and month; stale or another review cannot clear the launch gate", async () => {

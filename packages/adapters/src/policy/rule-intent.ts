@@ -14,6 +14,14 @@ const change =
   /\b(?:add|edit|modify|increase|reduce|raise|lower|change|remove|delete|update|replace|set|amend|drop|require|introduce|revise|make|ban|prohibit|allow|exclude|no more|must not|cannot|must have)\b|新增|增加|加入|更新|調整|调整|改為|改为|更改|刪除|删除|取消|禁止|不得/iu;
 const formatting =
   /\b(?:formatting|file naming|spreadsheet layout|excel format|sheet counters?)\b|格式|排版/iu;
+const wardAllocation =
+  /\b(?:paired[ -]wards?|(?:original|ward|junior['’]s) portions?|ward (?:allocation|ownership|assignment rules?)|subspecialty beds?)\b|病房分配|原有病房/iu;
+const exception =
+  /\b(?:has|have|there is|there are|with|introduce|add)\s+(?:(?:an?|one|another|new)\s+)?exceptions?\b|例外(?:是|為|为|情況|情况)/iu;
+
+export function mentionsSchedulingRule(text: string) {
+  return scheduling.test(text) || wardAllocation.test(text);
+}
 
 export function stopsRuleEdit(text: string) {
   return /\b(?:do not|don['’]t|never)\s+(?:edit|change|update|remove|add|modify|delete|touch)\b.{0,45}\b(?:rules?|polic(?:y|ies)|model|quota|draft|rost)\b|(?:不要|不用|毋須)(?:更改|改|修改|調整|调整|新增|刪除|删除)/iu.test(
@@ -29,18 +37,18 @@ const noteOnly =
 // A deterministic backstop for explicit dates. Do not invent a case month
 // from today's date, file names, "next month", or earlier conversation.
 export function ruleTiming(text: string): Partial<RuleTaskPayload> {
-  if (/\bpaired ward\b/iu.test(text)) return { target: "ward_allocation" };
+  const target = wardAllocation.test(text) ? "ward_allocation" : undefined;
   const effective = /\b(?:starting(?: from| in)?|effective(?: from| in)?|for|from)\s+(.+)/iu.exec(
     text,
   )?.[1];
-  if (!effective) return {};
+  if (!effective) return target ? { target } : {};
   const [from] = explicitlyNamedMonths(effective);
-  if (!from) return {};
+  if (!from) return target ? { target } : {};
   const standing =
     /\b(?:starting|effective from|onward|onwards|from)\b/iu.test(text) &&
     !/\bonly\b/iu.test(effective);
   return {
-    target: "monthly_roster",
+    target: target ?? "monthly_roster",
     from,
     ...(standing ? {} : { through: from }),
   };
@@ -49,6 +57,20 @@ export function ruleTiming(text: string): Partial<RuleTaskPayload> {
 export function ruleIntent(text: string) {
   const request = text.normalize("NFKC").trim();
   if (noteOnly.test(request)) return "notes";
+  const conditionalAssignment =
+    wardAllocation.test(request) &&
+    /\bassign\b|分配給|分配给/iu.test(request) &&
+    /\bif\b|如果|若/iu.test(request);
+  if (conditionalAssignment || (mentionsSchedulingRule(request) && exception.test(request))) {
+    if (
+      /[?？]$/u.test(request) ||
+      explanation.test(request) ||
+      stopsRuleEdit(request) ||
+      formatting.test(request)
+    )
+      return "other";
+    return "edit";
+  }
   if (/^(?:please\s+)?save\b.*\bfor polic(?:y|ies)\b/iu.test(request) && ruleTiming(request).from)
     return "edit";
   // Keep "add this rule, do not change the others" distinct from a refusal
@@ -59,10 +81,10 @@ export function ruleIntent(text: string) {
     const clause = part.trim();
     if (stopsRuleEdit(clause) || explanation.test(clause) || formatting.test(clause)) {
       readOnly = true;
-    } else if (change.test(clause) && scheduling.test(clause)) return "edit";
+    } else if (change.test(clause) && mentionsSchedulingRule(clause)) return "edit";
   }
   if (readOnly) return "other";
-  if (change.test(request) && scheduling.test(request)) return "edit";
+  if (change.test(request) && mentionsSchedulingRule(request)) return "edit";
   return "unknown";
 }
 
@@ -70,6 +92,7 @@ export interface RuleTurn {
   intent: ReturnType<typeof ruleIntent>;
   messageId: string;
   recorded?: boolean;
+  storageRefused?: boolean;
   draft?: boolean;
   task?: Partial<RuleTaskPayload>;
   caseMonth?: string;

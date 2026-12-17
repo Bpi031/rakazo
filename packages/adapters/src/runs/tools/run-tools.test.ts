@@ -77,6 +77,30 @@ beforeEach(() => {
 });
 
 describe("dispatchTool audit outcomes", () => {
+  it("refuses a roster rule book and a memory fallback before any approval or write", async () => {
+    const ctx = dispatchContext(false);
+    Object.assign(ctx.bot, { profile: null, computer: { scope: "dedicated" } });
+    Object.assign(ctx.tools, { offered: [{ name: "policy_workflow" }, { name: "remember" }] });
+    const edit = { intent: "edit", messageId: "msg", storageRefused: false };
+    Object.assign(ctx.state, { ruleTurn: edit });
+    vi.mocked(gateToolCall).mockClear();
+    const write = await applyTool(
+      ctx as never,
+      "write_file",
+      { path: "workspace/rules/standing.md", content: "Updated quota" },
+      "write",
+    );
+    const memory = await applyTool(
+      ctx as never,
+      "remember",
+      { operations: [{ action: "add", content: "One more on Sundays" }] },
+      "memory",
+    );
+    expect(write).toMatchObject({ error: expect.stringContaining(".rost") });
+    expect(memory).toEqual(write);
+    expect(edit.storageRefused).toBe(true);
+    expect(gateToolCall).not.toHaveBeenCalled();
+  });
   it.each(["reflect_memory", "recall_memory", "save_memory", "forget_memory", "read_history"])(
     "refuses an unoffered memory tool before approval or execution: %s",
     async (name) => {

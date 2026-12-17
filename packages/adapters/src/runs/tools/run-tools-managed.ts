@@ -44,6 +44,7 @@ export function managedTools(input: {
   runtime: string;
   roster: boolean;
   privateRoster?: boolean;
+  legacyRuleTracking?: boolean;
   rosterAction?: boolean;
   direct: boolean;
   completion: boolean;
@@ -58,7 +59,9 @@ export function managedTools(input: {
       ? [rosterActionTool]
       : []),
     ...(runtime === "pi" && direct && rosterEnabled && input.privateRoster ? [ruleReviewTool] : []),
-    ...(direct && rosterEnabled && input.privateRoster && (codex || runtime === "pi")
+    ...(direct &&
+    rosterEnabled &&
+    ((input.privateRoster && (codex || runtime === "pi")) || (codex && input.legacyRuleTracking))
       ? [ruleTaskTool]
       : []),
     ...(codex && direct && workbenchEnabled() ? [...workbenchTools, ...formTools] : []),

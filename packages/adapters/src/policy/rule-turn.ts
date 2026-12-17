@@ -17,6 +17,7 @@ import {
   ruleTiming,
   stopsRuleEdit,
 } from "./rule-intent.js";
+import { usesRosterStorage } from "./rule-storage.js";
 import {
   appliesTo,
   explicitlyNamedMonths,
@@ -35,10 +36,18 @@ import { isRerun } from "./solve-memory.js";
 
 export const ruleTaskToolName = "roster_rule_tasks";
 
+function canTrackRules(ctx: RunContext) {
+  return (
+    usesRosterStorage(ctx) &&
+    (ctx.bot.profile === "roster" ||
+      ctx.tools.offered.some((tool) => tool.name === ruleTaskToolName))
+  );
+}
+
 export async function beginRuleTurn(ctx: RunContext, messageId: string, text: string) {
   const { run, bot } = ctx;
   if (
-    bot.profile !== "roster" ||
+    !canTrackRules(ctx) ||
     bot.userId !== run.userId ||
     ctx.thread.groupId ||
     ctx.source.messagingChannelRun ||
@@ -50,6 +59,7 @@ export async function beginRuleTurn(ctx: RunContext, messageId: string, text: st
   const [month, anotherMonth] = explicitlyNamedMonths(text);
   ctx.state.reviewJob = undefined;
   if (
+    bot.profile === "roster" &&
     run.trigger === "user" &&
     run.sourceMessageId === messageId &&
     isRerun(text) &&
@@ -126,16 +136,27 @@ export async function beginRuleTurn(ctx: RunContext, messageId: string, text: st
       return "This is a dated policy change, not a reminder. Leave earlier months intact. If the target model or inputs are missing, use roster_rule_tasks plan to record it as scheduled; do not guess inputs or edit a different month.";
     return;
   }
-  return pendingTaskReminder(ctx, anotherMonth ? undefined : month);
+  return pendingTaskReminder(
+    ctx,
+    anotherMonth ? undefined : month,
+    false,
+    ctx.state.ruleTurn.task?.target === "ward_allocation" || /\bward assignments?\b/iu.test(text),
+  );
 }
 
-async function pendingTaskReminder(ctx: RunContext, month?: string, resume = false) {
+async function pendingTaskReminder(
+  ctx: RunContext,
+  month?: string,
+  resume = false,
+  includeWard = false,
+) {
   const { tasks, incomplete } = await readRuleTasks(ctx.deps.prisma, ctx.run);
   if (incomplete) return "Policy tasks need reconciliation before any new roster launch.";
   const open = tasks.filter(
     ({ status, payload }) =>
       (!month || appliesTo(payload, month)) &&
-      (resume || (payload.target !== "ward_allocation" && payload.target !== "export")) &&
+      (resume ||
+        (payload.target !== "export" && (payload.target !== "ward_allocation" || includeWard))) &&
       (["draft", "scheduled", "recorded", "requested"].includes(status) ||
         (month != null && payload.target === "monthly_roster" && !taskEvidenceFor(payload, month))),
   );
@@ -230,7 +251,7 @@ export const ruleTaskTool = {
 export async function handleRuleTask(ctx: RunContext, raw: unknown) {
   const request = taskRequest.safeParse(raw).data;
   const edit = ctx.state.ruleTurn;
-  if (!request || !edit || ctx.bot.profile !== "roster") return { status: "unavailable" };
+  if (!request || !edit || !canTrackRules(ctx)) return { status: "unavailable" };
   if (request.operation === "plan") {
     if (edit.intent === "notes" || edit.intent === "other" || edit.review)
       return { status: "not_a_new_policy_request" };
@@ -372,7 +393,7 @@ export async function claimRuleCorrection(ctx: RunContext) {
   const edit = ctx.state.ruleTurn;
   if (
     edit?.intent !== "edit" ||
-    !edit.recorded ||
+    (!edit.recorded && !edit.storageRefused) ||
     edit.review ||
     edit.task?.evidence ||
     (edit.task?.from && edit.task.waitingInputs !== false) ||
@@ -515,6 +536,8 @@ export async function ruleTurnSummary(ctx: RunContext) {
     return "**Note saved.** No current policy change was verified.";
   const watched = ctx.state.reviewJob;
   if (edit?.intent !== "edit") {
+    if (edit?.storageRefused && !watched)
+      return "**Not saved.** Scheduling rules need a checked Rost policy. No policy change was verified.";
     if (!watched) return;
     if (watched === "unverified") return jobSummary();
     return jobSummary((await currentReview(ctx, watched.id, watched.jobOut))?.revisionEvidence);
@@ -548,14 +571,19 @@ export async function ruleTurnSummary(ctx: RunContext) {
     await saveTask(ctx, "draft");
     return "**Policy task still open.** Its linked review could not be reverified.";
   }
+  if (edit.task?.target === "ward_allocation" || edit.task?.target === "export") {
+    await saveTask(
+      ctx,
+      edit.task.waitingInputs ? "scheduled" : edit.recorded ? "recorded" : "requested",
+    );
+    return edit.task.target === "ward_allocation"
+      ? "**Change still open.** No executable ward allocation rule was verified in Rost."
+      : "**Change still open.** The export logic still needs verification.";
+  }
   if (edit.task?.waitingInputs || edit.task?.from) {
     await saveTask(ctx, "scheduled");
     const from = edit.task.from ? ` for ${edit.task.from}` : "";
     return `**Policy change queued${from}.** No executable change has been verified.`;
-  }
-  if (edit.task?.target === "ward_allocation" || edit.task?.target === "export") {
-    await saveTask(ctx, edit.recorded ? "recorded" : "requested");
-    return "**Change still open.** Verify it in the executable ward allocation or export logic; a note does not implement it.";
   }
   await saveTask(ctx, edit.draft ? "draft" : edit.recorded ? "recorded" : "requested");
   if (edit.draft)

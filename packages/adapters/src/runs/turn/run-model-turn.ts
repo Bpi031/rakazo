@@ -22,6 +22,8 @@ import {
 } from "../../native-control.js";
 import { nativeHelper } from "../../native-helper.js";
 import { policyWorkflowInstruction } from "../../policy/policy-workflow.js";
+import { rosterMemoryGuidance, rosterStorageOnly } from "../../policy/roster-edit.prompt.js";
+import { rosterMemoryContext, usesRosterStorage } from "../../policy/rule-storage.js";
 import {
   beginRuleTurn,
   claimRuleCorrection,
@@ -228,7 +230,7 @@ export function policyCorrectionRequest(request: AgentRunRequest, suffix: string
     tools: request.tools.filter(({ name }) => correctionTools.has(name)),
     prompt: [
       request.prompt,
-      "One policy-only correction: notes were written, but no checked policy was produced. Inspect the latest owned baseline. If the meaning and input facts are clear, write a separate roster draft and request policy_workflow rule_change review. Otherwise report exactly what is missing. Do not start a solve, apply a policy, or edit the baseline.",
+      "One policy-only correction: no checked policy was produced. Inspect the latest owned baseline. If the meaning and input facts are clear, write a separate roster draft and request policy_workflow rule_change review. Otherwise report exactly what is missing. Do not start a solve, apply a policy, or edit the baseline.",
       `For this pass write only a new draft named ${suffix}, in the matching case directory under workspace/.`,
     ].join("\n\n"),
     executeTool: async (name, args, ...rest) => {
@@ -357,8 +359,9 @@ async function modelTurnRequest(
   // The scripted runtime interprets the prompt as fixture commands.
   const currentTurnDataInPrompt =
     !scripted && (run.trigger === "user" || run.trigger === "follow_up");
+  const rosterStorage = usesRosterStorage(ctx);
   const redactedMemoryContext = memoryContext
-    ? redactSecrets(memoryContext, runSecrets)
+    ? redactSecrets(rosterStorage ? rosterMemoryContext(memoryContext) : memoryContext, runSecrets)
     : undefined;
   const redactedScratchpadContext = scratchpadContext
     ? redactSecrets(scratchpadContext, runSecrets)
@@ -476,9 +479,12 @@ async function modelTurnRequest(
       pageBrowserAllowed,
       taskCatalogInstruction,
       workspaceInstruction,
+      rosterStorage,
       agentEnvironmentInstruction: tools.some(({ name }) => name === "policy_workflow")
         ? [agentEnvironmentInstruction, policyWorkflowInstruction()].filter(Boolean).join("\n\n")
-        : agentEnvironmentInstruction,
+        : rosterStorage
+          ? [agentEnvironmentInstruction, rosterStorageOnly].filter(Boolean).join("\n\n")
+          : agentEnvironmentInstruction,
       botDirectory,
       pluginLine,
       agentSkillsLine,
@@ -508,7 +514,11 @@ async function modelTurnRequest(
         currentTurnFiles.length &&
         !turnBlocks?.some((block) => block.kind === "image" && block.imageHandling === "confirm"),
     ),
-    tools,
+    tools: rosterStorage
+      ? tools.map((tool) =>
+          tool.name === "remember" ? { ...tool, description: rosterMemoryGuidance } : tool,
+        )
+      : tools,
     unavailableToolReasons,
     // The live array: secrets learned later in the run redact too.
     secrets: runSecrets,

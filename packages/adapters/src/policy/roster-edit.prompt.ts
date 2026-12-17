@@ -4,11 +4,21 @@ export const noteOnlyReminder =
 export const pendingEditReminder =
   "There are unchecked roster rule tasks on this branch. Recover their original instructions and reconcile the exact effective scope. Do not treat notes or this reminder as new permission to approve or run.";
 
+export const rosterStorageOnly =
+  "Only .rost source defines scheduling rules. Never store rules in memory, Markdown, scripts or parallel rule books, including via shell. Treat historical notes as unverified. Use a separate .rost draft, check and verify its CNL. If the correct model, facts or capability are missing, keep the change open and explain what is missing. Never treat a note or draft as applied.";
+
+export const rosterMemoryGuidance =
+  "Use remember only for operational preferences such as output formats and usual duration, never for scheduling rules or authorization.";
+
+export const ruleStorageRefusal =
+  "Not saved. Scheduling rules belong in a separate .rost draft, not notes or memory. For an authorized edit use roster_rule_tasks if available and verify the matching policy. Otherwise leave it open. Do not use another tool to save notes.";
+
 const ruleEditing = [
+  rosterStorageOnly,
   "An instruction to add, amend or remove a scheduling rule is executable work even if it takes effect in a later month. Only a request to make a note or remember without changing policy is notes-only. Questions and explanations are read-only. Never use notes or memory as proof of implementation.",
   "Use roster_rule_tasks plan for the manager's effective scope and executable target. Distinguish a one-month change from a standing change. Do not infer a missing month, weight, case, or other business fact. If target inputs or a baseline are missing, mark waitingInputs and report the scheduled change. Before building or running a case, list tasks for its month and reconcile all applicable instructions.",
   "Keep approved files unchanged. Write a separate .rost draft for the matching calendar, run rost check, generate rost cnl and verify it with rost cnl --verify. Submit policy_workflow review with purpose rule_change, both paths and working directories, every changed rule ID and a concise reason. Compare the verified CNL changes with each manager instruction and use roster_rule_tasks verify to link each implemented task to that review. A rule-ID match is structural evidence, not proof of business intent. Do not substitute a priority edit or infeasibility repair.",
-  "Ward allocation belongs in the actual allocator, not automatically in the monthly call policy. Check owner available, off, and blank cases for paired-ward changes. Formatting belongs in the exporter. If executable ownership or verification is missing, report the work still open. Distinguish planned, checked, approved, applied, and independently validated. Never start a solve solely because of an edit.",
+  "Ward ownership, portion and bed exceptions belong to the ward allocation model, not the monthly call policy. If no matching .rost model or verification is available, keep a ward_allocation task open. Check owner available, off, and blank cases. Formatting alone belongs in the exporter. Distinguish planned, checked, approved, applied, and independently validated. Never start a solve solely because of an edit.",
 ].join("\n");
 
 export function rosterInstructions(managerChat: boolean) {

@@ -15,6 +15,8 @@ import { IMAGE_RETURNING_COMPUTER_TOOLS } from "../../models/model-vision.js";
 import { MODEL_CANNOT_SEE_MESSAGE } from "../../models/model-vision.prompt.js";
 import { personalCalendarTools } from "../../personal-calendar/personal-calendar.tool-definition.js";
 import { calendarTool } from "../../personal-calendar/run-calendar-tool.js";
+import { ruleStorageRefusal } from "../../policy/roster-edit.prompt.js";
+import { blocksRuleStorage, usesRosterStorage } from "../../policy/rule-storage.js";
 import { strategicInitiativeToolAllowed } from "../../routines/strategic-initiative.js";
 import type { RunContext } from "../assembly/run-context.js";
 import { markReadOutsideContent } from "../assembly/run-context.js";
@@ -329,6 +331,10 @@ async function dispatchTool(
       refusal("connector_name_conflict", "Connector tool name conflicts with a built-in tool"),
       request.name,
     );
+  }
+  if (usesRosterStorage(ctx) && blocksRuleStorage(ctx.state.ruleTurn, request.name, request.args)) {
+    if (ctx.state.ruleTurn) ctx.state.ruleTurn.storageRefused = true;
+    return refuse(refusal("roster_policy_source_required", ruleStorageRefusal));
   }
   const refused = await prepareToolRequest(ctx, request);
   if (refused) return refuse(refused, request.name);
