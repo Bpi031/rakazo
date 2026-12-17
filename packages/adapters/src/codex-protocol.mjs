@@ -56,6 +56,14 @@ export {
   usageFromCodex,
 } from "./codex-protocol-wire.mjs";
 
+const policyCorrectionTools = new Set([
+  "list_files",
+  "read_file",
+  "write_file",
+  "policy_workflow",
+  "roster_rule_tasks",
+]);
+
 function toolImageItem({ mimeType, data }) {
   return { type: "inputImage", imageUrl: `data:${mimeType};base64,${data}` };
 }
@@ -692,7 +700,11 @@ export class CodexProtocolRuntime {
             const tools = request.tools.flatMap((tool) => {
               const name = toolWireName(tool.name);
               if (registeredTools.has(name)) throw new Error("Codex tool alias collision");
-              if (readonly && !nativeReadNames.has(tool.name)) {
+              if (
+                request.policyCorrection
+                  ? !policyCorrectionTools.has(tool.name)
+                  : readonly && !nativeReadNames.has(tool.name)
+              ) {
                 registeredTools.set(name, { tool, denied: true });
                 return [];
               }
@@ -704,9 +716,11 @@ export class CodexProtocolRuntime {
             });
             const developerInstructions = [
               request.instructions,
-              readonly
-                ? "PLAN/REVIEW: read-only scoped tools only. Do not write files, change policy, authorize or start numerical work."
-                : null,
+              request.policyCorrection
+                ? "POLICY CORRECTION: Native execution stays read-only. Use only the host's restricted policy draft and review tools; do not start numerical work."
+                : readonly
+                  ? "PLAN/REVIEW: read-only scoped tools only. Do not write files, change policy, authorize or start numerical work."
+                  : null,
               preparation && !request.nativeWorker
                 ? "Return a final JSON completion receipt matching outputSchema. List every requested deliverable and exact SHA-256. Evidence declarations are not validation or policy approval. Native memory, compaction and forks never renew compute allowances."
                 : null,

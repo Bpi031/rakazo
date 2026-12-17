@@ -7,7 +7,10 @@ import { CodexProtocolRuntime } from "./codex-protocol.mjs";
 import { ConfiguredSandbox } from "./computers/sandbox/configured-sandbox.js";
 import { SteeringRequeued } from "./native-attempt.js";
 import { safeNativeDiff } from "./native-protocol.mjs";
-import { midTaskMessageFromPrompt, midTaskMessagePrompt } from "./runs/assembly/run-replies.prompt.js";
+import {
+  midTaskMessageFromPrompt,
+  midTaskMessagePrompt,
+} from "./runs/assembly/run-replies.prompt.js";
 import { FakeSandboxProvider } from "./providers/computer/fake/fake-sandbox.js";
 
 const params = (frame?: Record<string, unknown>) =>
@@ -182,6 +185,57 @@ function protocolSession(
   };
 }
 
+it("keeps native correction read-only while offering only host draft and review tools", async () => {
+  const session = protocolSession();
+  const runtime = new CodexProtocolRuntime({
+    models: ["test"],
+    key: "k".repeat(32),
+    baseUrl: "http://inference.invalid",
+  });
+  const context = {
+    operationId: "correction",
+    traceId: "correction",
+    runId: "correction",
+    botId: "a",
+    userId: "u",
+    spaceId: "s",
+    signal: new AbortController().signal,
+  };
+  const events: AgentRuntimeEvent[] = [];
+  for await (const event of runtime.run(
+    {
+      policyCorrection: true,
+      runId: "correction",
+      botId: "a",
+      threadId: "chat",
+      model: { id: "test", provider: "codex-foundry" },
+      prompt: "Review a separate draft",
+      instructions: "test",
+      history: [],
+      tools: ["write_file", "policy_workflow", "roster_rule_tasks", "shell", "roster_action"].map(
+        (name) => ({ name, description: name, inputSchema: { type: "object", properties: {} } }),
+      ),
+      openRuntimeSession: async () => session,
+    },
+    context,
+  ))
+    events.push(event);
+  const frames = session.send.mock.calls.map(([frame]) => frame);
+  const thread = params(frames.find((frame) => frame.method === "thread/start"));
+  expect(thread.sandbox).toBe("read-only");
+  expect(
+    z
+      .array(z.object({ name: z.string() }))
+      .parse(thread.dynamicTools)
+      .map(({ name }) => name),
+  ).toEqual(["rakazo__write_file", "rakazo__policy_workflow", "rakazo__roster_rule_tasks"]);
+  expect(params(frames.find((frame) => frame.method === "turn/start")).sandboxPolicy).toEqual({
+    type: "readOnly",
+    networkAccess: false,
+  });
+  expect(events.at(-1)?.type).toBe("done");
+});
+
 it.each([
   [false, false],
   [true, false],
@@ -334,10 +388,15 @@ it.each([
       id: `message-${index + 1}`,
       messageId: `chat-message-${index + 1}`,
       origin,
-      text: index ? `Follow-up ${index}` : blocked === "oversize" ? "x".repeat(32001) : "[Alex]: Only this month",
-      images: !index && blocked === "image"
-        ? [{ name: "fixture.png", mimeType: "image/png" as const, data: Buffer.from("fixture") }]
-        : undefined,
+      text: index
+        ? `Follow-up ${index}`
+        : blocked === "oversize"
+          ? "x".repeat(32001)
+          : "[Alex]: Only this month",
+      images:
+        !index && blocked === "image"
+          ? [{ name: "fixture.png", mimeType: "image/png" as const, data: Buffer.from("fixture") }]
+          : undefined,
     }));
     const claimSteering = vi.fn(async () => {
       if (blocked === "requeued") throw new SteeringRequeued();
@@ -395,7 +454,9 @@ it.each([
         });
         await run;
         expect(claimSteering).toHaveBeenCalledOnce();
-        expect(session.send.mock.calls.some(([frame]) => frame.method === "turn/steer")).toBe(false);
+        expect(session.send.mock.calls.some(([frame]) => frame.method === "turn/steer")).toBe(
+          false,
+        );
         if (blocked === "requeued") expect(deferSteering).not.toHaveBeenCalled();
         else expect(deferSteering).toHaveBeenCalledExactlyOnceWith(["message-1", "message-2"]);
         return;
@@ -404,8 +465,10 @@ it.each([
       await run;
       const expectedText =
         origin === "user"
-          ? midTaskMessagePrompt("[Sam]: (Alex): Only this month", !!reply)
-              .replace("message_user", "rakazo__message_user")
+          ? midTaskMessagePrompt("[Sam]: (Alex): Only this month", !!reply).replace(
+              "message_user",
+              "rakazo__message_user",
+            )
           : midTaskMessageFromPrompt("(Alex): Only this month", origin);
       expect(session.send.mock.calls.filter(([frame]) => frame.method === "turn/steer")).toEqual([
         [
@@ -420,7 +483,12 @@ it.each([
       ]);
       const batches = deferSteering.mock.calls.map(([ids]) => ids);
       expect(batches.every((ids) => ids.length > 0 && ids.length <= 1000)).toBe(true);
-      expect(batches.flat().sort()).toEqual(messages.slice(accepted ? 1 : 0).map((m) => m.id).sort());
+      expect(batches.flat().sort()).toEqual(
+        messages
+          .slice(accepted ? 1 : 0)
+          .map((m) => m.id)
+          .sort(),
+      );
     } finally {
       controller.abort();
       flush.resolve();
@@ -484,7 +552,8 @@ it("replays two mid-turn messages when the second reply arrives after completion
         spaceId: "s",
         signal: controller.signal,
       },
-    )) events.push(event);
+    ))
+      events.push(event);
   })();
   try {
     await started.promise;
@@ -511,7 +580,9 @@ it("replays two mid-turn messages when the second reply arrives after completion
     await run;
     expect(deferSteering).toHaveBeenCalledExactlyOnceWith(["second"]);
     expect(events.filter((event) => event.type === "done")).toHaveLength(1);
-    expect(session.send.mock.calls.filter(([frame]) => frame.method === "turn/start")).toHaveLength(1);
+    expect(session.send.mock.calls.filter(([frame]) => frame.method === "turn/start")).toHaveLength(
+      1,
+    );
   } finally {
     controller.abort();
     await session.close();
