@@ -112,7 +112,8 @@ function database() {
     routine: { findFirst: async (): Promise<unknown> => null, findMany: async () => [] },
     agentWorkbenchRecord: {
       findFirst: async () => null,
-      findMany: async () => (row && row.kind === "policy_owner_review" ? [row] : []),
+      findMany: async ({ where }: { where: Lookup }) =>
+        row && row.kind === where.kind && row.kind === "policy_owner_review" ? [row] : [],
       findUnique: async ({ where }: { where: Lookup }) => (row?.id === where.id ? row : null),
       findFirstOrThrow: async ({
         where,

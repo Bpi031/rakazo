@@ -1,0 +1,168 @@
+import type { Run } from "@rakazo/db";
+import { z } from "zod";
+import type { ExecutorDeps } from "../runs/executor/executor-deps.js";
+import { teamDigest } from "../teams/team-policy.js";
+import { reviewedRuleFingerprint } from "./rule-delta.js";
+
+export const ruleTaskKind = "roster_rule_task";
+export const ruleMonth = z.string().regex(/^20\d\d-(?:0[1-9]|1[0-2])$/);
+export const reviewId = z.string().regex(/^[a-f0-9]{64}$/);
+export const ruleIds = z
+  .array(z.string().regex(/^[A-Za-z_]\w{0,127}$/))
+  .min(1)
+  .max(128)
+  .refine((ids) => new Set(ids).size === ids.length);
+export const ruleTarget = z.enum(["monthly_roster", "ward_allocation", "export", "unspecified"]);
+export const taskStatus = [
+  "requested",
+  "recorded",
+  "scheduled",
+  "draft",
+  "checked",
+  "approved",
+] as const;
+const taskEvidence = z.strictObject({
+  review: reviewId,
+  month: ruleMonth,
+  ruleIds,
+  fingerprint: reviewId,
+});
+export const taskPayload = z
+  .strictObject({
+    branch: z.string(),
+    messageId: z.string(),
+    review: reviewId.nullable(),
+    target: ruleTarget.optional(),
+    from: ruleMonth.optional(),
+    through: ruleMonth.optional(),
+    waitingInputs: z.boolean().optional(),
+    revisions: z.array(z.string()).max(24).optional(),
+    evidence: taskEvidence.optional(),
+    earlierEvidence: z.array(taskEvidence).max(35).optional(),
+  })
+  .refine((task) => !task.through || (task.from && task.through >= task.from));
+export type RuleTaskPayload = z.infer<typeof taskPayload>;
+type TaskRun = Pick<
+  Run,
+  "spaceId" | "userId" | "botId" | "branchId" | "threadId" | "checkpointGeneration"
+>;
+
+export function ruleTaskScope(run: TaskRun) {
+  return {
+    kind: ruleTaskKind,
+    spaceId: run.spaceId,
+    userId: run.userId,
+    botId: run.botId,
+  };
+}
+
+export function ruleTaskBranch(run: TaskRun) {
+  return teamDigest({
+    thread: run.threadId,
+    branch: run.branchId,
+    generation: run.checkpointGeneration,
+  });
+}
+
+export function ruleTaskId(run: TaskRun, messageId: string) {
+  return teamDigest({
+    ...ruleTaskScope(run),
+    branch: ruleTaskBranch(run),
+    messageId,
+  });
+}
+
+export function appliesTo(task: Pick<RuleTaskPayload, "from" | "through">, month: string) {
+  return (!task.from || month >= task.from) && (!task.through || month <= task.through);
+}
+
+export async function readRuleTasks(prisma: ExecutorDeps["prisma"], run: TaskRun) {
+  const branch = ruleTaskBranch(run);
+  const rows = await prisma.agentWorkbenchRecord.findMany({
+    where: {
+      ...ruleTaskScope(run),
+      status: { in: [...taskStatus] },
+      payload: { path: ["branch"], equals: branch },
+    },
+    select: { id: true, status: true, payload: true, digest: true },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    take: 129,
+  });
+  const tasks = rows.flatMap((row) => {
+    const parsed = taskPayload.safeParse(row.payload);
+    const status = z.enum(taskStatus).safeParse(row.status);
+    if (
+      !parsed.success ||
+      !status.success ||
+      parsed.data.branch !== branch ||
+      row.id !== ruleTaskId(run, parsed.data.messageId) ||
+      row.digest !== teamDigest(row.payload)
+    )
+      return [];
+    return [{ ...row, status: status.data, payload: parsed.data }];
+  });
+  return {
+    tasks,
+    incomplete: rows.length !== tasks.length || rows.length > 128,
+  };
+}
+
+export function hasMonthlyTasks(tasks: Awaited<ReturnType<typeof readRuleTasks>>) {
+  return tasks.incomplete || tasks.tasks.some(({ payload }) => payload.target === "monthly_roster");
+}
+
+export function taskEvidenceFor(task: RuleTaskPayload, month: string) {
+  return task.evidence?.month === month
+    ? task.evidence
+    : task.earlierEvidence?.find((evidence) => evidence.month === month);
+}
+
+// Match a same-month receipt to the exact review or to unchanged executable
+// rules and context in a later independently checked revision.
+export async function ruleTasksBlockRun(
+  prisma: ExecutorDeps["prisma"],
+  run: TaskRun,
+  month: string,
+  id: string,
+  reviewedCandidate?: unknown,
+) {
+  const { tasks, incomplete } = await readRuleTasks(prisma, run);
+  return (
+    incomplete ||
+    tasks.some(({ payload }) => {
+      if (payload.target !== "monthly_roster" || !appliesTo(payload, month)) return false;
+      const proof = taskEvidenceFor(payload, month);
+      return (
+        !proof ||
+        (proof.review !== id &&
+          proof.fingerprint !== reviewedRuleFingerprint(reviewedCandidate, proof.ruleIds))
+      );
+    })
+  );
+}
+
+const months = [
+  "january",
+  "february",
+  "march",
+  "april",
+  "may",
+  "june",
+  "july",
+  "august",
+  "september",
+  "october",
+  "november",
+  "december",
+];
+export function explicitlyNamedMonths(text: string) {
+  const distinct = new Set<string>();
+  const tokens = text.matchAll(
+    /\b(20\d\d-(?:0[1-9]|1[0-2]))\b|\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(20\d\d)\b/giu,
+  );
+  for (const [, iso, name, year] of tokens) {
+    const month = months.findIndex((value) => value.startsWith(name?.toLowerCase() ?? "-")) + 1;
+    distinct.add(iso ?? `${year}-${String(month).padStart(2, "0")}`);
+  }
+  return [...distinct];
+}

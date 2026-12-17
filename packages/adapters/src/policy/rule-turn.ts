@@ -1,4 +1,6 @@
-import { readJsonColumn } from "@rakazo/db";
+import { rosterActionToolName } from "@rakazo/contracts";
+import { redactSecrets } from "@rakazo/core";
+import { readMessageBlocks } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
 import { z } from "zod";
 import type { RunContext } from "../runs/assembly/run-context.js";
@@ -8,31 +10,35 @@ import { policyWorkflowInput } from "./policy-workflow-input.js";
 import { noteOnlyReminder, pendingEditReminder } from "./roster-edit.prompt.js";
 import { sameRuleSet } from "./rule-delta.js";
 import type { RuleTurn } from "./rule-intent.js";
-import { asksToResumeEdit, noteRuleTool, ruleIntent, stopsRuleEdit } from "./rule-intent.js";
+import {
+  asksToResumeEdit,
+  noteRuleTool,
+  ruleIntent,
+  ruleTiming,
+  stopsRuleEdit,
+} from "./rule-intent.js";
+import {
+  appliesTo,
+  explicitlyNamedMonths,
+  readRuleTasks,
+  reviewId,
+  ruleIds,
+  ruleMonth,
+  ruleTarget,
+  ruleTaskBranch,
+  ruleTaskId,
+  ruleTaskScope,
+  taskEvidenceFor,
+  taskPayload,
+} from "./rule-task-records.js";
 import { isRerun } from "./solve-memory.js";
 
-const kind = "roster_rule_task";
-
-function scope({ run }: RunContext) {
-  return { kind, spaceId: run.spaceId, userId: run.userId, botId: run.botId };
-}
-
-function branch({ run }: RunContext) {
-  return teamDigest({
-    thread: run.threadId,
-    branch: run.branchId,
-    generation: run.checkpointGeneration,
-  });
-}
-
-function taskId(ctx: RunContext, messageId: string) {
-  return teamDigest({ ...scope(ctx), branch: branch(ctx), messageId });
-}
+export const ruleTaskToolName = "roster_rule_tasks";
 
 export async function beginRuleTurn(ctx: RunContext, messageId: string, text: string) {
   const { run, bot } = ctx;
   if (
-    bot.profile === "general" ||
+    bot.profile !== "roster" ||
     bot.userId !== run.userId ||
     ctx.thread.groupId ||
     ctx.source.messagingChannelRun ||
@@ -41,13 +47,33 @@ export async function beginRuleTurn(ctx: RunContext, messageId: string, text: st
   )
     return;
   const intent = ruleIntent(text);
+  const [month, anotherMonth] = explicitlyNamedMonths(text);
   ctx.state.reviewJob = undefined;
   if (
     run.trigger === "user" &&
     run.sourceMessageId === messageId &&
     isRerun(text) &&
+    !ctx.tools.offered.some((tool) => tool.name === rosterActionToolName) &&
     !ctx.state.ruleTurn
   ) {
+    const blocked = await pendingTaskReminder(ctx, anotherMonth ? undefined : month);
+    if (blocked) return blocked;
+    if (
+      bot.computerId &&
+      (ctx.deps.hasOwnedRosterBoundary?.({
+        spaceId: run.spaceId,
+        userId: run.userId,
+        botId: bot.id,
+        computerId: bot.computerId,
+      }) ||
+        ctx.deps.rosterReruns?.({
+          spaceId: run.spaceId,
+          userId: run.userId,
+          botId: bot.id,
+          computerId: bot.computerId,
+        }))
+    )
+      return "No delegated roster action is available for this request. Inspect the approved review and any existing job, then use the managed run card if needed. Do not start from the shell or retry through another route.";
     const grant = await bestEffort(
       "check the manager's saved rerun limit",
       new PolicyWorkflow(ctx.deps).chatRerun(run),
@@ -65,43 +91,67 @@ export async function beginRuleTurn(ctx: RunContext, messageId: string, text: st
     }
     // Steering can change the requested rules after a review was prepared.
     // Keep the original task open until the revised draft has been checked.
-    if (intent === "edit" || /this month only|only this month|只限本月|僅限本月/iu.test(text))
-      ctx.state.ruleTurn = { ...current, review: undefined };
+    if (intent === "edit" || /this month only|only this month|只限本月|僅限本月/iu.test(text)) {
+      const revisions = [...new Set([...(current.task?.revisions ?? []), messageId])]
+        .filter((id) => id !== current.messageId)
+        .slice(-24);
+      ctx.state.ruleTurn = {
+        ...current,
+        task: {
+          ...current.task,
+          ...ruleTiming(text),
+          revisions,
+          evidence: undefined,
+          earlierEvidence: undefined,
+        },
+        ...(month && !anotherMonth ? { caseMonth: month } : {}),
+        review: undefined,
+      };
+      await saveTask(ctx, "draft");
+    }
     return;
   }
-  ctx.state.ruleTurn = { messageId, intent };
-  if (!asksToResumeEdit(text) || intent === "notes" || intent === "other") {
-    if (intent === "edit") await saveTask(ctx, "requested");
+  ctx.state.ruleTurn = {
+    messageId,
+    intent,
+    task: ruleTiming(text),
+    caseMonth: anotherMonth ? undefined : month,
+  };
+  if (intent === "notes" || intent === "other") return;
+  if (asksToResumeEdit(text))
+    return pendingTaskReminder(ctx, anotherMonth ? undefined : month, true);
+  if (intent === "edit") {
+    await saveTask(ctx, "requested");
+    if (ctx.state.ruleTurn.task?.from)
+      return "This is a dated policy change, not a reminder. Leave earlier months intact. If the target model or inputs are missing, use roster_rule_tasks plan to record it as scheduled; do not guess inputs or edit a different month.";
     return;
   }
-  const open = await ctx.deps.prisma.agentWorkbenchRecord.findMany({
-    where: {
-      ...scope(ctx),
-      status: { in: ["requested", "recorded", "draft"] },
-      payload: { path: ["branch"], equals: branch(ctx) },
-    },
-    select: { id: true, payload: true, status: true },
-    take: 2,
-  });
+  return pendingTaskReminder(ctx, anotherMonth ? undefined : month);
+}
+
+async function pendingTaskReminder(ctx: RunContext, month?: string, resume = false) {
+  const { tasks, incomplete } = await readRuleTasks(ctx.deps.prisma, ctx.run);
+  if (incomplete) return "Policy tasks need reconciliation before any new roster launch.";
+  const open = tasks.filter(
+    ({ status, payload }) =>
+      (!month || appliesTo(payload, month)) &&
+      (resume || (payload.target !== "ward_allocation" && payload.target !== "export")) &&
+      (["draft", "scheduled", "recorded", "requested"].includes(status) ||
+        (month != null && payload.target === "monthly_roster" && !taskEvidenceFor(payload, month))),
+  );
   if (!open.length) return;
   const [task] = open;
-  if (task && open.length === 1) {
-    const pending = readJsonColumn(
-      z.object({ messageId: z.string(), branch: z.string() }),
-      task.payload,
-      { table: "agent_workbench_records", column: "payload", id: task.id },
-      "reject",
-    );
-    if (pending.branch === branch(ctx) && task.id === taskId(ctx, pending.messageId)) {
-      ctx.state.ruleTurn = {
-        messageId: pending.messageId,
-        intent: "edit",
-        draft: task.status === "draft",
-        recorded: task.status === "recorded",
-      };
-    }
+  if (resume && task && open.length === 1) {
+    ctx.state.ruleTurn = {
+      messageId: task.payload.messageId,
+      intent: "edit",
+      task: task.payload,
+      caseMonth: month,
+      draft: task.status === "draft",
+      recorded: task.status === "recorded",
+    };
   }
-  return pendingEditReminder;
+  return `${pendingEditReminder} Use roster_rule_tasks list and reconcile all applicable requests before modeling or launching. Open rule tasks: ${open.length}.`;
 }
 
 // Store only scope, message and review references. Never copy the request,
@@ -109,24 +159,252 @@ export async function beginRuleTurn(ctx: RunContext, messageId: string, text: st
 async function saveTask(ctx: RunContext, status: string) {
   const edit = ctx.state.ruleTurn;
   if (!edit) return;
-  const id = taskId(ctx, edit.messageId);
-  const payload = {
-    branch: branch(ctx),
+  const id = ruleTaskId(ctx.run, edit.messageId);
+  const payload = taskPayload.parse({
+    ...edit.task,
+    branch: ruleTaskBranch(ctx.run),
     messageId: edit.messageId,
     review: edit.review?.id ?? null,
-  };
+  });
   const data = { status, payload, digest: teamDigest(payload) };
   await ctx.deps.prisma.agentWorkbenchRecord.upsert({
     where: { id },
-    create: { ...scope(ctx), id, runId: ctx.runId, ...data },
-    update: status === "requested" ? {} : data,
+    create: { ...ruleTaskScope(ctx.run), id, runId: ctx.runId, ...data },
+    update: status === "requested" && !edit.task?.from ? {} : data,
   });
 }
 
 export async function recordRuleNote(ctx: RunContext) {
   const edit = ctx.state.ruleTurn;
-  if (edit?.intent === "edit" && !edit.review && (edit.draft || edit.recorded))
+  if (
+    edit?.intent === "edit" &&
+    !edit.review &&
+    !edit.task?.waitingInputs &&
+    (edit.draft || edit.recorded)
+  )
     await saveTask(ctx, edit.draft ? "draft" : "recorded");
+}
+
+const taskRequest = z.discriminatedUnion("operation", [
+  z.strictObject({ operation: z.literal("list"), month: ruleMonth.optional() }),
+  z.strictObject({
+    operation: z.literal("plan"),
+    target: ruleTarget.exclude(["unspecified"]),
+    from: ruleMonth.optional(),
+    through: ruleMonth.optional(),
+    waitingInputs: z.boolean(),
+  }),
+  z.strictObject({
+    operation: z.literal("verify"),
+    taskId: reviewId,
+    review: reviewId,
+    ruleIds,
+  }),
+]);
+
+export const ruleTaskTool = {
+  name: ruleTaskToolName,
+  description:
+    "Track a real manager-requested scheduling change, not a note or preference. Plan the current request with its executable target and effective months (inclusive YYYY-MM; omit through for standing scope). Use waitingInputs only if necessary facts or target files are missing. List applicable tasks before a roster build or launch. After reviewing a separate .rost revision, link each task with verify and its exact changed ruleIds. Compare the manager's instruction with CNL first. This tool grants no policy approval or solve authority.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      operation: { type: "string", enum: ["list", "plan", "verify"] },
+      month: { type: "string" },
+      target: {
+        type: "string",
+        enum: ["monthly_roster", "ward_allocation", "export"],
+      },
+      from: { type: "string" },
+      through: { type: "string" },
+      waitingInputs: { type: "boolean" },
+      taskId: { type: "string" },
+      review: { type: "string" },
+      ruleIds: { type: "array", items: { type: "string" } },
+    },
+    required: ["operation"],
+    additionalProperties: false,
+  },
+};
+
+export async function handleRuleTask(ctx: RunContext, raw: unknown) {
+  const request = taskRequest.safeParse(raw).data;
+  const edit = ctx.state.ruleTurn;
+  if (!request || !edit || ctx.bot.profile !== "roster") return { status: "unavailable" };
+  if (request.operation === "plan") {
+    if (edit.intent === "notes" || edit.intent === "other" || edit.review)
+      return { status: "not_a_new_policy_request" };
+    const existing = edit.task;
+    if (
+      (existing?.target && existing.target !== request.target) ||
+      (existing?.from && existing.from !== request.from) ||
+      (existing?.through && existing.through !== request.through)
+    )
+      return {
+        status: "scope_conflict",
+        action: "Use the effective scope in the manager's message; clarify if it is ambiguous.",
+      };
+    const { operation: _operation, ...metadata } = request;
+    const value = taskPayload.safeParse({
+      ...existing,
+      ...metadata,
+      review: null,
+      messageId: edit.messageId,
+      branch: ruleTaskBranch(ctx.run),
+    });
+    if (!value.success) return { status: "invalid_scope" };
+    edit.intent = "edit";
+    edit.task = value.data;
+    await saveTask(ctx, request.waitingInputs ? "scheduled" : "draft");
+    return {
+      status: request.waitingInputs ? "scheduled" : "open",
+      taskId: ruleTaskId(ctx.run, edit.messageId),
+    };
+  }
+  const { tasks, incomplete } = await readRuleTasks(ctx.deps.prisma, ctx.run);
+  if (incomplete) return { status: "task_history_needs_reconciliation" };
+  if (request.operation === "verify") {
+    const task = tasks.find(({ id }) => id === request.taskId);
+    if (
+      task?.payload.target !== "monthly_roster" ||
+      edit.intent === "notes" ||
+      edit.intent === "other"
+    )
+      return { status: "not_a_monthly_rule_task" };
+    const live = await new PolicyWorkflow(ctx.deps).ruleTaskEvidence(
+      ctx.run,
+      request.review,
+      request.ruleIds,
+    );
+    if (
+      !live ||
+      !appliesTo(task.payload, live.month) ||
+      !request.ruleIds.every((id) => live.ruleIds.includes(id)) ||
+      edit !== ctx.state.ruleTurn
+    )
+      return { status: "rule_change_not_verified" };
+    const earlier = [
+      ...(task.payload.earlierEvidence ?? []),
+      ...(task.payload.evidence ? [task.payload.evidence] : []),
+    ].filter((evidence) => evidence.month !== live.month);
+    if (earlier.length > 35) return { status: "task_evidence_needs_review" };
+    const payload = {
+      ...task.payload,
+      review: request.review,
+      waitingInputs: false,
+      earlierEvidence: earlier,
+      evidence: {
+        review: request.review,
+        month: live.month,
+        ruleIds: request.ruleIds,
+        fingerprint: live.fingerprint,
+      },
+    };
+    const updated = await ctx.deps.prisma.agentWorkbenchRecord.updateMany({
+      where: { ...ruleTaskScope(ctx.run), id: task.id, digest: task.digest },
+      data: {
+        payload,
+        digest: teamDigest(payload),
+        status: live.status === "approved" ? "approved" : "checked",
+      },
+    });
+    if (updated.count !== 1) return { status: "rule_task_changed" };
+    if (task.payload.messageId === edit.messageId) edit.task = payload;
+    return {
+      status: "linked_to_checked_revision",
+      month: live.month,
+      policyApprovalGranted: live.status === "approved",
+    };
+  }
+  const selected = tasks.filter(
+    ({ payload }) => !request.month || appliesTo(payload, request.month),
+  );
+  const messages = selected.length
+    ? await ctx.deps.prisma.message.findMany({
+        where: {
+          id: {
+            in: selected.flatMap(({ payload }) => [
+              payload.messageId,
+              ...(payload.revisions ?? []),
+            ]),
+          },
+          threadId: ctx.run.threadId,
+          branchId: ctx.run.branchId,
+          role: "user",
+          authorUserId: ctx.run.userId,
+        },
+        select: { id: true, blocks: true },
+      })
+    : [];
+  const texts = new Map(
+    messages.map((message) => {
+      const read = readMessageBlocks(message);
+      return [
+        message.id,
+        read.intact
+          ? redactSecrets(
+              read.blocks
+                .flatMap((block) => (block.kind === "text" ? [block.text] : []))
+                .join("\n")
+                .slice(0, 3_000),
+              ctx.secrets,
+            )
+          : null,
+      ] as const;
+    }),
+  );
+  return {
+    status: "recorded_tasks",
+    tasks: selected.map(({ id, status, payload }) => ({
+      id,
+      status,
+      instruction: texts.get(payload.messageId) ?? null,
+      followUps: payload.revisions?.flatMap((id) => texts.get(id) ?? []),
+      target: payload.target ?? "unspecified",
+      from: payload.from,
+      through: payload.through,
+      verifiedMonth: payload.evidence?.month,
+    })),
+  };
+}
+
+export async function claimRuleCorrection(ctx: RunContext) {
+  const edit = ctx.state.ruleTurn;
+  if (
+    edit?.intent !== "edit" ||
+    !edit.recorded ||
+    edit.review ||
+    edit.task?.evidence ||
+    (edit.task?.from && edit.task.waitingInputs !== false) ||
+    edit.task?.waitingInputs ||
+    edit.task?.target === "ward_allocation" ||
+    edit.task?.target === "export" ||
+    ctx.state.handedOff ||
+    ctx.state.approval.pausePending
+  )
+    return false;
+  const { tasks, incomplete } = await readRuleTasks(ctx.deps.prisma, ctx.run);
+  const record = tasks.find(({ payload }) => payload.messageId === edit.messageId);
+  if (incomplete || !record || edit !== ctx.state.ruleTurn) return false;
+  // An independent unique claim survives a worker restart and subsequent
+  // writes to the task's draft/status. It never records compute permission.
+  const kind = "roster_rule_correction";
+  const payload = { ruleTaskId: record.id };
+  const claim = await ctx.deps.prisma.agentWorkbenchRecord.createMany({
+    data: [
+      {
+        ...ruleTaskScope(ctx.run),
+        kind,
+        id: teamDigest({ ...payload, kind }),
+        runId: ctx.runId,
+        status: "claimed",
+        payload,
+        digest: teamDigest(payload),
+      },
+    ],
+    skipDuplicates: true,
+  });
+  return claim.count === 1 && edit === ctx.state.ruleTurn;
 }
 
 const reviewResult = z.object({
@@ -210,7 +488,10 @@ export async function trackRuleResult(
 
 async function currentReview(ctx: RunContext, id: string, jobOut?: string) {
   const { run, deps } = ctx;
-  const service = new PolicyWorkflow({ prisma: deps.prisma, sandbox: deps.sandbox });
+  const service = new PolicyWorkflow({
+    prisma: deps.prisma,
+    sandbox: deps.sandbox,
+  });
   const value = await bestEffort(
     "recheck the roster revision before reporting its status",
     service.turnStatus(run, id, jobOut, ctx.state.ruleTurn?.review),
@@ -256,6 +537,25 @@ export async function ruleTurnSummary(ctx: RunContext) {
         ? "**Policy checked.** The revised rules are ready for owner review."
         : "**Policy checked.** The revised rules passed source and controlled-language checks. This is not approval to run.";
     }
+  }
+  if (edit.task?.evidence) {
+    const evidence = edit.task.evidence;
+    const live = await currentReview(ctx, evidence.review);
+    if (live && evidence.ruleIds.every((id) => live.ruleIds?.includes(id)))
+      return "**Linked to a checked policy revision.** Approval and run authorization are separate.";
+    edit.task = { ...edit.task, evidence: undefined };
+    edit.draft = true;
+    await saveTask(ctx, "draft");
+    return "**Policy task still open.** Its linked review could not be reverified.";
+  }
+  if (edit.task?.waitingInputs || edit.task?.from) {
+    await saveTask(ctx, "scheduled");
+    const from = edit.task.from ? ` for ${edit.task.from}` : "";
+    return `**Policy change queued${from}.** No executable change has been verified.`;
+  }
+  if (edit.task?.target === "ward_allocation" || edit.task?.target === "export") {
+    await saveTask(ctx, edit.recorded ? "recorded" : "requested");
+    return "**Change still open.** Verify it in the executable ward allocation or export logic; a note does not implement it.";
   }
   await saveTask(ctx, edit.draft ? "draft" : edit.recorded ? "recorded" : "requested");
   if (edit.draft)

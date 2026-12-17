@@ -173,8 +173,31 @@ export * from "./payments/payment-wallets.js";
 export * from "./payments/purchase-poll.js";
 export * from "./payments/purchase-service.js";
 export * from "./personal-calendar/native-calendar.js";
+export {
+  getOwnedRosterRuntime,
+  type InstalledRosterHost,
+  registerQualifiedRosterHosts,
+} from "./policy/owned-roster-runtime.js";
 export * from "./policy/policy-priorities.js";
 export * from "./policy/policy-workflow.js";
+export {
+  deliveryResumeInput,
+  getRosterDeliveryOffer,
+  getRosterDeliveryRetirement,
+  type RosterDeliveryResumeDeps,
+  resumeRosterDelivery,
+  retireRosterDelivery,
+} from "./policy/roster-delivery-resume.js";
+export { isOwnedRosterJobOutput, reconcileRosterLaunch } from "./policy/roster-launch.js";
+export { rosterLaunchSlotOccupied } from "./policy/roster-launch-slot.js";
+export {
+  type NativeRosterDraftProfile,
+  nativeRosterDraftPreparation,
+  nativeRosterDraftProfile,
+  nativeRosterDraftVerifier,
+} from "./policy/roster-native-draft.js";
+export { nativeRosterLauncher, type QualifiedRosterHost } from "./policy/roster-native-launcher.js";
+export { createRosterWatchRecovery } from "./policy/roster-watch-recovery.js";
 export * from "./providers/billing/stripe/stripe-billing.js";
 export * from "./providers/cloud-agent/cursor/cursor-cloud-agent.js";
 export { T3CodeConnections } from "./providers/cloud-agent/t3code/t3code-connections.js";
@@ -218,7 +241,13 @@ export * from "./providers/web/fake/fake-web.js";
 export * from "./providers/web/keenable/keenable-web.js";
 export * from "./providers/web/keyless-http/keyless-http-web.js";
 export * from "./providers/web/parallel/parallel-web.js";
-export { assertRostWatchTriggers, createRostJobWatch, RostJobOut } from "./rost-job-watch.js";
+export {
+  assertRostWatchTriggers,
+  createRostJobWatch,
+  isOwnedRostWatch,
+  OWNED_ROST_WATCH_MANAGED,
+  RostJobOut,
+} from "./rost-job-watch.js";
 export * from "./routines/release-watch.js";
 export { releaseRoutineBackoffs } from "./routines/routine-backoff.js";
 export {

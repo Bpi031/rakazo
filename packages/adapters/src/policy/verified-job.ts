@@ -23,7 +23,7 @@ const reviewed = z.object({
   dependencies: z.array(pin),
 });
 
-export async function jobEvidence(
+export async function checkedJobEvidence(
   deps: { prisma: PrismaClient; sandbox: Pick<SandboxProvider, "execute"> },
   run: Run,
   out: string,
@@ -82,7 +82,11 @@ export async function jobEvidence(
     result.deadlineUtc !== watch.deadlineUtc
   )
     return;
-  return result.revisionEvidence;
+  return result;
+}
+
+export async function jobEvidence(...args: Parameters<typeof checkedJobEvidence>) {
+  return (await checkedJobEvidence(...args))?.revisionEvidence;
 }
 
 export async function jobReport(...args: Parameters<typeof jobEvidence>) {

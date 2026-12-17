@@ -25,6 +25,7 @@ import {
   truncateReviewText,
 } from "./auto-review.prompt.js";
 import { decisionModel, includedDecisionModel } from "./decision-models.js";
+import { invalidRosterAutoReview } from "./roster-auto-review.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_ARGS_CHARS = 8_000;
@@ -406,37 +407,48 @@ const AutoReviewVerdict = z.object({
   decision: z.enum(["pass", "ask"]),
   reason: z.string().optional().catch(undefined),
 });
+const RosterReviewVerdict = z.strictObject({
+  decision: AutoReviewVerdict.shape.decision,
+  reason: z.string().optional(),
+});
 
 /**
  * A verdict counts only when the whole reply is one JSON object, optionally in one code fence,
  * with no repeated keys. Anything else that still reads as a verdict becomes "ask", so prose, a
  * second object, or repaired syntax can never pass an action; an unreadable reply is "error".
  */
-export function parseAutoReviewJudgeText(text: string): {
+export function parseAutoReviewJudgeText(
+  text: string,
+  strictRoster = false,
+): {
   decision: AutoReviewJudgeDecision;
   reason?: string;
 } {
-  const verdict = readStrictVerdict(text);
+  const verdict = readStrictVerdict(text, strictRoster);
   if (verdict) {
     return {
       decision: verdict.decision,
       reason: verdict.reason === undefined ? undefined : sanitizeAutoReviewReason(verdict.reason),
     };
   }
+  if (strictRoster) return { decision: "ask" };
   const loose = parseModelJson(text, AutoReviewVerdict);
   if (!loose) return { decision: "error" };
   if (loose.decision !== "ask" || loose.reason === undefined) return { decision: "ask" };
   return { decision: "ask", reason: sanitizeAutoReviewReason(loose.reason) };
 }
 
-function readStrictVerdict(text: string): z.infer<typeof AutoReviewVerdict> | undefined {
+function readStrictVerdict(
+  text: string,
+  strictRoster: boolean,
+): z.infer<typeof AutoReviewVerdict> | undefined {
   const trimmed = text.trim();
   const body = /^```(?:json)?[ \t]*\r?\n([\s\S]*)```$/i.exec(trimmed)?.[1]?.trim() ?? trimmed;
   if (!body.startsWith("{")) return undefined;
   try {
     const parsed: unknown = JSON.parse(body);
     if (hasRepeatedTopLevelKey(body)) return undefined;
-    const result = AutoReviewVerdict.safeParse(parsed);
+    const result = (strictRoster ? RosterReviewVerdict : AutoReviewVerdict).safeParse(parsed);
     return result.success ? result.data : undefined;
   } catch {
     return undefined;
@@ -468,6 +480,7 @@ function hasRepeatedTopLevelKey(json: string): boolean {
 export async function runAutoReviewJudge(
   input: LlmAutoReviewOptions & {
     prompt: string;
+    strictRoster?: boolean;
     signal?: AbortSignal;
   },
 ): Promise<AutoReviewJudgeResult> {
@@ -570,7 +583,7 @@ export async function runAutoReviewJudge(
     if (failed || !text) {
       return { decision: "error", model: modelLabel, reason: "Checker returned no decision." };
     }
-    const parsed = parseAutoReviewJudgeText(text);
+    const parsed = parseAutoReviewJudgeText(text, input.strictRoster);
     // An unreadable verdict gets one more try before the owner is asked.
     if (parsed.decision === "error" && attempt === 0) continue;
     return {
@@ -618,11 +631,17 @@ export class LlmAutoReviewProvider implements AutoReviewProvider {
       id: "llm",
       contractVersion: "1",
       adapterVersion: "0.1.0",
-      capabilities: { offline: false, keyless: false },
+      capabilities: { offline: false, keyless: false, rosterReruns: true },
     };
   }
 
   async review(request: AutoReviewRequest, context: AdapterContext): Promise<AutoReviewResult> {
+    if (invalidRosterAutoReview(request))
+      return {
+        decision: "ask",
+        model: `${this.options.checker.provider}/${this.options.checker.model}`,
+        reason: "Incomplete roster review evidence.",
+      };
     if (reviewArgsTooLong(request)) {
       return {
         decision: "ask",
@@ -633,6 +652,7 @@ export class LlmAutoReviewProvider implements AutoReviewProvider {
     return runAutoReviewJudge({
       ...this.options,
       prompt: buildAutoReviewPrompt(request),
+      strictRoster: Boolean(request.rosterRerun),
       signal: context.signal,
     });
   }

@@ -53,6 +53,8 @@ import { ExpoPushProvider } from "../../notifications/expo-push.js";
 import { createPageRevisions } from "../../pages/page-revision.js";
 import { reconcilePurchases } from "../../payments/purchase-poll.js";
 import { pruneExpiredNativeCalendarRequests } from "../../personal-calendar/native-calendar.js";
+import { getOwnedRosterRuntime } from "../../policy/owned-roster-runtime.js";
+import { createRosterWatchRecovery } from "../../policy/roster-watch-recovery.js";
 import { T3CodeConnections } from "../../providers/cloud-agent/t3code/t3code-connections.js";
 import type { ComposioProvider } from "../../providers/integration/composio/composio-connector.js";
 import {
@@ -275,6 +277,9 @@ export function createRunRuntime(
     ...executorDeps
   } = deps;
   const runtime = cliModelRuntime(env, deps.runtime, deps);
+  const ownedRoster = getOwnedRosterRuntime(deps.prisma, deps.sandbox, runtime.describe().id);
+  const reconcileOwnedRosters =
+    ownedRoster && createRosterWatchRecovery(deps, ownedRoster.observeFor);
   const messagingDelivery = messaging
     ? new MessagingDelivery({
         prisma: deps.prisma,
@@ -310,6 +315,7 @@ export function createRunRuntime(
     : undefined;
   const executor = createRunExecutor({
     ...executorDeps,
+    ...ownedRoster?.executor,
     runtime,
     maxUploadSizeBytes: env.maxUploadSizeBytes,
     maxAttachmentsPerMessage: env.maxAttachmentsPerMessage,
@@ -383,7 +389,16 @@ export function createRunRuntime(
     meetingCalendarSync,
     taskCallbackRootKey: taskCallbackRootKey(env.encryptionKey),
   });
-  return { runtime, executor, jobHandlers, messagingDelivery, teamChat, pageRevisions };
+  return {
+    runtime,
+    executor,
+    jobHandlers,
+    messagingDelivery,
+    teamChat,
+    pageRevisions,
+    ownedRoster,
+    reconcileOwnedRosters,
+  };
 }
 
 type JobReconcilerDeps = Parameters<typeof createJobReconciler>[0];
@@ -406,7 +421,11 @@ export function createRunReconciler(
   },
   workerOnly: Pick<
     JobReconcilerDeps,
-    "leadership" | "reconcileRoutineRetryNotices" | "reconcileHomeStorage" | "reconcileDeadJobs"
+    | "leadership"
+    | "reconcileRoutineRetryNotices"
+    | "reconcileOwnedRosters"
+    | "reconcileHomeStorage"
+    | "reconcileDeadJobs"
   > = {},
   chat: { messagingDelivery?: MessagingDelivery; teamChat?: TeamChat } = {},
 ) {

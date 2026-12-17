@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { getLogger } from "@rakazo/logging";
+import { fitsSessionEvent } from "../../core/src/codex-media.mjs";
 import {
   isInternalTermination,
   isTerminatingReplyResult,
@@ -7,7 +8,6 @@ import {
   terminatingReplyText,
 } from "./approvals/approval-effect.js";
 import { canonicalToolPaths } from "./bot-path-contract.mjs";
-import { fitsSessionEvent } from "../../core/src/codex-media.mjs";
 import { codexImages, codexQuestion } from "./codex-inputs.mjs";
 import {
   boundedToolResult,
@@ -30,8 +30,6 @@ import { liftMcpResultImages } from "./mcp/mcp-result-images.js";
 import { MCP_IMAGE_OMITTED_TEXT_MODEL } from "./mcp/mcp-result-images.prompt.js";
 import { NativeAttemptLostError, SteeringRequeued } from "./native-attempt.js";
 import { NativeFileObservationRejected } from "./native-control.js";
-import { midTaskMessageFromPrompt, midTaskMessagePrompt } from "./runs/assembly/run-replies.prompt.js";
-import { neutralizeSpeakerLabels } from "./runtime/context/history-speakers.js";
 import {
   boundedCapabilities,
   completionOutputSchema,
@@ -40,6 +38,11 @@ import {
   safeNativeDiff,
   usageDelta,
 } from "./native-protocol.mjs";
+import {
+  midTaskMessageFromPrompt,
+  midTaskMessagePrompt,
+} from "./runs/assembly/run-replies.prompt.js";
+import { neutralizeSpeakerLabels } from "./runtime/context/history-speakers.js";
 
 export {
   boundedToolResult,
@@ -184,7 +187,6 @@ export class CodexProtocolRuntime {
       if (context.signal.aborted) return;
       const workspace = preparation?.workspace ??
         request.workspace ?? { cwd: "/home/rakazo", roots: ["/home/rakazo/workspace"] };
-      const taskGuidance = scopedTaskGuidance(request.tools, workspace);
       const teamWorkspace = workspace.cwd !== "/home/rakazo";
       const watchRoots = new Map(
         workspace.roots.map((root, index) => [
@@ -193,9 +195,11 @@ export class CodexProtocolRuntime {
         ]),
       );
       const readonly =
+        request.policyCorrection === true ||
         request.nativeWorker === true ||
         preparation?.mode === "plan" ||
         ["review", "fork"].includes(preparation?.action);
+      const taskGuidance = scopedTaskGuidance(request.tools, workspace, readonly);
       const currentImages = request.currentTurnImages ?? [];
       // A resumed native thread already has its history. A text-only route keeps only its text.
       const historyImages =
@@ -403,7 +407,13 @@ export class CodexProtocolRuntime {
       type: "usage",
       provider: "codex-foundry",
       model: request.model.id,
-      callId: `${request.runId}:codex${preparation ? ":" + threadId : ""}${request.nativeWorker ? ":helper:" + preparation.sessionKey : ""}`,
+      callId: [
+        request.runId,
+        "codex",
+        ...(request.policyCorrection ? ["policy-correction"] : []),
+        ...(preparation ? [threadId] : []),
+        ...(request.nativeWorker ? ["helper", preparation.sessionKey] : []),
+      ].join(":"),
       ...usageFromCodex(usageDelta(lastUsage, preparation?.previous?.usage)),
     });
     let usageAttempted = false;
@@ -733,7 +743,7 @@ export class CodexProtocolRuntime {
               model: request.model.id,
               cwd: workspace.cwd,
               approvalPolicy: "never",
-              sandbox: "workspace-write",
+              sandbox: readonly ? "read-only" : "workspace-write",
               ephemeral: true,
               experimentalRawEvents: false,
               developerInstructions,

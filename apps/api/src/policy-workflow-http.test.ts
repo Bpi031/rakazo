@@ -45,6 +45,50 @@ const post = (data: unknown = input, headers: Record<string, string> = {}, route
     },
     body: JSON.stringify(data),
   });
+it("admits only a same-origin manager confirmation to recover the exact saved drafts", async () => {
+  const key = { reviewId: input.id, botId: "bot", digest: input.digest };
+  const body = {
+    ...key,
+    confirmed: true,
+    offer: "e".repeat(64),
+    requestId: "c15af216-c1f7-4900-a319-3409daa07891",
+  };
+  expect((await post(body, {}, "resume-delivery")).status).toBe(404);
+  app = new Hono();
+  service.get.mockResolvedValue({
+    id: key.reviewId,
+    botId: key.botId,
+    digest: key.digest,
+    status: "approved",
+  });
+  const offer = vi.fn(async () => ({ offer: body.offer, missing: ["call_list_draft"] }));
+  const resume = vi.fn(async () => {
+    expect(currentDbContext()).toEqual({ kind: "tenant", userId: "u", spaceId: "s" });
+    return { status: "recorded" as const, runId: "private-run-id" };
+  });
+  mountPolicyWorkflow(app, {
+    service: service as unknown as Route["service"],
+    actor,
+    requestRun,
+    rosterRecovery: { offer, resume },
+    webOrigin: "https://test",
+  });
+  const read = await app.request("https://test/api/policy-workflow/review/" + key.reviewId);
+  expect(await read.json()).toMatchObject({
+    draftDelivery: { offer: body.offer, missingCount: 1 },
+  });
+  expect(offer).toHaveBeenCalledWith(identity, key);
+  expect((await post(body, { origin: "https://other" }, "resume-delivery")).status).toBe(403);
+  expect((await post(body, { authorization: "Bearer bot" }, "resume-delivery")).status).toBe(403);
+  expect((await post({ ...body, confirmed: false }, {}, "resume-delivery")).status).toBe(409);
+  expect((await post({ ...body, seconds: 3600 }, {}, "resume-delivery")).status).toBe(409);
+  expect(resume).not.toHaveBeenCalled();
+  const result = await post(body, {}, "resume-delivery");
+  expect(await result.json()).toEqual({ status: "recorded", requestId: body.requestId });
+  expect(resume).toHaveBeenCalledWith(identity, body);
+  expect(requestRun).not.toHaveBeenCalled();
+  expect(service.decide).not.toHaveBeenCalled();
+});
 it("accepts only a bounded, authenticated request to run an exact approval", async () => {
   const run = {
     id: input.id,
@@ -60,6 +104,132 @@ it("accepts only a bounded, authenticated request to run an exact approval", asy
   expect((await post(run, {}, "run")).status).toBe(200);
   expect(requestRun).toHaveBeenCalledWith(identity, run);
   expect(service.decide).not.toHaveBeenCalled();
+});
+it("closes a stale delivery with browser confirmation and without a review decision or run", async () => {
+  app = new Hono();
+  const key = { reviewId: input.id, botId: "bot", digest: input.digest };
+  const offer = "e".repeat(64);
+  const body = {
+    ...key,
+    offer,
+    confirmed: true,
+    requestId: "c15af216-c1f7-4900-a319-3409daa07891",
+  };
+  service.get.mockResolvedValue({
+    id: key.reviewId,
+    botId: key.botId,
+    digest: key.digest,
+    historical: true,
+  });
+  const retire = vi.fn(async () => {
+    expect(currentDbContext()).toEqual({ kind: "tenant", userId: "u", spaceId: "s" });
+    return { status: "recorded" as const };
+  });
+  mountPolicyWorkflow(app, {
+    service: service as unknown as Route["service"],
+    actor,
+    requestRun,
+    webOrigin: "https://test",
+    rosterRecovery: {
+      offer: vi.fn(),
+      resume: vi.fn(),
+      retire,
+      retirement: vi.fn(async () => ({ offer, reason: "expired" as const, missingCount: 2 })),
+    },
+  });
+  const read = await app.request("https://test/api/policy-workflow/review/" + key.reviewId);
+  expect(await read.json()).toMatchObject({
+    draftRetirement: { offer, reason: "expired", missingCount: 2 },
+  });
+  expect((await post(body, { authorization: "Bearer bot" }, "retire-delivery")).status).toBe(403);
+  expect((await post({ ...body, confirmed: false }, {}, "retire-delivery")).status).toBe(409);
+  expect(retire).not.toHaveBeenCalled();
+  expect(await (await post(body, {}, "retire-delivery")).json()).toEqual({
+    status: "recorded",
+    requestId: body.requestId,
+  });
+  expect(requestRun).not.toHaveBeenCalled();
+  expect(service.decide).not.toHaveBeenCalled();
+});
+it("exposes conversational consent only when supplied by the host, to a signed-in manager", async () => {
+  const body = {
+    id: input.id,
+    digest: input.digest,
+    botId: "b",
+    confirmed: true,
+    settings: { preferredSeconds: 600, maximumSeconds: 3600 },
+  };
+  expect((await post(body, {}, "delegation")).status).toBe(404);
+  expect((await post({ ...input, delegation: body.settings })).status).toBe(409);
+  expect(service.decide).not.toHaveBeenCalled();
+  app = new Hono();
+  const scopes: unknown[] = [];
+  const save = vi.fn<NonNullable<Route["requestDelegation"]>>(async (_actor, submission) => {
+    scopes.push(currentDbContext());
+    return {
+      id: submission.id,
+      digest: submission.digest,
+      settings: null,
+      rerunConsent: { grant: null },
+    };
+  });
+  mountPolicyWorkflow(app, {
+    service: service as unknown as Route["service"],
+    actor,
+    webOrigin: "https://test",
+    requestDelegation: save,
+  });
+  expect((await post(body, { authorization: "Bearer agent" }, "delegation")).status).toBe(403);
+  expect((await post({ ...body, confirmed: false }, {}, "delegation")).status).toBe(409);
+  expect((await post({ ...body, caseMonth: "2027-02" }, {}, "delegation")).status).toBe(409);
+  const saved = await post(body, {}, "delegation");
+  expect(saved.status).toBe(200);
+  expect(await saved.json()).toEqual({
+    id: body.id,
+    digest: body.digest,
+    settings: null,
+    rerunConsent: { grant: null },
+  });
+  expect(scopes).toEqual([{ kind: "tenant", userId: "u", spaceId: "s" }]);
+  expect(save).toHaveBeenCalledWith(identity, body);
+  expect(requestRun).not.toHaveBeenCalled();
+  expect(service.decide).not.toHaveBeenCalled();
+});
+it("passes atomic consent only through the authenticated approval and timed-run routes", async () => {
+  const delegation = { preferredSeconds: 900, maximumSeconds: 1800 };
+  const run = {
+    id: input.id,
+    digest: input.digest,
+    botId: "bot",
+    minutes: 15,
+    requestId: "c15af216-c1f7-4900-a319-3409daa07891",
+    approve: { confirmed: true, delegation },
+  };
+  expect((await post(run, {}, "run")).status).toBe(409);
+  expect(requestRun).not.toHaveBeenCalled();
+  app = new Hono();
+  mountPolicyWorkflow(app, {
+    service: service as unknown as Route["service"],
+    actor,
+    requestRun,
+    webOrigin: "https://test",
+    requestDelegation: vi.fn(),
+  });
+  await app.request("https://test/api/policy-workflow/review/" + input.id);
+  expect(service.get).toHaveBeenCalledWith(identity, input.id, true);
+  expect((await post({ ...input, delegation }, { cookie: "" })).status).toBe(403);
+  expect((await post({ ...input, decision: "reject", delegation })).status).toBe(409);
+  expect((await post({ ...input, delegation })).status).toBe(200);
+  expect(service.decide).toHaveBeenCalledWith(
+    identity,
+    input.id,
+    input.digest,
+    "approve",
+    delegation,
+  );
+  expect(requestRun).not.toHaveBeenCalled();
+  expect((await post(run, {}, "run")).status).toBe(200);
+  expect(requestRun).toHaveBeenCalledWith(identity, run);
 });
 it("uses the signed-in manager session without password re-entry, never agent bearer", async () => {
   const invalidHeaders: Record<string, string>[] = [
@@ -141,6 +311,7 @@ it("claims a fresh owned turn and never adds time to an active turn or watched s
     computerId: "computer",
   }));
   const tx = {
+    agentWorkbenchRecord: { findFirst: vi.fn(async (_query: unknown): Promise<unknown> => null) },
     run: { findFirst: vi.fn(), update: vi.fn() },
     routine: { findFirst: vi.fn() },
   };
@@ -182,6 +353,10 @@ it("claims a fresh owned turn and never adds time to an active turn or watched s
   tx.routine.findFirst.mockResolvedValueOnce({ id: "active-watch" });
   await expect(dispatch(identity, run)).rejects.toThrow();
   expect(enqueue).not.toHaveBeenCalled();
+  tx.run.findFirst.mockResolvedValueOnce(params);
+  tx.agentWorkbenchRecord.findFirst.mockResolvedValueOnce({ id: "owned-launch" });
+  await expect(dispatch(identity, run)).rejects.toThrow();
+  expect(enqueue).not.toHaveBeenCalled();
   tx.run.findFirst.mockResolvedValueOnce(params).mockResolvedValueOnce(null);
   tx.routine.findFirst.mockResolvedValueOnce(null);
   await expect(dispatch(identity, run)).resolves.toMatchObject({ queued: true });
@@ -195,6 +370,7 @@ it("claims a fresh owned turn and never adds time to an active turn or watched s
 it("queues the run behind the exact card author and records approval in the same send transaction", async () => {
   type Deps = Parameters<typeof rosterRunDispatch>[1];
   const tx = {
+    agentWorkbenchRecord: { findFirst: vi.fn(async () => null) },
     run: {
       findFirst: vi
         .fn()

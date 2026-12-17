@@ -1,13 +1,22 @@
+import { createHash } from "node:crypto";
 import type { JobPublisher } from "@rakazo/adapter-kit";
 import type { PolicyWorkflow } from "@rakazo/adapters";
 import {
+  deliveryResumeInput,
   policyOwnerDecision,
+  rosterDelegationRequest,
+  rosterLaunchSlotOccupied,
   rosterPreferenceRequest,
   rosterRunRequest,
   wakeRun,
 } from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
-import { ACTIVE_RUN_STATUSES, isTerminal, ROSTER_RUN_NONCE_PREFIX } from "@rakazo/core";
+import {
+  ACTIVE_RUN_STATUSES,
+  isTerminal,
+  OWNED_ROSTER_RUN_SUFFIX,
+  ROSTER_RUN_NONCE_PREFIX,
+} from "@rakazo/core";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { runAsTenant } from "@rakazo/db";
 import type { Hono } from "hono";
@@ -16,6 +25,24 @@ import { assertTeachingSendAllowed } from "./bots/taught-skills.js";
 import { isAllowedWebOrigin } from "./web-origins.js";
 
 type RunRequest = z.infer<typeof rosterRunRequest>;
+type DeliveryRequest = z.infer<typeof deliveryResumeInput>;
+export type RosterRecovery = {
+  offer: (
+    actor: Actor,
+    key: Pick<DeliveryRequest, "botId" | "reviewId" | "digest">,
+  ) => Promise<{ offer: string; missing: readonly string[] } | undefined>;
+  resume: (actor: Actor, input: DeliveryRequest) => Promise<{ status: "unavailable" | "recorded" }>;
+  retirement?: (
+    actor: Actor,
+    key: Pick<DeliveryRequest, "botId" | "reviewId" | "digest">,
+  ) => Promise<
+    { offer: string; reason: "expired" | "superseded"; missingCount: number } | undefined
+  >;
+  retire?: (
+    actor: Actor,
+    input: DeliveryRequest,
+  ) => Promise<{ status: "unavailable" | "recorded" }>;
+};
 
 export function rosterRunDispatch(
   service: Pick<PolicyWorkflow, "prepareRosterRun">,
@@ -23,10 +50,25 @@ export function rosterRunDispatch(
     prisma,
     events,
     jobs,
+    ownedRerunReady,
+    ownsRosterBoundary,
   }: {
     prisma: PrismaClient;
     events: Pick<ThreadEvents, "sendUserMessage">;
     jobs: JobPublisher;
+    ownedRerunReady?: (scope: {
+      spaceId: string;
+      userId: string;
+      botId: string;
+      computerId: string;
+      reviewDigest: string;
+    }) => boolean;
+    ownsRosterBoundary?: (scope: {
+      spaceId: string;
+      userId: string;
+      botId: string;
+      computerId: string;
+    }) => boolean;
   },
 ) {
   return async (actor: Actor, input: RunRequest) => {
@@ -46,8 +88,34 @@ export function rosterRunDispatch(
     if (approval.reviewBranch.threadId !== threadId) throw new Error("Review chat changed");
     await assertTeachingSendAllowed(prisma, actor.spaceId, input.botId);
     const summary = `Run the approved roster for up to ${input.minutes} minutes.`;
+    const consent = input.approve?.delegation;
+    const hostScope =
+      approval.computerId === null
+        ? undefined
+        : {
+            userId: actor.userId,
+            spaceId: actor.spaceId,
+            botId: input.botId,
+            computerId: approval.computerId,
+          };
+    const ready = hostScope && ownedRerunReady?.({ ...hostScope, reviewDigest: input.digest });
+    const fenced = hostScope && ownsRosterBoundary?.(hostScope);
+    const owned = ready || fenced;
+    const stamp = consent
+      ? createHash("sha256")
+          .update(`v1:${consent.preferredSeconds}:${consent.maximumSeconds}`)
+          .digest("hex")
+      : undefined;
     const marker =
-      ROSTER_RUN_NONCE_PREFIX + [input.id, input.digest, input.minutes, input.requestId].join(":");
+      ROSTER_RUN_NONCE_PREFIX +
+      [
+        input.id,
+        input.digest,
+        input.minutes,
+        input.requestId,
+        ...(owned ? [stamp ?? "-"] : stamp ? [stamp] : []),
+      ].join(":") +
+      (owned ? OWNED_ROSTER_RUN_SUFFIX : "");
     let waiting = false;
     let created = false;
     const sent = await events.sendUserMessage({
@@ -57,7 +125,9 @@ export function rosterRunDispatch(
       userId: actor.userId,
       authorUserId: actor.userId,
       blocks: [{ kind: "text", text: summary }],
-      prompt: `${summary} This is one manager-authorized attempt (${input.minutes * 60} seconds total), not an addition to any earlier unused allowance. Recheck the exact approval with policy_workflow status for ${input.id}. Inspect any existing owned job first. Do not launch another if a job is active or ownership is uncertain. Use a fresh output directory and a token-free watch; independently validate and verify the saved deliverables before attaching them.`,
+      prompt: owned
+        ? "Manager requested a run through the managed roster launcher."
+        : `${summary} This is one manager-authorized attempt (${input.minutes * 60} seconds total), not an addition to any earlier unused allowance. Recheck the exact approval with policy_workflow status for ${input.id}. Inspect any existing owned job first. Do not launch another if a job is active or ownership is uncertain. Use a fresh output directory and a token-free watch; independently validate and verify the saved deliverables before attaching them.`,
       trigger: "follow_up",
       clientNonce: "roster-run:" + input.requestId,
       // Allocate a separate turn, never steer the one posting the card. The worker
@@ -65,6 +135,7 @@ export function rosterRunDispatch(
       allowParallelRun: true,
       claim: async (tx, sent) => {
         if (!sent.runId) return false;
+        if (fenced && !ready) throw new RosterUnavailableError();
         const run = await tx.run.findFirst({
           where: {
             id: sent.runId,
@@ -79,6 +150,8 @@ export function rosterRunDispatch(
           select: { id: true },
         });
         if (!run) return false;
+        if (await rosterLaunchSlotOccupied(tx, { ...actor, botId: input.botId, threadId }))
+          throw new RosterBusyError();
         const active = await tx.run.findFirst({
           where: {
             threadId,
@@ -159,6 +232,11 @@ export function rosterRunDispatch(
 }
 
 class RosterBusyError extends Error {}
+class RosterUnavailableError extends Error {
+  constructor() {
+    super("This roster host is not accepting new runs.");
+  }
+}
 
 export function mountPolicyWorkflow(
   app: Hono,
@@ -167,6 +245,8 @@ export function mountPolicyWorkflow(
       Partial<Pick<PolicyWorkflow, "setPreference">>;
     actor: (request: Request) => Promise<Actor | null>;
     requestRun?: (actor: Actor, input: RunRequest) => Promise<unknown>;
+    requestDelegation?: PolicyWorkflow["setDelegation"];
+    rosterRecovery?: RosterRecovery;
     webOrigin: string;
     additionalWebOrigins?: readonly string[];
   },
@@ -179,10 +259,47 @@ export function mountPolicyWorkflow(
     try {
       const route = new URL(c.req.url).pathname.slice("/api/policy-workflow/".length);
       if (c.req.method === "GET" && route.startsWith("review/"))
-        return c.json(await runAsTenant(actor, () => deps.service.get(actor, route.slice(7))));
-      if (!["decide", "run", "preference"].includes(route) || c.req.method !== "POST")
+        return c.json(
+          await runAsTenant(actor, async () => {
+            const id = route.slice(7);
+            const review = await (deps.requestDelegation
+              ? deps.service.get(actor, id, true)
+              : deps.service.get(actor, id));
+            const key = { reviewId: review.id, botId: review.botId, digest: review.digest };
+            const recovery = deps.rosterRecovery;
+            if (review.approvalMode === "manager_chat" || !recovery) return review;
+            const retirement = await recovery.retirement?.(actor, key).catch(() => undefined);
+            if (retirement) return { ...review, draftRetirement: retirement };
+            if (review.status !== "approved" || ("historical" in review && review.historical))
+              return review;
+            const offer = await recovery.offer(actor, key).catch(() => undefined);
+            return offer
+              ? {
+                  ...review,
+                  draftDelivery: { offer: offer.offer, missingCount: offer.missing.length },
+                }
+              : review;
+          }),
+        );
+      if (
+        ![
+          "decide",
+          "run",
+          "preference",
+          "delegation",
+          "resume-delivery",
+          "retire-delivery",
+        ].includes(route) ||
+        c.req.method !== "POST"
+      )
         return c.json({ error: "Not found" }, 404);
       if (route === "run" && !deps.requestRun) return c.json({ error: "Not found" }, 404);
+      if (route === "delegation" && !deps.requestDelegation)
+        return c.json({ error: "Not found" }, 404);
+      const recovery = deps.rosterRecovery;
+      if (route === "resume-delivery" && !recovery) return c.json({ error: "Not found" }, 404);
+      if (route === "retire-delivery" && !recovery?.retire)
+        return c.json({ error: "Not found" }, 404);
       if (
         !isAllowedWebOrigin(c.req.header("origin"), deps) ||
         c.req.header("authorization") ||
@@ -215,23 +332,48 @@ export function mountPolicyWorkflow(
         reader.releaseLock();
       }
       const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const deliveryAction =
+        route === "resume-delivery"
+          ? recovery?.resume
+          : route === "retire-delivery"
+            ? recovery?.retire
+            : undefined;
+      if (deliveryAction) {
+        const input = deliveryResumeInput.parse(body);
+        const result = await runAsTenant(actor, () => deliveryAction(actor, input));
+        if (result.status === "recorded")
+          return c.json({ status: "recorded", requestId: input.requestId });
+        return c.json({ error: "Draft delivery has changed. Refresh to check." }, 409);
+      }
+      if (route === "delegation" && deps.requestDelegation) {
+        const input = rosterDelegationRequest.parse(body);
+        return c.json(await runAsTenant(actor, () => deps.requestDelegation!(actor, input)));
+      }
       if (route === "preference") {
         if (!deps.service.setPreference) return c.json({ error: "Not found" }, 404);
         const input = rosterPreferenceRequest.parse(body);
         return c.json(await runAsTenant(actor, () => deps.service.setPreference!(actor, input)));
       }
       const requestRun = deps.requestRun;
-      if (route === "run" && requestRun)
-        return c.json(
-          await runAsTenant(actor, () => requestRun(actor, rosterRunRequest.parse(body))),
-        );
+      if (route === "run" && requestRun) {
+        const input = rosterRunRequest.parse(body);
+        if (input.approve?.delegation && !deps.requestDelegation)
+          return c.json({ error: "Conversational roster reruns are unavailable." }, 409);
+        return c.json(await runAsTenant(actor, () => requestRun(actor, input)));
+      }
       const input = policyOwnerDecision.parse(body);
+      if (input.delegation && !deps.requestDelegation)
+        return c.json({ error: "Conversational roster reruns are unavailable." }, 409);
       return c.json(
         await runAsTenant(actor, () =>
-          deps.service.decide(actor, input.id, input.digest, input.decision),
+          input.delegation
+            ? deps.service.decide(actor, input.id, input.digest, input.decision, input.delegation)
+            : deps.service.decide(actor, input.id, input.digest, input.decision),
         ),
       );
     } catch (error) {
+      if (error instanceof RosterUnavailableError)
+        return c.json({ code: "ROSTER_RUNTIME_UNAVAILABLE", error: error.message }, 409);
       if (error instanceof RosterBusyError)
         return c.json(
           { code: "ROSTER_BUSY", error: "Another request or a watched job is active." },
@@ -239,9 +381,11 @@ export function mountPolicyWorkflow(
         );
       return c.json(
         {
-          error: new URL(c.req.url).pathname.endsWith("/run")
-            ? "Run request not confirmed. Check the existing run and refresh the policy before retrying."
-            : "Policy decision not confirmed. Refresh the review; check manager ownership, source/input changes and expiry. No solve started.",
+          error: /\/(resume|retire)-delivery$/u.test(new URL(c.req.url).pathname)
+            ? "Draft delivery has changed. Refresh to check."
+            : new URL(c.req.url).pathname.endsWith("/run")
+              ? "Run request not confirmed. Check the existing run and refresh the policy before retrying."
+              : "Policy decision not confirmed. Refresh the review; check manager ownership, source/input changes and expiry. No solve started.",
         },
         409,
       );

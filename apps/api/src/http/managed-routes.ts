@@ -3,15 +3,20 @@ import type {
   CheckpointService,
   createAgentHomeStore,
   createArtifactStore,
+  getOwnedRosterRuntime,
   startServerFoundation,
 } from "@rakazo/adapters";
 import {
   AgentWorkbench,
+  getRosterDeliveryOffer,
+  getRosterDeliveryRetirement,
   NativeControl,
   nativeEnabled,
   observeTeamComputers,
   PolicyWorkflow,
   PriorityService,
+  resumeRosterDelivery,
+  retireRosterDelivery,
   TeamLeadershipService,
   TeamService,
   TeamWorkflowService,
@@ -70,6 +75,7 @@ export function mountManagedRoutes(
     sessionActor: ReturnType<typeof requestSessions>["sessionActor"];
     verifyPassword: (request: Request, password: string) => Promise<boolean>;
     emailEnabled: boolean;
+    ownedRoster?: ReturnType<typeof getOwnedRosterRuntime>;
   },
 ) {
   const {
@@ -144,10 +150,40 @@ export function mountManagedRoutes(
       additionalWebOrigins: env.additionalWebOrigins,
       verifyPassword,
     });
-    const policyWorkflow = new PolicyWorkflow({ prisma, sandbox });
+    const roster = deps.ownedRoster;
+    const policyWorkflow = new PolicyWorkflow({
+      prisma,
+      sandbox,
+      supportsOwnedRerun: roster?.supportsRerun,
+      ownsRosterBoundary: roster?.ownsBoundary,
+    });
+    const delivery = roster && {
+      prisma,
+      jobs,
+      sandbox,
+      supportsDelivery: roster.supportsDelivery,
+      observeTerminalFor: roster.observeTerminalFor,
+    };
     mountPolicyWorkflow(app, {
       service: policyWorkflow,
-      requestRun: rosterRunDispatch(policyWorkflow, { prisma, events, jobs }),
+      requestRun: rosterRunDispatch(policyWorkflow, {
+        prisma,
+        events,
+        jobs,
+        ownedRerunReady: roster?.supportsRerun,
+        ownsRosterBoundary: roster?.ownsBoundary,
+      }),
+      ...(roster ? { requestDelegation: policyWorkflow.setDelegation.bind(policyWorkflow) } : {}),
+      ...(delivery
+        ? {
+            rosterRecovery: {
+              offer: (actor, key) => getRosterDeliveryOffer(delivery, actor, key),
+              resume: (actor, input) => resumeRosterDelivery(delivery, actor, input),
+              retirement: (actor, key) => getRosterDeliveryRetirement(delivery, actor, key),
+              retire: (actor, input) => retireRosterDelivery(delivery, actor, input),
+            },
+          }
+        : {}),
       actor: sessionActor,
       webOrigin: env.webOrigin,
       additionalWebOrigins: env.additionalWebOrigins,

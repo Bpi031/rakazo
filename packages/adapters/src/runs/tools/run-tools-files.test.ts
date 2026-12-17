@@ -22,7 +22,10 @@ function fixture(signal = new AbortController().signal) {
       sandbox: { readFile },
       maxUploadSizeBytes: 1024 * 1024,
       events: { append: vi.fn().mockResolvedValue(undefined) },
-      prisma: { run: { findUnique: vi.fn().mockResolvedValue(run) } },
+      prisma: {
+        run: { findUnique: vi.fn().mockResolvedValue(run) },
+        agentWorkbenchRecord: { findFirst: vi.fn().mockResolvedValue(null) },
+      },
     },
     bot: { id: "bot" },
     computer: { mode: "dedicated", get: computer },

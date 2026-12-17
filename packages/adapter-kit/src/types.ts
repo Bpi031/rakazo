@@ -10,6 +10,7 @@ import type {
   LifecycleEmailKind,
   ModelApiProtocol,
   PurchaseCardField,
+  RosterRerunReviewFacts,
   SandboxKind,
   ToolQuestion,
   ToolQuestionAnswer,
@@ -747,6 +748,8 @@ export interface NativeSessionFinish {
 }
 
 export interface AgentRunRequest {
+  /** A host-created policy-only continuation. Native execution remains read-only. */
+  policyCorrection?: true;
   /** Server-derived managed workspace binding, never accepted from model/browser input. */
   workspace?: { cwd: string; roots: string[] };
   nativeWorker?: boolean;
@@ -1910,6 +1913,8 @@ export interface AutoReviewCapabilities {
   offline?: boolean;
   /** True when a hosted vendor key is not required. */
   keyless?: boolean;
+  /** Implements the bounded roster-rerun rubric, not generic tool approval. */
+  rosterReruns?: boolean;
 }
 
 export type AutoReviewDecision = "pass" | "ask" | "error";
@@ -1928,6 +1933,8 @@ export interface AutoReviewRequest {
   userTask: string;
   botDescription: string;
   matchingRules: AutoReviewMatchingRule[];
+  /** Only for a host-bound roster_action. Not copied from the proposed tool arguments. */
+  rosterRerun?: RosterRerunReviewFacts;
   /**
    * A web_fetch to a site the run was not given. `args` is then only the full URL, and
    * `userTask` only the owner's own words (their message or the routine's instructions), never

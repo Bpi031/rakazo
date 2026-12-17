@@ -10,9 +10,18 @@ import {
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { checkpointThreadLock, readJsonColumn } from "@rakazo/db";
 import { z } from "zod";
+import type { LaunchIntent, OwnedRosterWatch } from "./policy/roster-launch.js";
+import {
+  isOwnedRosterJobOutput,
+  ownedRosterOutputId,
+  readOwnedRosterWatch,
+  recordOwnedRosterWatch,
+} from "./policy/roster-launch.js";
 import {
   assertRostWatchTriggers,
   createRostJobWatch,
+  isOwnedRostWatch,
+  OWNED_ROST_WATCH_MANAGED,
   RostJobObservationError,
   RostJobOut,
   RostJobWatchTerminalError,
@@ -23,7 +32,7 @@ export { isOneShotRoutineCron, ONCE_ROUTINE_CRON };
 export const SCHEDULE_TOOL_NAMES = new Set(["schedule_create", "schedule_list", "schedule_cancel"]);
 const scheduleWatchOut = z.object({ out: RostJobOut }).nullable();
 
-const ROST_COMPLETION_PROMPT =
+export const ROST_COMPLETION_PROMPT =
   "Follow up on the existing Rost job in this chat. Inspect its saved result. If the user requested deliverables, independently validate the existing candidate, verify the saved files by reading them back, and attach them in this same chat. Report any available optimality gap with its stage and limitations. If there is no valid candidate, report why. Do not start another solve, change a rule, send anything outside this chat, or approve a policy.";
 
 export function isBoundedRostWatchRequest(args: Record<string, unknown>) {
@@ -231,6 +240,31 @@ export interface ScheduleToolDeps {
   jobs: JobPublisher;
 }
 
+/** Both the launch tool and the worker restore this exact host-owned watch. */
+export async function scheduleOwnedRosterWatch(
+  deps: ScheduleToolDeps,
+  request: Pick<LaunchIntent, "id" | "scope" | "runId" | "out" | "caseMonth">,
+  receipt: { binding: string },
+) {
+  const created = await createScheduleFromTool(deps, {
+    ...request.scope,
+    runId: request.runId,
+    rostJobOut: request.out,
+    autoRostCompletionWatch: true,
+    ownedRostLaunch: {
+      id: request.id,
+      binding: receipt.binding,
+      branchId: request.scope.branchId,
+      computerId: request.scope.computerId,
+    },
+    name: `Roster completion: ${request.caseMonth}`,
+    prompt: "",
+    schedule: { every: 1, unit: "minutes" },
+  });
+  if (!created.ok || !created.routineId) throw new Error("Roster watch not confirmed.");
+  return created.routineId;
+}
+
 /** Persist and enqueue a bot routine that wakes in the originating thread. */
 export async function createScheduleFromTool(
   deps: ScheduleToolDeps,
@@ -246,9 +280,15 @@ export async function createScheduleFromTool(
     timezone?: string;
     rostJobOut?: string;
     autoRostCompletionWatch?: boolean;
+    /** Host-only binding, never accepted from a schedule tool's arguments. */
+    ownedRostLaunch?: OwnedRosterWatch;
     schedule: Record<string, unknown>;
   },
 ) {
+  const owned = input.ownedRostLaunch;
+  const ownedId = ownedRosterOutputId(input.rostJobOut);
+  if (owned && (!input.autoRostCompletionWatch || !ownedId || owned.id !== ownedId))
+    return { error: "The roster launch does not match this watch." };
   const name = input.name.trim();
   const prompt = input.autoRostCompletionWatch ? ROST_COMPLETION_PROMPT : input.prompt.trim();
   if (!name) return { error: "name is required." };
@@ -286,7 +326,7 @@ export async function createScheduleFromTool(
             input,
             input.rostJobOut,
             input.threadId,
-            input.autoRostCompletionWatch,
+            input.autoRostCompletionWatch && !owned,
           )
         : undefined;
   } catch (error) {
@@ -310,6 +350,11 @@ export async function createScheduleFromTool(
         "Inspect this same job with rost job status. Repair only monitoring and retry schedule_create for the same rostJobOut once readable. Do not restart, duplicate, stop, extend or change the roster job. If it is terminal, inspect its result and follow validation or bounded diagnosis instead of launching again. This is not a model-provider error.",
     };
   }
+  if (owned) {
+    if (!jobWatch || jobWatch.binding !== owned.binding || jobWatch.computerId !== owned.computerId)
+      return { error: "The observed job does not match the owned roster launch." };
+    jobWatch = { ...jobWatch, ownedLaunchId: owned.id };
+  }
   assertRostWatchTriggers(jobWatch, { crons: [resolved.cron] });
 
   const { row, reused } = await deps.prisma.$transaction(async (tx) => {
@@ -322,7 +367,36 @@ export async function createScheduleFromTool(
       (jobWatch && jobWatch.checkpointGeneration !== thread.checkpointGeneration)
     )
       throw new Error("Checkpoint branch changed; refresh before scheduling");
-    if (jobWatch && input.autoRostCompletionWatch) {
+    const scope = {
+      spaceId: input.spaceId,
+      userId: input.userId,
+      botId: input.botId,
+      threadId: input.threadId,
+      branchId: thread.activeBranchId,
+      checkpointGeneration: thread.checkpointGeneration,
+    };
+    if (owned && owned.branchId !== scope.branchId)
+      throw new Error("Checkpoint branch changed; refresh before scheduling");
+    const claim = owned && jobWatch ? await readOwnedRosterWatch(tx, scope, jobWatch) : undefined;
+    if (owned && !claim) throw new Error("The owned roster job could not be verified.");
+    if (claim?.saved.watchId) {
+      const existing = await tx.routine.findFirst({
+        where: {
+          id: claim.saved.watchId,
+          spaceId: scope.spaceId,
+          userId: scope.userId,
+          botId: scope.botId,
+          threadId: scope.threadId,
+          checkpointGeneration: scope.checkpointGeneration,
+          jobWatch: { path: ["ownedLaunchId"], equals: claim.saved.intent.id },
+        },
+      });
+      if (!existing) throw new Error("The original roster watch is unavailable.");
+      return { row: existing, reused: true };
+    }
+    if (!owned && (await isOwnedRosterJobOutput(tx, scope, input.rostJobOut)))
+      throw new Error("This roster job is monitored by Rakazo.");
+    if (!owned && jobWatch && input.autoRostCompletionWatch) {
       const existing = await tx.routine.findFirst({
         where: {
           spaceId: input.spaceId,
@@ -354,9 +428,18 @@ export async function createScheduleFromTool(
         ...(jobWatch ? { jobWatch } : {}),
       },
     });
+    if (claim) await recordOwnedRosterWatch(tx, claim, created.id);
     return { row: created, reused: false };
   });
 
+  if (owned && row.active && row.nextRunAt) {
+    try {
+      await deps.jobs.enqueue(routineWakeupJob(row.id, row.nextRunAt));
+    } catch {
+      // The durable row and launch link are committed. The routine reconciler
+      // can enqueue this same due time if the publisher did not receive it.
+    }
+  }
   if (reused && jobWatch)
     return {
       ok: true as const,
@@ -367,11 +450,11 @@ export async function createScheduleFromTool(
       oneShot: false,
       monitor: "token_free_rost_job",
       rostJobOut: jobWatch.out,
-      reused: true,
+      reused,
     };
 
   try {
-    await deps.jobs.enqueue(routineWakeupJob(row.id, resolved.nextRunAt));
+    if (!owned) await deps.jobs.enqueue(routineWakeupJob(row.id, resolved.nextRunAt));
   } catch {
     try {
       await deps.prisma.routine.delete({ where: { id: row.id } });
@@ -471,6 +554,7 @@ export async function cancelScheduleFromTool(
     },
   });
   if (!existing) return { error: "Schedule not found." };
+  if (isOwnedRostWatch(existing.jobWatch)) return { error: OWNED_ROST_WATCH_MANAGED };
 
   await deps.prisma.routine.delete({ where: { id: existing.id } });
   await deps.jobs.cancel(routineJobKey(existing.id));

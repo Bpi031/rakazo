@@ -221,56 +221,57 @@ async function main() {
     events,
     webOrigin: env.webOrigin,
   });
-  const { executor, jobHandlers, messagingDelivery, teamChat } = createRunRuntime(env, connectors, {
-    checkpoints:
-      process.env.AGENT_RUNTIME === "codex"
-        ? new CheckpointService({ prisma, sandbox, dataDir: env.dataDir })
+  const { executor, jobHandlers, messagingDelivery, teamChat, reconcileOwnedRosters } =
+    createRunRuntime(env, connectors, {
+      checkpoints:
+        process.env.AGENT_RUNTIME === "codex"
+          ? new CheckpointService({ prisma, sandbox, dataDir: env.dataDir })
+          : undefined,
+      pageRevisionRuntime: process.env.AGENT_RUNTIME === "codex" ? runtime : new PiAgentRuntime(),
+      mediaGeneration,
+      meetingWork: meetingProvider && meetings.work.bind(meetings),
+      meetingCalendarSync:
+        meetingCalendar && (({ connectionId }) => meetingCalendar.sync(connectionId)),
+      prisma,
+      runtime,
+      // Live per-account Codex catalog; never refreshes or writes credentials.
+      codexCatalog: new CodexCatalogCache(),
+      sandbox,
+      memory: new MarkdownMemoryStore(prisma),
+      memoryProviders,
+      home,
+      artifacts,
+      secretStore: secrets,
+      notifications,
+      jobs,
+      events,
+      onTicketChange: ticketChanges,
+      email,
+      lifecycleEmail,
+      messaging,
+      isMessagingInstallationActive: messagingInstallations
+        ? (id: string) => messagingInstallations.isActive(id)
         : undefined,
-    pageRevisionRuntime: process.env.AGENT_RUNTIME === "codex" ? runtime : new PiAgentRuntime(),
-    mediaGeneration,
-    meetingWork: meetingProvider && meetings.work.bind(meetings),
-    meetingCalendarSync:
-      meetingCalendar && (({ connectionId }) => meetingCalendar.sync(connectionId)),
-    prisma,
-    runtime,
-    // Live per-account Codex catalog; never refreshes or writes credentials.
-    codexCatalog: new CodexCatalogCache(),
-    sandbox,
-    memory: new MarkdownMemoryStore(prisma),
-    memoryProviders,
-    home,
-    artifacts,
-    secretStore: secrets,
-    notifications,
-    jobs,
-    events,
-    onTicketChange: ticketChanges,
-    email,
-    lifecycleEmail,
-    messaging,
-    isMessagingInstallationActive: messagingInstallations
-      ? (id: string) => messagingInstallations.isActive(id)
-      : undefined,
-    cloudAgent,
-    // Device sockets live in an API process; the worker forwards to whichever one holds it.
-    userDevices: withHostComputerScreen(
-      parseEnvFlag("USER_DEVICES_ENABLED", process.env.USER_DEVICES_ENABLED, true)
-        ? new UserDevices({
-            prisma,
-            forwardSecret: userDeviceForwardSecret(env.encryptionKey),
-          })
-        : undefined,
-      {
-        prisma,
-        sandboxKind: sandboxProvider,
-        url: sandboxOptions.hostComputerUrl,
-        token: sandboxOptions.hostComputerToken,
-      },
-    ),
-    paymentWallet,
-    stoppingSignal: shutdown.signal,
-    shutdownSignal: runDrain.signal,
-  });
+      cloudAgent,
+      // Device sockets live in an API process; the worker forwards to whichever one holds it.
+      userDevices: withHostComputerScreen(
+        parseEnvFlag("USER_DEVICES_ENABLED", process.env.USER_DEVICES_ENABLED, true)
+          ? new UserDevices({
+              prisma,
+              forwardSecret: userDeviceForwardSecret(env.encryptionKey),
+            })
+          : undefined,
+        {
+          prisma,
+          sandboxKind: sandboxProvider,
+          url: sandboxOptions.hostComputerUrl,
+          token: sandboxOptions.hostComputerToken,
+        },
+      ),
+      paymentWallet,
+      stoppingSignal: shutdown.signal,
+      shutdownSignal: runDrain.signal,
+    });
 
   const jobHost: JobWorkerHost =
     inMemoryJobs ??
@@ -301,6 +302,7 @@ async function main() {
             executor.notifyRoutineRetryAttemptsExhausted(runId),
           ),
       reconcileHomeStorage: homeStorageSweeper(home),
+      reconcileOwnedRosters,
       reconcileDeadJobs: inMemoryJobs ? undefined : createDeadJobPruner(pool),
     },
     { messagingDelivery, teamChat },

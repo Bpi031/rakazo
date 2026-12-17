@@ -45,7 +45,11 @@ export async function quotaCall(
 
 export class TeamMembershipError extends Error {}
 
-export async function memberScope(prisma: PrismaClient, userId: string, spaceId: string) {
+export async function memberScope(
+  prisma: Pick<PrismaClient, "spaceMember" | "teamMemberControl">,
+  userId: string,
+  spaceId: string,
+) {
   const membership = await prisma.spaceMember.findUnique({
     where: { spaceId_userId: { spaceId, userId } },
     include: { member: true },

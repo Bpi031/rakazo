@@ -91,6 +91,82 @@ const confirm = () =>
 const reply = (status: string, extra = {}) =>
   new Response(JSON.stringify({ id: row.id, digest: row.digest, status, ...extra }));
 const timed = (status = "pending") => Response.json({ ...row, status, timedRunAvailable: true });
+it("resumes the completed draft without a duration, new chat turn, or duplicate request after a lost reply", async () => {
+  const offer = "f".repeat(64);
+  fetcher.mockResolvedValueOnce(
+    Response.json({
+      ...row,
+      status: "approved",
+      timedRunAvailable: true,
+      draftDelivery: { offer, missingCount: 2 },
+    }),
+  );
+  await render();
+  const resume = button("Resume draft delivery");
+  expect(resume).toBeDefined();
+  expect(host.textContent).toContain("Uses the completed roster. No new solve.");
+  expect(host.querySelector("input[type=number]")).toBeNull();
+  expect(button("Run again")).toBeUndefined();
+  fetcher.mockRejectedValueOnce(new Error("Lost acknowledgement"));
+  await act(async () => resume.click());
+  const first = JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body));
+  expect(first).toEqual({
+    reviewId: row.id,
+    botId: row.botId,
+    digest: row.digest,
+    offer,
+    requestId: expect.any(String),
+    confirmed: true,
+  });
+  fetcher.mockResolvedValueOnce(Response.json({ status: "recorded", requestId: first.requestId }));
+  await act(async () => resume.click());
+  expect(fetcher.mock.calls[2]?.[0]).toBe("/api/policy-workflow/resume-delivery");
+  expect(JSON.parse(String(fetcher.mock.calls[2]?.[1]?.body))).toEqual(first);
+  expect(resume.disabled).toBe(true);
+  expect(host.textContent).toContain("Draft delivery requested");
+  expect(rpc.threads.followUp).not.toHaveBeenCalled();
+});
+it("requires a separate confirmation to close delivery on an old revision", async () => {
+  const offer = "f".repeat(64);
+  fetcher.mockResolvedValueOnce(
+    Response.json({
+      ...row,
+      historical: true,
+      recordedStatus: "approved",
+      draftRetirement: { offer, reason: "superseded", missingCount: 2 },
+    }),
+  );
+  await render();
+  const summary = [...host.querySelectorAll("summary")].find(
+    (n) => n.textContent === "Close pending draft delivery",
+  )!;
+  expect(summary.closest("details")?.open).toBe(false);
+  await act(async () => summary.click());
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(button("Run again")).toBeUndefined();
+  fetcher.mockImplementationOnce(async (_url, init) =>
+    Response.json({
+      status: "recorded",
+      requestId: JSON.parse(String(init?.body)).requestId,
+    }),
+  );
+  await act(async () => button("Confirm close delivery").click());
+  expect(fetcher.mock.calls[1]?.[0]).toBe("/api/policy-workflow/retire-delivery");
+  expect(host.textContent).toContain("Existing files were kept. No solve started.");
+  expect(rpc.threads.followUp).not.toHaveBeenCalled();
+});
+const consentView = (minutes?: number) => ({
+  grant: minutes
+    ? {
+        caseMonth: "2027-01",
+        preferredSeconds: minutes * 60,
+        maximumSeconds: minutes * 60,
+        expiresAt: "2099-02-01T00:00:00.000Z",
+      }
+    : null,
+});
+const withConsent = (status: "approved" | "pending", minutes?: number) =>
+  Response.json({ ...row, status, timedRunAvailable: true, rerunConsent: consentView(minutes) });
 async function enterMinutes(value: string) {
   const input = host.querySelector<HTMLInputElement>("input[type=number]")!;
   await act(async () => {
@@ -162,6 +238,61 @@ it("can approve only, even with a duration entered, without resuming the agent",
   expect(fetcher).toHaveBeenCalledTimes(2);
   expect(rpc.threads.followUp).not.toHaveBeenCalled();
   expect(host.textContent).toContain("Policy change recorded");
+});
+it.each(["Approve only", "Approve and run"])(
+  "records the optional rerun limit in the same request as %s",
+  async (action) => {
+    fetcher.mockResolvedValueOnce(withConsent("pending"));
+    await render();
+    const consent = () => host.querySelectorAll<HTMLInputElement>("input[type=checkbox]")[0]!;
+    expect(consent().checked).toBe(false);
+    expect(consent().disabled).toBe(true);
+    await enterMinutes("60");
+    await act(async () => consent().click());
+    expect(consent().checked).toBe(true);
+    await enterMinutes("15");
+    expect(consent().checked).toBe(false);
+    await act(async () => consent().click());
+    await act(async () =>
+      host.querySelectorAll<HTMLInputElement>("input[type=checkbox]")[1]!.click(),
+    );
+    if (action === "Approve only") fetcher.mockResolvedValueOnce(reply("approved"));
+    else fetcher.mockImplementationOnce(acceptRun);
+    fetcher.mockResolvedValueOnce(withConsent("approved", 15));
+    await act(async () => button(action).click());
+    const body = JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body));
+    expect(body.approve?.delegation ?? body.delegation).toEqual({
+      preferredSeconds: 900,
+      maximumSeconds: 900,
+    });
+    expect(fetcher.mock.calls[2]?.[1]?.method).toBe("GET");
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(host.textContent).toContain("Saved chat rerun limit: 15 min");
+    expect(rpc.threads.followUp).not.toHaveBeenCalled();
+    expect(host.textContent?.includes("Run requested")).toBe(action === "Approve and run");
+  },
+);
+it("changes and revokes the grant without running, and keeps a manual run one-off", async () => {
+  fetcher.mockResolvedValueOnce(withConsent("approved", 60));
+  await render();
+  expect(button("Update rerun limit").disabled).toBe(true);
+  await enterMinutes("20");
+  fetcher.mockResolvedValueOnce(reply("approved", { rerunConsent: consentView(20) }));
+  await act(async () => button("Update rerun limit").click());
+  expect(fetcher.mock.calls[1]?.[0]).toBe("/api/policy-workflow/delegation");
+  expect(host.textContent).toContain("Saved chat rerun limit: 20 min");
+  await enterMinutes("7");
+  fetcher.mockImplementationOnce(acceptRun);
+  await act(async () => button("Run again").click());
+  const body = JSON.parse(String(fetcher.mock.calls[2]?.[1]?.body));
+  expect(body).toMatchObject({ minutes: 7 });
+  expect(body).not.toHaveProperty("delegation");
+  expect(body).not.toHaveProperty("approve");
+  expect(host.textContent).toContain("Saved chat rerun limit: 20 min");
+  fetcher.mockResolvedValueOnce(reply("approved", { rerunConsent: consentView() }));
+  await act(async () => button("Revoke rerun limit").click());
+  expect(JSON.parse(String(fetcher.mock.calls[3]?.[1]?.body)).settings).toBeNull();
+  expect(button("Revoke rerun limit")).toBeUndefined();
 });
 it("reuses approval, keeps the nonce after an unclear reply, and gives the next run its own nonce", async () => {
   fetcher.mockResolvedValueOnce(timed("approved"));

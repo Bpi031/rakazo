@@ -38,10 +38,7 @@ import {
   uncertainEffectResult,
 } from "../../approvals/approval-effect.js";
 import { scheduleApprovalExpiry } from "../../approvals/approval-expiry.js";
-import {
-  isAutoReviewCheckerConfigured,
-  resolveAutoReviewChecker,
-} from "../../approvals/auto-review.js";
+import { isAutoReviewCheckerConfigured } from "../../approvals/auto-review.js";
 import { pagePaymentPrecheck, paysWithWallet } from "../../billing/spending-gate.js";
 import { reportBotMessageWait } from "../../messaging/bot-messages.js";
 import { findConnectedModelCredential } from "../../models/model-selection.js";
@@ -79,7 +76,7 @@ import { refusal } from "../turn/tool-refusal.js";
 import { auditToolCall } from "./run-tool-audit.js";
 import type { ToolRequest } from "./run-tool-request.js";
 import { prepareScheduleUpdateApproval } from "./run-tool-request.js";
-import { reviewToolCall } from "./run-tool-review.js";
+import { reviewToolCall, selectAutoReview } from "./run-tool-review.js";
 import { BUILTIN_AGENT_TOOL_NAMES, READ_ONLY_AGENT_TOOLS } from "./run-tool-selection.js";
 import { callMediaTool } from "./run-tools-files.js";
 import { callPaidService } from "./run-tools-integrations.js";
@@ -366,22 +363,10 @@ export async function gateToolCall(
         ? { ...resolvedRules, source: "default" as const }
         : resolvedRules;
   const reviewable = mode === "auto" && !mandatoryInAnyRun && !autoRostCompletionWatch;
-  const injectedReview = reviewable ? deps.autoReview : undefined;
-  const reviewSettings = !reviewable || injectedReview ? null : await ctx.trust.loadApprovalModel();
-  const memberChecker = reviewSettings?.primarySource === "member";
-  const checker = !reviewable
-    ? undefined
-    : reviewSettings
-      ? reviewSettings.primary
-        ? {
-            provider: reviewSettings.primary.provider,
-            model: reviewSettings.primary.modelId,
-            thinkingLevel: reviewSettings.primary.thinkingLevel,
-            credentialId: reviewSettings.primary.credentialId,
-            creditOfferingId: reviewSettings.primary.creditOfferingId,
-          }
-        : null
-      : resolveAutoReviewChecker();
+  const { injectedReview, reviewSettings, checker, memberChecker } = await selectAutoReview(
+    ctx,
+    reviewable,
+  );
   const checkerConfigured =
     reviewable &&
     (Boolean(injectedReview) ||

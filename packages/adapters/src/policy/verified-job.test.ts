@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import * as jobs from "../rost-job-watch.js";
-import { jobEvidence } from "./verified-job.js";
+import { checkedJobEvidence, jobEvidence } from "./verified-job.js";
 
 const scope = { spaceId: "space", userId: "owner", botId: "bot" };
 const run = {
@@ -96,4 +96,18 @@ it("does not report validation across a restore, reassignment or changed binding
     observe.mockResolvedValue({ ...observed, ...diff });
     expect(await verify()).toBeUndefined();
   }
+});
+
+it("keeps the independently observed candidate digest on the host-only evidence path", async () => {
+  const { observe } = fixture(watch);
+  const findFirst = vi.fn().mockResolvedValue({ id: "watch", jobWatch: watch });
+  const deps = { prisma: { routine: { findFirst } }, sandbox: {} } as unknown as Parameters<
+    typeof jobEvidence
+  >[0];
+  observe.mockResolvedValue({ ...observed, solutionSha256: "e".repeat(64) });
+  expect(await checkedJobEvidence(deps, run, watch.out, watch.computerId, policy)).toMatchObject({
+    revisionEvidence: "validated",
+    solutionSha256: "e".repeat(64),
+  });
+  expect(await jobEvidence(deps, run, watch.out, watch.computerId, policy)).toBe("validated");
 });

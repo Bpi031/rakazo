@@ -3,9 +3,18 @@ import type { RunContext } from "../runs/assembly/run-context.js";
 import type { ToolCall } from "../runs/tools/run-tool-gate.js";
 import { managedToolHandlers } from "../runs/tools/run-tools-managed.js";
 import { PolicyWorkflow } from "./policy-workflow.js";
+import { reviewedRuleFingerprint } from "./rule-delta.js";
 import type { RuleTurn } from "./rule-intent.js";
 import { noteRuleTool, ruleIntent } from "./rule-intent.js";
-import { beginRuleTurn, recordRuleNote, ruleTurnSummary, trackRuleResult } from "./rule-turn.js";
+import { ruleTasksBlockRun } from "./rule-task-records.js";
+import {
+  beginRuleTurn,
+  claimRuleCorrection,
+  handleRuleTask,
+  recordRuleNote,
+  ruleTurnSummary,
+  trackRuleResult,
+} from "./rule-turn.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -15,7 +24,7 @@ function fixture() {
   const findMany = vi.fn().mockResolvedValue([]);
   const upsert = vi.fn();
   const ctx = {
-    state: {},
+    state: { approval: {} },
     bot: { profile: "roster", userId: "owner" },
     tools: { offered: [{ name: "policy_workflow" }] },
     thread: { groupId: null },
@@ -74,7 +83,10 @@ it("leaves the work open when the agent writes only Markdown and memory", async 
         spaceId: "space",
         botId: "bot",
         runId: "run",
-        payload: expect.objectContaining({ messageId: "message", review: null }),
+        payload: expect.objectContaining({
+          messageId: "message",
+          review: null,
+        }),
       }),
     }),
   );
@@ -88,7 +100,10 @@ it("resumes only one verified pending task on this checkpoint branch", async () 
   findMany.mockResolvedValue([task]);
   ctx.state.ruleTurn = undefined;
   expect(await beginRuleTurn(ctx, "later", "Continue the rule edit")).toContain("unchecked");
-  expect(ctx.state.ruleTurn).toMatchObject({ intent: "edit", messageId: "first" });
+  expect(ctx.state.ruleTurn).toMatchObject({
+    intent: "edit",
+    messageId: "first",
+  });
   ctx.state.ruleTurn = undefined;
   findMany.mockResolvedValue([task, { ...task, id: "another" }]);
   await beginRuleTurn(ctx, "ambiguous", "Continue the rule edit");
@@ -135,7 +150,10 @@ it("retains the edit if an unrelated steering message arrives", async () => {
   const { ctx } = fixture();
   await beginRuleTurn(ctx, "first", "Add a hard rule");
   await beginRuleTurn(ctx, "second", "thanks");
-  expect(ctx.state.ruleTurn).toMatchObject({ intent: "edit", messageId: "first" });
+  expect(ctx.state.ruleTurn).toMatchObject({
+    intent: "edit",
+    messageId: "first",
+  });
   expect(await ruleTurnSummary(ctx)).toContain("still open");
 });
 it("does not count a bare .rost file or a stale pre-steering review as checked", async () => {
@@ -144,7 +162,10 @@ it("does not count a bare .rost file or a stale pre-steering review as checked",
   await trackRuleResult(ctx, ctx.state.ruleTurn, "policy_workflow", review, checked);
   expect(ctx.state.ruleTurn?.review?.id).toBe(checked.id);
   await beginRuleTurn(ctx, "m2", "更改規則，取消假期配額");
-  noteRuleTool(ctx.state.ruleTurn!, "write_file", { ok: true, path: "workspace/draft.rost" });
+  noteRuleTool(ctx.state.ruleTurn!, "write_file", {
+    ok: true,
+    path: "workspace/draft.rost",
+  });
   expect(ctx.state.ruleTurn?.review).toBeUndefined();
   expect(await ruleTurnSummary(ctx)).toContain("Draft only");
 });
@@ -173,7 +194,7 @@ it("excludes general, member, routine and disabled-tool turns", async () => {
 });
 it("separates month-only edits from future notes, explanations and export layout", () => {
   expect(ruleIntent("Set this rule this month only")).toBe("edit");
-  expect(ruleIntent("Add a rule for future months only")).toBe("notes");
+  expect(ruleIntent("Add a rule for future months only")).toBe("edit");
   expect(ruleIntent("Why did the rule change?")).toBe("other");
   expect(ruleIntent("Change the spreadsheet layout rules")).toBe("other");
 });
@@ -190,7 +211,7 @@ it.each([
   ["Please do not remove the call rule", "other"],
   ["Please update the Excel formatting, leave the rules unchanged", "other"],
   ["這個月禁止週末 G 更", "edit"],
-  ["Please add a new rule for next month only", "notes"],
+  ["Please add a new rule for next month only", "edit"],
 ])("classifies %s before treating a memory save as a draft request", (text, intent) => {
   const turn: RuleTurn = { messageId: "message", intent: ruleIntent(text) };
   expect(turn.intent).toBe(intent);
@@ -203,7 +224,11 @@ it("does not continue a draft when steering explicitly changes the request to no
   expect(noteRuleTool(ctx.state.ruleTurn!, "remember", { ok: true })).toBe(false);
   expect(await ruleTurnSummary(ctx)).toContain("Note saved");
 });
-const checked = { id: "a".repeat(64), status: "approved", ruleIds: ["min_staff"] };
+const checked = {
+  id: "a".repeat(64),
+  status: "approved",
+  ruleIds: ["min_staff"],
+};
 const review = {
   operation: "review",
   purpose: "rule_change",
@@ -309,4 +334,141 @@ it("does not accept a rule change from a notes-only turn", async () => {
     solveStarted: false,
   });
   expect(agent).not.toHaveBeenCalled();
+});
+
+const sundayRule =
+  "Add a high weight tier 1 soft rule <= 2 sunday rounds for all doctors if possible, starting from Feb 2027";
+
+it("queues the TKO Sunday rule from February onward and retrieves both dates' applicable tasks", async () => {
+  const { ctx, upsert, findMany } = fixture();
+  await beginRuleTurn(ctx, "feb", sundayRule);
+  expect(await ruleTurnSummary(ctx)).toContain("queued for 2027-02");
+  const february = upsert.mock.lastCall![0].create;
+  expect(february.payload).toMatchObject({
+    target: "monthly_roster",
+    from: "2027-02",
+  });
+  expect(february.payload.through).toBeUndefined();
+  ctx.state.ruleTurn = undefined;
+  await beginRuleTurn(ctx, "second", "Add a standby rule for February 2027 only.");
+  const second = upsert.mock.lastCall![0].create;
+  findMany.mockResolvedValue([february, second]);
+  ctx.state.ruleTurn = undefined;
+  expect(
+    await beginRuleTurn(ctx, "feb-build", "Build the February 2027 roster from the uploads"),
+  ).toContain("Open rule tasks: 2");
+  ctx.state.ruleTurn = undefined;
+  expect(await beginRuleTurn(ctx, "jan-build", "Build the January 2027 roster")).toBeUndefined();
+  expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-01", "a".repeat(64))).toBe(false);
+  expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-02", "a".repeat(64))).toBe(true);
+});
+
+it("does not misroute a paired-ward rule or allow its scope to be relabeled", async () => {
+  const { ctx, findMany, upsert } = fixture();
+  await beginRuleTurn(
+    ctx,
+    "ward",
+    "Update: Paired Ward BPT first should be Paired Ward BPT and ROT first if the original owner is off or blank, otherwise fill it with the original owner.",
+  );
+  expect(ctx.state.ruleTurn?.task?.target).toBe("ward_allocation");
+  expect(
+    await handleRuleTask(ctx, {
+      operation: "plan",
+      target: "monthly_roster",
+      waitingInputs: false,
+    }),
+  ).toMatchObject({ status: "scope_conflict" });
+  await trackRuleResult(ctx, ctx.state.ruleTurn, "remember", {}, { ok: true });
+  expect(await ruleTurnSummary(ctx)).toContain("executable ward allocation");
+  findMany.mockResolvedValue([upsert.mock.lastCall![0].create]);
+  expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-02", "a".repeat(64))).toBe(false);
+  expect(await claimRuleCorrection(ctx)).toBe(false);
+});
+
+it("links only exact verified rule IDs and month; stale or another review cannot clear the launch gate", async () => {
+  const { ctx, findMany, upsert } = fixture();
+  await beginRuleTurn(ctx, "feb", sundayRule);
+  const row = upsert.mock.lastCall![0].create;
+  findMany.mockResolvedValue([row]);
+  const updateMany = vi.fn(async ({ data }) => {
+    Object.assign(row, data);
+    return { count: 1 };
+  });
+  Object.assign(ctx.deps.prisma.agentWorkbenchRecord, { updateMany });
+  const evidence = vi.spyOn(PolicyWorkflow.prototype, "ruleTaskEvidence");
+  const candidate = {
+    sourceSha256: "1".repeat(64),
+    compilerSha256: "2".repeat(64),
+    inputs: [],
+    dependencies: [],
+    cnlAssurance: "structured_complete",
+    cnl: "Policy\n    Format: rost.structured-cnl/2026-10-26.1\n\nRule sun_limit [soft]\n    Require: Sunday rounds at most 2\n",
+  };
+  const fingerprint = reviewedRuleFingerprint(candidate, ["sun_limit"])!;
+  const link = {
+    operation: "verify",
+    taskId: row.id,
+    review: "a".repeat(64),
+    ruleIds: ["sun_limit"],
+  };
+  evidence.mockResolvedValueOnce({
+    status: "pending",
+    month: "2027-01",
+    ruleIds: ["sun_limit"],
+    fingerprint,
+  });
+  expect(await handleRuleTask(ctx, link)).toMatchObject({
+    status: "rule_change_not_verified",
+  });
+  evidence.mockResolvedValueOnce({
+    status: "pending",
+    month: "2027-02",
+    ruleIds: ["some_other_rule"],
+    fingerprint,
+  });
+  expect(await handleRuleTask(ctx, link)).toMatchObject({
+    status: "rule_change_not_verified",
+  });
+  evidence.mockResolvedValueOnce({
+    status: "pending",
+    month: "2027-02",
+    ruleIds: ["sun_limit"],
+    fingerprint,
+  });
+  expect(await handleRuleTask(ctx, link)).toMatchObject({
+    status: "linked_to_checked_revision",
+    policyApprovalGranted: false,
+  });
+  expect(updateMany).toHaveBeenCalledOnce();
+  expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-02", link.review)).toBe(false);
+  expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-02", "b".repeat(64))).toBe(true);
+  expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-03", link.review)).toBe(true);
+  expect(
+    await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-02", "b".repeat(64), candidate),
+  ).toBe(false);
+  const different = { ...candidate, cnl: candidate.cnl.replace("at most 2", "at most 3") };
+  expect(
+    await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-02", "b".repeat(64), different),
+  ).toBe(true);
+});
+
+it("claims at most one correction for the recorded request across turns", async () => {
+  const { ctx, findMany, upsert } = fixture();
+  await beginRuleTurn(ctx, "march", "Add a hard weekend G rule");
+  await trackRuleResult(ctx, ctx.state.ruleTurn, "remember", {}, { ok: true });
+  const row = upsert.mock.lastCall![0].create;
+  findMany.mockResolvedValue([row]);
+  const seen = new Set<string>();
+  const createMany = vi.fn(async ({ data, skipDuplicates }) => {
+    expect(skipDuplicates).toBe(true);
+    if (seen.has(data[0].id)) return { count: 0 };
+    seen.add(data[0].id);
+    return { count: 1 };
+  });
+  Object.assign(ctx.deps.prisma.agentWorkbenchRecord, { createMany });
+  expect(await claimRuleCorrection(ctx)).toBe(true);
+  expect(await claimRuleCorrection(ctx)).toBe(false);
+  ctx.state.ruleTurn = { intent: "edit", messageId: "march", recorded: true };
+  expect(await claimRuleCorrection(ctx)).toBe(false);
+  expect(seen.size).toBe(1);
 });

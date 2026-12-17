@@ -1,4 +1,5 @@
-import type { AgentRunRequest } from "@rakazo/adapter-kit";
+import { randomUUID } from "node:crypto";
+import type { AgentRunRequest, AgentRuntimeEvent } from "@rakazo/adapter-kit";
 import { modelRoleConnectionId } from "@rakazo/contracts";
 import { BACKGROUND_HELPER_TRIGGER, isAppConnectionFollowUp, redactSecrets } from "@rakazo/core";
 import {
@@ -21,7 +22,12 @@ import {
 } from "../../native-control.js";
 import { nativeHelper } from "../../native-helper.js";
 import { policyWorkflowInstruction } from "../../policy/policy-workflow.js";
-import { beginRuleTurn, trackRuleResult } from "../../policy/rule-turn.js";
+import {
+  beginRuleTurn,
+  claimRuleCorrection,
+  ruleTaskToolName,
+  trackRuleResult,
+} from "../../policy/rule-turn.js";
 import { isStrategicInitiativeRun } from "../../routines/strategic-initiative.js";
 import { personSpeaker } from "../../runtime/context/history-speakers.js";
 import { backgroundHelpersAllowed } from "../../tasks/background-helpers.js";
@@ -41,6 +47,7 @@ import {
 import type { RunExecutorServices, RunHold } from "../lifecycle/run-attempt.js";
 import { completeRun } from "../lifecycle/run-complete.js";
 import { failRun, handoffEndedTurn, requeueRunAfterDatabaseOutage } from "../lifecycle/run-fail.js";
+import { renewRunLease } from "../lifecycle/run-lifecycle.js";
 import { searchRunTools } from "../tools/run-tool-search.js";
 import { followUpsOffered, offeredFleetTools } from "../tools/run-tool-selection.js";
 import { applyTool } from "../tools/run-tools.js";
@@ -84,16 +91,30 @@ export async function runModelTurn(
     await Promise.resolve()
       .then(() =>
         deps.prisma.run.updateMany({
-          where: { id: runId, status: "running", leaseOwner: workerId, leaseFence: fence },
+          where: {
+            id: runId,
+            status: "running",
+            leaseOwner: workerId,
+            leaseFence: fence,
+          },
           data: { promptVersion: promptVersion() },
         }),
       )
       .catch((error: unknown) => getLogger().warn("run.prompt_version_failed", { error }));
-    const runtimeEvents = deps.runtime.run(await modelTurnRequest(services, hold, turn), {
+    const request = await modelTurnRequest(services, hold, turn);
+    const runtimeContext = {
       ...context,
       signal: AbortSignal.any([context.signal, ctx.runtimeAbortController.signal]),
-    });
-    if (await consumeRunEvents(ctx, runtimeEvents)) return;
+    };
+    const events = deps.runtime.run(request, runtimeContext);
+    let completed = false;
+    async function* observeTerminal(): AsyncGenerator<AgentRuntimeEvent> {
+      for await (const event of events) {
+        if (event.type === "done") completed = true;
+        yield event;
+      }
+    }
+    if (await consumeRunEvents(ctx, observeTerminal())) return;
     if (await interruptedByShutdown()) return;
     if (typeof hold.run.checkpointGeneration === "number")
       await assertCheckpointGeneration(
@@ -102,14 +123,52 @@ export async function runModelTurn(
         hold.run.checkpointGeneration,
       );
     if (
+      completed &&
+      !runtimeContext.signal.aborted &&
+      request.tools.some(({ name }) => name === ruleTaskToolName) &&
+      !request.resumeFromCheckpoint &&
+      !request.turnCheckpoint &&
+      (await renewRunLease(deps, runId, workerId, fence)) &&
+      (await claimRuleCorrection(ctx))
+    ) {
+      const suffix = `rule-correction-${randomUUID()}.rost`;
+      const correction = policyCorrectionRequest(request, suffix);
+      state.reply.assistantTurnBreakPending = true;
+      const correctionContext = {
+        ...runtimeContext,
+        signal: AbortSignal.any([runtimeContext.signal, AbortSignal.timeout(120_000)]),
+      };
+      try {
+        if (await consumeRunEvents(ctx, deps.runtime.run(correction, correctionContext))) return;
+      } catch (error) {
+        if (
+          runtimeContext.signal.aborted ||
+          error instanceof CheckpointConflictError ||
+          error instanceof NativeAttemptLostError ||
+          isDatabaseUnavailable(error)
+        )
+          throw error;
+        // The original turn completed. A failed correction leaves the task
+        // open; it is not a provider retry or permission to start a job.
+        getLogger().warn("roster.rule_correction_unfinished", { runId });
+      }
+      if (await interruptedByShutdown()) return;
+      if (typeof hold.run.checkpointGeneration === "number")
+        await assertCheckpointGeneration(
+          deps.prisma,
+          hold.run.threadId,
+          hold.run.checkpointGeneration,
+        );
+    }
+    if (
       turn.capabilities.ownerStartedRun &&
       deps.runtime.describe().id === "codex" &&
       workbenchEnabled()
     ) {
-      await new AgentWorkbench({ prisma: deps.prisma, sandbox: deps.sandbox }).hook(
-        runId,
-        "finish-boundary",
-      );
+      await new AgentWorkbench({
+        prisma: deps.prisma,
+        sandbox: deps.sandbox,
+      }).hook(runId, "finish-boundary");
     }
     await completeRun(ctx);
   } catch (turnError) {
@@ -141,6 +200,56 @@ export async function runModelTurn(
       active: activeModel,
     });
   }
+}
+
+const correctionTools = new Set([
+  "list_files",
+  "read_file",
+  "write_file",
+  "policy_workflow",
+  ruleTaskToolName,
+]);
+
+export function policyCorrectionRequest(request: AgentRunRequest, suffix: string): AgentRunRequest {
+  return {
+    ...request,
+    policyCorrection: true,
+    nativeControl: undefined,
+    selectedSkill: undefined,
+    runHelper: undefined,
+    fallbackModels: [],
+    computerModel: undefined,
+    resolveFallbackModel: undefined,
+    resolveModel: undefined,
+    searchTools: undefined,
+    claimSteering: undefined,
+    resumeFromCheckpoint: undefined,
+    turnCheckpoint: undefined,
+    tools: request.tools.filter(({ name }) => correctionTools.has(name)),
+    prompt: [
+      request.prompt,
+      "One policy-only correction: notes were written, but no checked policy was produced. Inspect the latest owned baseline. If the meaning and input facts are clear, write a separate roster draft and request policy_workflow rule_change review. Otherwise report exactly what is missing. Do not start a solve, apply a policy, or edit the baseline.",
+      `For this pass write only a new draft named ${suffix}, in the matching case directory under workspace/.`,
+    ].join("\n\n"),
+    executeTool: async (name, args, ...rest) => {
+      const path = args.path;
+      const allowed =
+        correctionTools.has(name) &&
+        (name !== "policy_workflow" ||
+          (args.operation === "review" && args.purpose === "rule_change")) &&
+        (name !== ruleTaskToolName || args.operation === "list" || args.operation === "verify") &&
+        (name !== "write_file" ||
+          (typeof path === "string" &&
+            /^workspace\/(?:[\w.-]+\/)*[\w.-]+\.rost$/.test(path) &&
+            path.endsWith(`/${suffix}`) &&
+            !path.split("/").some((part) => part === ".." || part === ".")));
+      if (!allowed || !request.executeTool)
+        return {
+          error: "Only a separate policy draft and review are available in this pass.",
+        };
+      return request.executeTool(name, args, ...rest);
+    },
+  };
 }
 
 async function modelTurnRequest(
@@ -235,7 +344,12 @@ async function modelTurnRequest(
     workbench && nativeEnabled() ? new NativeControl(deps.prisma, deps.sandbox) : undefined;
   const nativeAttempt = { runId, leaseOwner: workerId, leaseFence: fence };
   const nativeState = await native?.view(
-    { userId: run.userId, spaceId: run.spaceId, email: "", isDeploymentOwner: false },
+    {
+      userId: run.userId,
+      spaceId: run.spaceId,
+      email: "",
+      isDeploymentOwner: false,
+    },
     bot.id,
   );
   if (workbench) await workbench.hook(runId, "private-owner");

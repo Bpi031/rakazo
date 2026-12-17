@@ -1,4 +1,4 @@
-import type { AdapterContext, AutoReviewRequest } from "@rakazo/adapter-kit";
+import type { AdapterContext, AutoReviewRequest, AutoReviewResult } from "@rakazo/adapter-kit";
 import type { connectorKindFromToolName, resolveActionApprovalForTools } from "@rakazo/core";
 import {
   applyJudgeDecision,
@@ -9,10 +9,18 @@ import {
 } from "@rakazo/core";
 import { bestEffort } from "@rakazo/logging";
 import type { AutoReviewChecker } from "../../approvals/auto-review.js";
-import { ownComputerReviewArgs, redactToolArgsForReview } from "../../approvals/auto-review.js";
+import {
+  ownComputerReviewArgs,
+  redactToolArgsForReview,
+  resolveAutoReviewChecker,
+} from "../../approvals/auto-review.js";
 import type { AutoReviewCandidate } from "../../approvals/auto-review-backups.js";
 import { reviewWithBackups } from "../../approvals/auto-review-backups.js";
 import { changedTextReviewArgs } from "../../approvals/changed-text-review-args.js";
+import {
+  invalidRosterAutoReview,
+  rosterAutoReviewAllowed,
+} from "../../approvals/roster-auto-review.js";
 import type { RunContext, RunTrust } from "../assembly/run-context.js";
 import type { ExecutorDeps } from "../executor/executor-deps.js";
 import { autoReviewCheckerProvider, includedAutoReviewChecker } from "../turn/run-auto-review.js";
@@ -34,11 +42,42 @@ export type ToolReview = {
   matchingRules: ReturnType<typeof resolveActionApprovalForTools>["matchingRules"];
   gated: boolean;
   applied: AppliedEffect | undefined;
+} & ReviewSelection;
+
+type ReviewSelection = {
   injectedReview: ExecutorDeps["autoReview"];
   checker: AutoReviewChecker | null | undefined;
   reviewSettings: Awaited<ReturnType<RunTrust["loadApprovalModel"]>> | null;
   memberChecker: boolean;
 };
+
+export async function selectAutoReview(
+  ctx: RunContext,
+  reviewable: boolean,
+): Promise<ReviewSelection> {
+  const injectedReview = reviewable ? ctx.deps.autoReview : undefined;
+  const reviewSettings = !reviewable || injectedReview ? null : await ctx.trust.loadApprovalModel();
+  const primary = reviewSettings?.primary;
+  const checker = !reviewable
+    ? undefined
+    : primary
+      ? {
+          provider: primary.provider,
+          model: primary.modelId,
+          thinkingLevel: primary.thinkingLevel,
+          credentialId: primary.credentialId,
+          creditOfferingId: primary.creditOfferingId,
+        }
+      : reviewSettings
+        ? null
+        : resolveAutoReviewChecker();
+  return {
+    injectedReview,
+    checker,
+    reviewSettings,
+    memberChecker: reviewSettings?.primarySource === "member",
+  };
+}
 
 /** Runs whose task is the product's own prompt: a new bot's intro, and the wrap-up after a call. */
 const PRODUCT_PROMPT_TRIGGERS = new Set(["created", "call_end"]);
@@ -51,9 +90,9 @@ export async function reviewToolCall(
   ctx: RunContext,
   review: ToolReview,
 ): Promise<{ reason: string | undefined; decision: "ask" | "allow" } | undefined> {
-  const { deps, run, runId, bot, thread, context } = ctx;
+  const { deps, run, runId, bot, context } = ctx;
   const { name, args, connectorKind, newSiteUrl, gated, applied } = review;
-  const { injectedReview, checker, reviewSettings, memberChecker } = review;
+  const { injectedReview, checker, reviewSettings } = review;
   if (!injectedReview && !checker && !reviewSettings?.backups.length) return;
   try {
     const delegated =
@@ -118,69 +157,7 @@ export async function reviewToolCall(
     const operationId = applied
       ? `auto-review:${runId}:${applied.effect.id}`
       : `auto-review:${runId}`;
-    const reviewContext: AdapterContext = {
-      operationId,
-      traceId: `auto-review:${runId}`,
-      spaceId: run.spaceId,
-      userId: run.userId,
-      botId: bot.id,
-      runId,
-      signal: context.signal,
-    };
-    const checkerProvider = (candidate: AutoReviewCandidate) =>
-      autoReviewCheckerProvider(
-        deps,
-        {
-          runId,
-          spaceId: run.spaceId,
-          userId: run.userId,
-          botId: bot.id,
-          threadId: thread.id,
-          operationId,
-        },
-        {
-          injectedReview,
-          memberChecker: candidate.role !== "default",
-          registerSecrets: (values) => ctx.secrets.push(...values),
-        },
-        candidate,
-      );
-    // The fallback is extra: failing to look it up must not keep the chosen checkers from running.
-    const included = injectedReview
-      ? null
-      : await bestEffort("auto_review.included_checker", includedAutoReviewChecker(deps));
-    const includedIsPrimary =
-      included &&
-      checker &&
-      !memberChecker &&
-      checker.provider === included.provider &&
-      checker.model === included.model &&
-      !checker.credentialId &&
-      !checker.creditOfferingId;
-    const judge = await reviewWithBackups(
-      [
-        ...(checker
-          ? [{ ...checker, role: memberChecker ? ("member" as const) : ("default" as const) }]
-          : injectedReview
-            ? [{ provider: "injected", model: "injected", role: "default" as const }]
-            : []),
-        ...(reviewSettings?.backups.map((choice) => ({
-          provider: choice.provider,
-          model: choice.modelId,
-          thinkingLevel: choice.thinkingLevel,
-          credentialId: choice.credentialId,
-          creditOfferingId: choice.creditOfferingId,
-          role: "backup" as const,
-        })) ?? []),
-        // A member's unusable choice falls back to the deployment's included reviewer.
-        ...(included && !includedIsPrimary ? [{ ...included, role: "default" as const }] : []),
-      ],
-      async (checker) => {
-        const provider = await checkerProvider(checker);
-        return provider.review(reviewRequest, reviewContext);
-      },
-      context.signal,
-    );
+    const judge = await judgeBoundRequest(ctx, reviewRequest, operationId, review);
     if (context.signal.aborted) return;
     const verdict = {
       reason: judge.reason,
@@ -219,6 +196,118 @@ export async function reviewToolCall(
     await auditAutoReview(ctx, name, applied, "error", reviewModel);
     return verdict;
   }
+}
+
+/** Review a server-bound proposal, without consulting a cached tool-effect verdict. */
+export async function reviewBoundRosterAction(
+  ctx: RunContext,
+  request: AutoReviewRequest,
+  proposalDigest: string,
+): Promise<AutoReviewResult> {
+  if (
+    !request.rosterRerun ||
+    invalidRosterAutoReview(request) ||
+    !/^[a-f0-9]{64}$/u.test(proposalDigest) ||
+    !ctx.source.ownerStartedRun ||
+    ctx.run.trigger !== "user" ||
+    ctx.bot.profile !== "roster" ||
+    ctx.bot.userId !== ctx.run.userId ||
+    ctx.bot.spaceId !== ctx.run.spaceId ||
+    ctx.thread.groupId ||
+    ctx.source.messagingChannelRun ||
+    ctx.context.signal.aborted
+  )
+    return { decision: "ask", model: "unavailable" };
+  if (!(await rosterAutoReviewAllowed(ctx.deps.prisma, ctx.run)))
+    return { decision: "ask", model: "unavailable" };
+  const selection = await selectAutoReview(ctx, true);
+  const verdict = await judgeBoundRequest(
+    ctx,
+    request,
+    `auto-review:${ctx.runId}:roster:${proposalDigest}`,
+    selection,
+  );
+  if (ctx.context.signal.aborted) return { decision: "error", model: "unavailable" };
+  await auditAutoReview(ctx, request.toolName, undefined, verdict.decision, verdict.model);
+  return verdict;
+}
+
+async function judgeBoundRequest(
+  ctx: RunContext,
+  reviewRequest: AutoReviewRequest,
+  operationId: string,
+  { injectedReview, checker, reviewSettings, memberChecker }: ReviewSelection,
+): Promise<AutoReviewResult> {
+  const { deps, run, runId, bot, thread, context } = ctx;
+  const reviewContext: AdapterContext = {
+    operationId,
+    traceId: `auto-review:${runId}`,
+    spaceId: run.spaceId,
+    userId: run.userId,
+    botId: bot.id,
+    runId,
+    signal: context.signal,
+  };
+  const checkerProvider = (candidate: AutoReviewCandidate) =>
+    autoReviewCheckerProvider(
+      deps,
+      {
+        runId,
+        spaceId: run.spaceId,
+        userId: run.userId,
+        botId: bot.id,
+        threadId: thread.id,
+        operationId,
+      },
+      {
+        injectedReview,
+        memberChecker: candidate.role !== "default",
+        registerSecrets: (values) => ctx.secrets.push(...values),
+      },
+      candidate,
+    );
+  // The fallback is extra: failing to look it up must not keep the chosen checkers from running.
+  const included = injectedReview
+    ? null
+    : await bestEffort("auto_review.included_checker", includedAutoReviewChecker(deps));
+  const includedIsPrimary =
+    included &&
+    checker &&
+    !memberChecker &&
+    checker.provider === included.provider &&
+    checker.model === included.model &&
+    !checker.credentialId &&
+    !checker.creditOfferingId;
+  return reviewWithBackups(
+    [
+      ...(checker
+        ? [{ ...checker, role: memberChecker ? ("member" as const) : ("default" as const) }]
+        : injectedReview
+          ? [{ provider: "injected", model: "injected", role: "default" as const }]
+          : []),
+      ...(reviewSettings?.backups.map((choice) => ({
+        provider: choice.provider,
+        model: choice.modelId,
+        thinkingLevel: choice.thinkingLevel,
+        credentialId: choice.credentialId,
+        creditOfferingId: choice.creditOfferingId,
+        role: "backup" as const,
+      })) ?? []),
+      // A member's unusable choice falls back to the deployment's included reviewer.
+      ...(included && !includedIsPrimary ? [{ ...included, role: "default" as const }] : []),
+    ],
+    async (checker) => {
+      const provider = await checkerProvider(checker);
+      if (reviewRequest.rosterRerun && !provider.describe().capabilities.rosterReruns)
+        return {
+          decision: "error",
+          model: provider.describe().id,
+          reason: "Roster review is unavailable.",
+        };
+      return provider.review(reviewRequest, reviewContext);
+    },
+    context.signal,
+  );
 }
 
 function auditAutoReview(

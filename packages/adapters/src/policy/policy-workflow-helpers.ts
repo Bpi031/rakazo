@@ -5,6 +5,7 @@ export const sourceReviewHelper = () => readManagedRuntimeAsset("policy-workflow
 export const priorityHelper = () => readManagedRuntimeAsset("policy-priority-helper.py");
 export const relaxationHelper = () => readManagedRuntimeAsset("policy-relaxation.py");
 export const amendmentHelper = () => readManagedRuntimeAsset("policy-amendment.py");
+export const rosterCalendarHelper = () => readManagedRuntimeAsset("policy-roster-calendar.py");
 
 export const helperDigest = () =>
   teamDigest({ helper: sourceReviewHelper(), library: priorityHelper() });

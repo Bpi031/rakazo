@@ -205,6 +205,34 @@ def check_proxied_codex_smoke(report, expected_version, pair):
     return report["schema"]
 
 
+def check_roster_action_smoke(report, expected_version, pair, fixture_sha256, *, guarded):
+    if (not isinstance(report, dict) or report.get("schema") != "rost/codex-roster-action-loopback/v1"
+            or report.get("status") != "passed" or report.get("version") != expected_version
+            or report.get("fixtureSha256") != fixture_sha256
+            or report.get("gatewaySha256") != pair["gateway_source_sha256"]
+            or report.get("gatewayModules") != pair["gateway_module_sha256"]
+            or type(report.get("provider_requests")) is not int or report["provider_requests"] != 3
+            or type(report.get("roster_tool_calls")) is not int or report["roster_tool_calls"] != 2
+            or any(report.get(k) is not guarded for k in ("guarded_transport", "guarded_loopback_proxy"))
+            or any(report.get(k) is not True for k in ("synthetic_tool_receipts", "read_only_roster_action_suppressed"))
+            or any(report.get(k) is not False for k in ("live_provider", "solver_started"))):
+        raise ValueError("invalid packaged roster action evidence")
+
+
+def check_owned_delivery_smoke(report):
+    if (not isinstance(report, dict) or report.get("success") is not True
+            or type(report.get("numPassedTests")) is not int or report["numPassedTests"] != 1
+            or type(report.get("numFailedTests")) is not int or report["numFailedTests"] != 0
+            or not isinstance(report.get("testResults"), list) or len(report["testResults"]) != 1):
+        raise ValueError("invalid packaged owned roster delivery evidence")
+    passed = [
+        item for result in report["testResults"] for item in result.get("assertionResults", [])
+        if item.get("status") == "passed"
+    ]
+    if len(passed) != 1 or not passed[0].get("fullName", "").endswith("(model-free)"):
+        raise ValueError("packaged roster delivery fixture was not exercised")
+
+
 def check_app_smoke(report, mode, fixture, *, workbook_sha=None):
     expected = {"schema": "rost/gateway-app-smoke/v1", "mode": mode, "passed": 8 if mode == "worker" else 1,
                 "sourceSha256": hashlib.sha256(fixture.encode("utf-8")).hexdigest(),
@@ -436,6 +464,20 @@ def build(context, out, jobs=4, timeout=7200, resume=None, minimum_free_gib=5):
         (out.resolve() / "codex-loopback-proxy-smoke.json").write_bytes(guarded_output)
         result["gateway_pair"].update(codex_proxied_smoke_sha256=hashlib.sha256(guarded_output).hexdigest(),
                                       codex_proxied_smoke_schema=guarded_schema)
+        roster_fixture_sha = sha(context / "runtime/native_protocol_smoke.py")
+        result["roster_action_smoke"] = {}
+        for mode in ("buffered", "guarded"):
+            guarded = mode == "guarded"
+            roster_output = run([*offline, "--entrypoint", "/opt/office-python/bin/python3",
+                                 result["images"]["computer"]["id"], "-B", "-I",
+                                 "/opt/team/runtime/native_protocol_smoke.py", "--codex", "/opt/codex/bin/codex",
+                                 "--roster-action-fixture", "--required-version", codex_pin[0],
+                                 *(["--guarded-fixture", "--loopback-proxy"] if guarded else [])],
+                                f"codex-roster-action-{mode}-smoke", True)
+            check_roster_action_smoke(json.loads(roster_output), codex_banner, result["gateway_pair"],
+                                      roster_fixture_sha, guarded=guarded)
+            (out.resolve() / f"codex-roster-action-{mode}-smoke.json").write_bytes(roster_output)
+            result["roster_action_smoke"][mode] = hashlib.sha256(roster_output).hexdigest()
         if preview:
             with disposable_database("gateway") as (network, database):
                 run(["docker", "exec", database, "createdb", "-U", "postgres", "rakazo_checkpoint_image"], "checkpoint-test-database")
@@ -586,6 +628,35 @@ def build(context, out, jobs=4, timeout=7200, resume=None, minimum_free_gib=5):
                  "pnpm", "--filter", "@rakazo/db", "exec", "prisma", "migrate", "deploy"], "workflow-test-migration")
             run(["docker", "run", "--rm", "--platform", "linux/amd64", "--network", "container:" + database, *workflow_env, test_app,
                  "pnpm", "exec", "tsx", workflows_fixture], "team-workflows-postgres-smoke")
+            roster_delivery_source = "packages/adapters/src/runs/executor/roster-delivery-worker.ts"
+            if (context / "rakazo" / roster_delivery_source).is_file():
+                delivery_test = "packages/adapters/src/policy/roster-launch.postgres.test.ts"
+                fixture_sha = sha(context / "rakazo" / delivery_test)
+                delivery_worker_sha = sha(context / "rakazo" / roster_delivery_source)
+                isolated = ["docker", "run", "--rm", "--platform", "linux/amd64",
+                            "--network", "container:" + database]
+                inspected = run([*isolated, "--entrypoint", "sha256sum", test_app,
+                                 "/app/" + delivery_test, "/app/" + roster_delivery_source],
+                                "owned-delivery-test-source", True).decode().splitlines()
+                if [line.split()[0] for line in inspected] != [fixture_sha, delivery_worker_sha]:
+                    raise ValueError("packaged roster delivery fixture or worker changed")
+                run(["docker", "exec", database, "createdb", "-U", "postgres", "rost_usage_smoke"],
+                    "owned-delivery-test-database")
+                owned_db = "postgresql://postgres:disposable-test-only@127.0.0.1:5432/rost_usage_smoke"
+                run([*isolated, "-e", "DATABASE_URL=" + owned_db, test_app, "pnpm",
+                     "--filter", "@rakazo/db", "exec", "prisma", "migrate", "deploy"],
+                    "owned-delivery-test-migration")
+                delivery_driver = (context / "runtime/owned_delivery_vitest_smoke.mjs").read_text(encoding="utf-8")
+                proof = run([*isolated, "--user", "0:0", "-e", "NODE_ENV=test",
+                             "-e", "ROST_USAGE_SMOKE_DATABASE_URL=" + owned_db, "--entrypoint", "node", test_app,
+                             "--input-type=module", "-e", delivery_driver],
+                            "owned-delivery-image-postgres-smoke", True)
+                check_owned_delivery_smoke(json.loads(proof))
+                (out.resolve() / "owned-delivery-postgres-smoke.json").write_bytes(proof)
+                result["owned_delivery_smoke"] = {
+                    "fixture_sha256": fixture_sha, "worker_sha256": delivery_worker_sha,
+                    "report_sha256": hashlib.sha256(proof).hexdigest(),
+                }
             if not preview:
                 isolated_app = ["docker", "run", "--rm", "--platform", "linux/amd64", "--network", "container:" + database]
                 for mode in ("manager_chat", "owner_review"):

@@ -1,5 +1,5 @@
 import { DEFAULT_CONTEXT_STRATEGY } from "@rakazo/adapter-kit";
-import { queuedProtectedInputAnswer } from "@rakazo/core";
+import { isOwnedTimedRosterRun, queuedProtectedInputAnswer } from "@rakazo/core";
 import type { ThreadEvents } from "@rakazo/db";
 import { retryWhileDatabaseUnavailable } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
@@ -36,6 +36,8 @@ import { resolveConnectedRunModel, resolveRunModel } from "../turn/run-model.js"
 import { runModelTurn } from "../turn/run-model-turn.js";
 import { wakeRun } from "../wakeups/wake-run.js";
 import type { ExecutorDeps } from "./executor-deps.js";
+import { continueOwnedRosterCard } from "./owned-roster-card-worker.js";
+import { continueRosterDelivery, ownedDraftDeliveryRoute } from "./roster-delivery-worker.js";
 
 export function createRunExecutor(executorDeps: ExecutorDeps) {
   const contextStrategy = executorDeps.contextStrategy ?? DEFAULT_CONTEXT_STRATEGY;
@@ -138,8 +140,31 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
         onRunStarted?.();
         hold.dispatchHandedOff = Boolean(onRunStarted);
         if (hold.setupFailure) throw hold.setupFailure.error;
+        // Never send delivery-only recovery through an ordinary agent turn.
+        if (await ownedDraftDeliveryRoute(hold.deps, run)) {
+          await continueRosterDelivery(hold);
+          return;
+        }
+        if (isOwnedTimedRosterRun(run)) {
+          await continueOwnedRosterCard(hold);
+          return;
+        }
         if (needsTimedRunCheck(run)) {
-          const ok = await new PolicyWorkflow(hold.deps).verifyQueuedRun(run);
+          const computer =
+            hold.deps.hasOwnedRosterBoundary &&
+            (await hold.deps.prisma.bot.findFirst({
+              where: { id: run.botId, spaceId: run.spaceId, userId: run.userId },
+              select: { computerId: true },
+            }));
+          const fenced =
+            computer?.computerId &&
+            hold.deps.hasOwnedRosterBoundary?.({
+              spaceId: run.spaceId,
+              userId: run.userId,
+              botId: run.botId,
+              computerId: computer.computerId,
+            });
+          const ok = !fenced && (await new PolicyWorkflow(hold.deps).verifyQueuedRun(run));
           if (!ok) {
             await failRunBeforeTurn(
               hold.deps,

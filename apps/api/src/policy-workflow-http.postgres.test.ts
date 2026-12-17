@@ -4,6 +4,7 @@ import {
   asSystem,
   createDb,
   createThreadEvents,
+  createThreadMessage,
   provisionMessagingIdentity,
   runAsSystem,
   runAsTenant,
@@ -11,9 +12,9 @@ import {
 import { expect, it, vi } from "vitest";
 import { rosterRunDispatch } from "./policy-workflow-http.js";
 
-it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
-  "commits one roster follow-up behind the card author without steering or leaving partial sends",
-  async () => {
+it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL).each([false, true])(
+  "commits one roster follow-up behind the card author without steering or leaving partial sends (owned: %s)",
+  async (owned) => {
     const db = createDb(process.env.DATABASE_URL!);
     const prisma = asSystem(db.prisma);
     const address = `roster-queue-${randomUUID()}@rakazo.test`;
@@ -43,6 +44,7 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
         checkpointGeneration: author.checkpointGeneration,
       };
       const enqueue = vi.fn(async () => {});
+      let qualified = owned;
       const submit = rosterRunDispatch(
         {
           prepareRosterRun: async () => ({
@@ -58,6 +60,8 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
           prisma,
           events: createThreadEvents(prisma),
           jobs: { enqueue } as unknown as Parameters<typeof rosterRunDispatch>[1]["jobs"],
+          ownedRerunReady: () => qualified,
+          ownsRosterBoundary: () => owned,
         },
       );
       const input = {
@@ -66,7 +70,10 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
         digest: "b".repeat(64),
         requestId: randomUUID(),
         minutes: 60,
-        approve: { confirmed: true as const },
+        approve: {
+          confirmed: true as const,
+          delegation: { preferredSeconds: 3600, maximumSeconds: 3600 },
+        },
       };
       const before = await prisma.message.count({ where: { threadId } });
       reviewBranch.checkpointGeneration++;
@@ -83,6 +90,13 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
       expect(responses.some((r) => r.waiting)).toBe(true);
       await expect(submit(actor, { ...input, requestId: randomUUID() })).rejects.toThrow();
       await expect(submit(actor, { ...input, minutes: 5 })).rejects.toThrow();
+      await expect(submit(actor, { ...input, approve: { confirmed: true } })).rejects.toThrow();
+      await expect(
+        submit(actor, {
+          ...input,
+          approve: { confirmed: true, delegation: { preferredSeconds: 600, maximumSeconds: 3600 } },
+        }),
+      ).rejects.toThrow();
       expect(await prisma.message.count({ where: { threadId } })).toBe(before + 1);
       expect(await prisma.run.count({ where: { threadId } })).toBe(2);
       const queued = await prisma.run.findFirstOrThrow({
@@ -90,7 +104,12 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
         include: { task: true },
       });
       expect(queued.clientNonce).toMatch(/^roster-timed:/);
-      expect(queued.task.prompt).toContain("3600 seconds total");
+      if (owned) {
+        expect(queued.clientNonce).toMatch(/:owned-v1$/u);
+        expect(queued.task.prompt).toBe(
+          "Manager requested a run through the managed roster launcher.",
+        );
+      } else expect(queued.task.prompt).toContain("3600 seconds total");
       expect(await prisma.steeringMessage.count({ where: { runId: author.id } })).toBe(0);
       const worker = new PolicyWorkflow({ prisma: db.prisma, sandbox: { execute: vi.fn() } });
       vi.spyOn(worker, "prepareRosterRun").mockResolvedValue({
@@ -105,17 +124,11 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
       await prisma.run.update({ where: { id: author.id }, data: { status: "completed" } });
       await prisma.run.update({ where: { id: queued.id }, data: { status: "running" } });
       expect(await verify()).toBe(true);
-      await prisma.message.create({
-        data: {
-          threadId,
-          branchId: queued.branchId,
-          role: "user",
-          authorUserId: userId,
-          seq:
-            (await prisma.message.aggregate({ where: { threadId }, _max: { seq: true } }))._max
-              .seq! + 1,
-          blocks: [{ kind: "text", text: "Wait" }],
-        },
+      await createThreadMessage(prisma, {
+        threadId,
+        role: "user",
+        authorUserId: userId,
+        blocks: [{ kind: "text", text: "Wait" }],
       });
       expect(await verify()).toBe(false);
       await prisma.run.update({ where: { id: queued.id }, data: { status: "failed" } });
@@ -123,6 +136,35 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
         queued: false,
         alreadyEnded: true,
       });
+      if (owned) {
+        qualified = false;
+        const messageCount = await prisma.message.count({ where: { threadId } });
+        await expect(submit(actor, { ...input, requestId: randomUUID() })).rejects.toThrow(
+          "This roster host is not accepting new runs",
+        );
+        expect(await prisma.message.count({ where: { threadId } })).toBe(messageCount);
+        await expect(submit(actor, input)).resolves.toMatchObject({
+          queued: false,
+          alreadyEnded: true,
+        });
+        qualified = true;
+      }
+      const held = await prisma.agentWorkbenchRecord.create({
+        data: {
+          ...{ spaceId, userId, botId },
+          id: randomUUID(),
+          kind: "roster_owned_launch",
+          status: "outcome_unknown",
+          digest: "c".repeat(64),
+          payload: { threadId },
+        },
+      });
+      try {
+        await expect(submit(actor, { ...input, requestId: randomUUID() })).rejects.toThrow();
+        expect(await prisma.message.count({ where: { threadId } })).toBe(before + 2);
+      } finally {
+        await prisma.agentWorkbenchRecord.delete({ where: { id: held.id } });
+      }
       expect(await prisma.run.count({ where: { threadId } })).toBe(2);
       expect(recordApproval).toHaveBeenCalledTimes(2);
       expect(enqueue).toHaveBeenCalledOnce();

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { teamDigest } from "../teams/team-policy.js";
 
 const sha = z.string().regex(/^[a-f0-9]{64}$/);
 const pin = z.object({ path: z.string(), kind: z.string().optional(), sha256: sha });
@@ -49,6 +50,18 @@ export function changedRules(snapshot: unknown) {
   return [...new Set([...before.entries.keys(), ...after.entries.keys()])]
     .filter((id) => before.entries.get(id) !== after.entries.get(id))
     .sort();
+}
+
+export function reviewedRuleFingerprint(candidate: unknown, ids: readonly string[]) {
+  const parsed = publication.safeParse(candidate);
+  const result = parsed.success ? rules(parsed.data) : undefined;
+  if (!result || !ids.length) return;
+  // Removed rules have a null value. Include the executable context and
+  // input pins: the same names do not imply the same policy in a new case.
+  return teamDigest([
+    result.scope,
+    [...ids].sort().map((id) => [id, result.entries.get(id) ?? null]),
+  ]);
 }
 
 export function sameRuleSet(actual?: string[], declared?: string[]) {

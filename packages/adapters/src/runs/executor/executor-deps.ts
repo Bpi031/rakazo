@@ -29,6 +29,11 @@ import type { UserDeviceGateway } from "../../computers/host/user-device-protoco
 import type { RemoteTransportDependencies } from "../../mcp/remote-mcp.js";
 import type { MemoryProviderResolver } from "../../memory/memory-provider-factory.js";
 import type { MessagingDelivery } from "../../messaging/messaging-delivery.js";
+import type {
+  QualifiedRosterDraftPreparation,
+  QualifiedRosterDraftVerifier,
+} from "../../policy/roster-delivery.js";
+import type { RosterRerunLauncher } from "../../policy/roster-launch.js";
 import type { CodexLiveCatalog } from "../../runtime/pi/models/pi-codex-catalog.js";
 import type { TicketChangeNotifier } from "../../tasks/ticket-changes.js";
 
@@ -100,6 +105,24 @@ export interface ExecutorDeps {
   paymentWallet?: PaymentWalletProvider | null;
   /** Optional Auto Review verifier. When omitted, the factory selects from env (llm | jev | scripted). */
   autoReview?: AutoReviewProvider;
+  /** Operator-qualified host capability. Not populated by default, including in managed runtimes. */
+  rosterReruns?: (scope: {
+    spaceId: string;
+    userId: string;
+    botId: string;
+    computerId: string;
+  }) => Pick<RosterRerunLauncher, "attest" | "start"> | undefined;
+  /** A fenced computer must not fall back to a legacy roster launch. */
+  hasOwnedRosterBoundary?: (scope: {
+    spaceId: string;
+    userId: string;
+    botId: string;
+    computerId: string;
+  }) => boolean;
+  /** Operator-qualified saved-draft decoder. Do not inject a model-authored receipt. */
+  verifyRosterDraft?: QualifiedRosterDraftVerifier;
+  /** Delivery-only preparation on an installed host. No model or solver launch authority. */
+  prepareRosterDraft?: QualifiedRosterDraftPreparation;
   /**
    * Live Codex model catalog; when present, a statically excluded Codex model
    * can still run for the OAuth account whose backend lists it.

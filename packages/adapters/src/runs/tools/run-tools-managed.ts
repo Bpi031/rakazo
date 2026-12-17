@@ -2,6 +2,7 @@ import {
   formTools,
   leadershipTools,
   nativeReadTools,
+  rosterActionToolName,
   workbenchTools,
   workflowTools,
 } from "@rakazo/contracts";
@@ -15,6 +16,7 @@ import {
   policyWorkflowTools,
 } from "../../policy/policy-workflow.js";
 import { ruleReviewTool } from "../../policy/policy-workflow.tool-definition.js";
+import { handleRuleTask, ruleTaskTool, ruleTaskToolName } from "../../policy/rule-turn.js";
 import { TeamLeadershipService } from "../../teams/team-leadership.js";
 import { observeTeamComputers } from "../../teams/team-observer.js";
 import { teamMessagingEnabled, teamTools } from "../../teams/team-policy.js";
@@ -22,17 +24,27 @@ import { TeamService } from "../../teams/team-service.js";
 import { TeamWorkflowService } from "../../teams/team-workflows.js";
 import { publishMessage } from "../assembly/run-messages.js";
 import type { ToolHandler, ToolHandlers } from "./run-tool-gate.js";
+import { handleRosterAction, rosterActionTool } from "./run-tools-roster.js";
 
 const team = [...teamTools, ...workflowTools, ...leadershipTools];
 const roster = [...priorityTools, ...policyWorkflowTools, ...reportTools];
 export const MANAGED_TOOL_NAMES: ReadonlySet<string> = new Set(
-  [...team, ...roster, ...workbenchTools, ...formTools, ...nativeReadTools].map(({ name }) => name),
+  [
+    ...team,
+    ...roster,
+    rosterActionTool,
+    ruleTaskTool,
+    ...workbenchTools,
+    ...formTools,
+    ...nativeReadTools,
+  ].map(({ name }) => name),
 );
 
 export function managedTools(input: {
   runtime: string;
   roster: boolean;
   privateRoster?: boolean;
+  rosterAction?: boolean;
   direct: boolean;
   completion: boolean;
 }) {
@@ -42,7 +54,13 @@ export function managedTools(input: {
   return [
     ...(direct && teamMessagingEnabled() ? team : []),
     ...(codex && rosterEnabled ? roster : []),
+    ...(codex && input.direct && input.privateRoster && input.rosterAction && !managerChatPolicy()
+      ? [rosterActionTool]
+      : []),
     ...(runtime === "pi" && direct && rosterEnabled && input.privateRoster ? [ruleReviewTool] : []),
+    ...(direct && rosterEnabled && input.privateRoster && (codex || runtime === "pi")
+      ? [ruleTaskTool]
+      : []),
     ...(codex && direct && workbenchEnabled() ? [...workbenchTools, ...formTools] : []),
     ...(codex && direct && workbenchEnabled() && nativeEnabled() ? nativeReadTools : []),
   ];
@@ -55,19 +73,22 @@ function owned(handler: ToolHandler): ToolHandler {
       ctx.run.userId !== ctx.bot.userId ||
       (await ctx.trust.receivedOutsideMessage())
     )
-      return call.finish({ error: "This action requires the bot owner's private chat." });
+      return call.finish({
+        error: "This action requires the bot owner's private chat.",
+      });
     return handler(ctx, call);
   };
 }
 
 export const managedToolHandlers: ToolHandlers = {
+  [rosterActionToolName]: owned(handleRosterAction),
+  [ruleTaskToolName]: owned(async (ctx, call) => call.finish(await handleRuleTask(ctx, call.args))),
   team_management: owned(async (ctx, call) =>
     call.finish(
-      await new TeamService({ ...ctx.deps, observe: observeTeamComputers }).agent(
-        ctx.runId,
-        call.effectKey,
-        call.args,
-      ),
+      await new TeamService({
+        ...ctx.deps,
+        observe: observeTeamComputers,
+      }).agent(ctx.runId, call.effectKey, call.args),
     ),
   ),
   team_workflows: owned(async (ctx, call) =>
@@ -86,11 +107,10 @@ export const managedToolHandlers: ToolHandlers = {
   ),
   workspace_control: owned(async (ctx, call) =>
     call.finish(
-      await new AgentWorkbench({ prisma: ctx.deps.prisma, sandbox: ctx.deps.sandbox }).agent(
-        ctx.runId,
-        call.effectKey,
-        call.args,
-      ),
+      await new AgentWorkbench({
+        prisma: ctx.deps.prisma,
+        sandbox: ctx.deps.sandbox,
+      }).agent(ctx.runId, call.effectKey, call.args),
     ),
   ),
   rule_priorities: owned(async (ctx, call) => {
@@ -132,12 +152,22 @@ export const managedToolHandlers: ToolHandlers = {
         call.args.operation !== "review" ||
         call.args.purpose !== "rule_change")
     )
-      return call.finish({ error: "Only private roster rule review is available." });
-    const result = await new PolicyWorkflow({ prisma: deps.prisma, sandbox: deps.sandbox }).agent(
-      run.id,
-      call.effectKey,
-      call.args,
-    );
+      return call.finish({
+        error: "Only private roster rule review is available.",
+      });
+    if (
+      call.args.operation === "review" &&
+      call.args.purpose === "rule_change" &&
+      (edit?.task?.target === "ward_allocation" || edit?.task?.target === "export")
+    )
+      return call.finish({
+        status: "wrong_executable_target",
+        solveStarted: false,
+      });
+    const result = await new PolicyWorkflow({
+      prisma: deps.prisma,
+      sandbox: deps.sandbox,
+    }).agent(run.id, call.effectKey, call.args, edit?.task);
     if (call.args.operation === "review" && call.args.purpose === "rule_change") {
       if (!edit || edit !== ctx.state.ruleTurn)
         return call.finish({

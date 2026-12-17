@@ -21,11 +21,16 @@ export const QUEUE_HOLDING_RUN_STATUSES = ACTIVE_RUN_STATUSES.filter(
 );
 export const APP_CONNECTION_FOLLOW_UP_NONCE_PREFIX = "app-connected:";
 export const ROSTER_RUN_NONCE_PREFIX = "roster-timed:";
+export const OWNED_ROSTER_RUN_SUFFIX = ":owned-v1";
 
 export function isTimedRosterRun(run: { trigger: string; clientNonce: string | null }) {
   return (
     run.trigger === "follow_up" && run.clientNonce?.startsWith(ROSTER_RUN_NONCE_PREFIX) === true
   );
+}
+
+export function isOwnedTimedRosterRun(run: { trigger: string; clientNonce: string | null }) {
+  return isTimedRosterRun(run) && run.clientNonce?.endsWith(OWNED_ROSTER_RUN_SUFFIX) === true;
 }
 
 export function isAppConnectionFollowUp(run: { trigger: string; clientNonce: string | null }) {

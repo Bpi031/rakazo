@@ -187,7 +187,9 @@ rules:
             return run([binary, *args[1:]], **kwargs)
 
         with patch.object(module.subprocess, "run", side_effect=validator):
-            self.assertEqual(module.checked_revision(proof, self.intent, status, self.root, job), "validated")
+            self.assertEqual(module.checked_revision(proof, self.intent, status, self.root, job),
+                             {"revisionEvidence": "validated",
+                              "solutionSha256": status["checked_candidate"]["solution_sha256"]})
 
     def test_path_escapes_and_symlinked_intent_never_execute_any_command(self):
         with patch.object(module.subprocess, "run") as run:

@@ -23,6 +23,7 @@ import {
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { routineRunModelPin } from "../../models/model-selection.js";
+import { readOwnedRosterWatch, recordOwnedRosterWatch } from "../../policy/roster-launch.js";
 import { protectedComputerLifecycleRefusal } from "../../providers/computer/desktop/desktop-command-guard.js";
 import { pollRostJobWatch, StaleRostWatchError } from "../../rost-job-watch.js";
 import { findPendingRoutineTick, routineTimerNonce } from "../../routines/routine-coalescing.js";
@@ -38,6 +39,7 @@ import {
   parseRoutineWatch,
   tickRoutineWatch,
 } from "../../routines/routine-watch.js";
+import { ROST_COMPLETION_PROMPT } from "../../schedule-tools.js";
 import { listAgentSkillRecords } from "../../tools/skill-tools.js";
 import type { ExecutorDeps } from "../executor/executor-deps.js";
 import { notifyRun } from "../lifecycle/run-notifications.js";
@@ -308,6 +310,28 @@ export async function wakeRoutine(deps: ExecutorDeps, routineId: string, schedul
       },
     });
     if (updated.count !== 1) return null;
+    const owned = jobWatch?.ownedLaunchId
+      ? await readOwnedRosterWatch(
+          tx,
+          {
+            spaceId: routine.spaceId,
+            botId: routine.botId,
+            userId: routine.userId,
+            threadId: thread.id,
+            branchId: branch.activeBranchId,
+            checkpointGeneration: branch.checkpointGeneration,
+          },
+          jobWatch,
+        )
+      : undefined;
+    if (
+      jobWatch?.ownedLaunchId &&
+      (!owned ||
+        owned.saved.watchId !== routine.id ||
+        owned.saved.completion ||
+        !jobWatch.wakeReason)
+    )
+      return null;
     // The claim locks the row, so the prompt and the model are the versions
     // committed when it fired; a prompt edit that lands while the tick gathers
     // its context must not pair with the newer model. Skill expansion runs on
@@ -318,7 +342,12 @@ export async function wakeRoutine(deps: ExecutorDeps, routineId: string, schedul
     });
     if (!current) return null;
     const routinePrompt =
-      expandSkillReferencesInPrompt(current.prompt, skillRecords) +
+      (owned
+        ? ROST_COMPLETION_PROMPT +
+          "\nRequested draft types: " +
+          JSON.stringify(owned.saved.intent.outputs) +
+          ". Save drafts in the owned job's exports directory. For each requested file, call attach_file with its rosterOutput type. Do not claim delivery unless the tool confirms it."
+        : expandSkillReferencesInPrompt(current.prompt, skillRecords)) +
       (jobWatch
         ? "\n\nToken-free Rost watch: " +
           JSON.stringify({
@@ -391,6 +420,12 @@ export async function wakeRoutine(deps: ExecutorDeps, routineId: string, schedul
         ...routineRunModelPin(current),
       },
     });
+    if (owned && jobWatch?.wakeReason)
+      await recordOwnedRosterWatch(tx, owned, routine.id, {
+        runId: run.id,
+        wakeReason: jobWatch.wakeReason,
+        ...(jobWatch.outcome ? { outcome: jobWatch.outcome } : {}),
+      });
     return { ...run, coalesced: false };
   });
   if (!claimed) return;

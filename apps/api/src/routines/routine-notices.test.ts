@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const adapters = vi.hoisted(() => ({
   postRoutineNotice: vi.fn(async (_deps: unknown, _input: Record<string, unknown>) => true),
+  createRostJobWatch: vi.fn(async () => ({ checkpointGeneration: 0 })),
 }));
 vi.mock("@rakazo/adapters", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@rakazo/adapters")>()),
@@ -37,7 +38,7 @@ const routine = {
   updatedAt: new Date("2026-09-01T00:00:00.000Z"),
 };
 
-function client(saved: Record<string, unknown> = routine) {
+function client(saved: Record<string, unknown> = routine, ownedLaunch = false) {
   const write = vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
     ...saved,
     ...Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined)),
@@ -45,6 +46,9 @@ function client(saved: Record<string, unknown> = routine) {
   return createRouterClient(
     createRouter({
       prisma: {
+        agentWorkbenchRecord: {
+          findFirst: vi.fn(async () => (ownedLaunch ? { id: "a".repeat(64) } : null)),
+        },
         bot: {
           findFirst: vi.fn(async () => ({
             id: "bot-1",
@@ -79,6 +83,35 @@ const lastNotice = () => adapters.postRoutineNotice.mock.calls.at(-1)![1];
 beforeEach(() => vi.clearAllMocks());
 
 describe("routine rows from the routines API", () => {
+  it("does not expose generic create, update, or deletion for an owned roster watch", async () => {
+    const id = "a".repeat(64);
+    const jobWatch = { schema: "rost/job-watch/v1", ownedLaunchId: id };
+    const protectedClient = client({ ...routine, jobWatch }, true);
+    const error = { message: "Rakazo manages this roster completion watch." };
+    await expect(protectedClient.routines.remove({ routineId: routine.id })).rejects.toMatchObject(
+      error,
+    );
+    await expect(
+      protectedClient.routines.update({ routineId: routine.id, active: false }),
+    ).rejects.toMatchObject(error);
+    await expect(
+      protectedClient.routines.create({
+        botId: "bot-1",
+        name: "Second watch",
+        prompt: "Do not create a second watch",
+        crons: ["*/5 * * * *"],
+        rostJobOut: "rost-reviewed-jobs/" + id,
+      }),
+    ).rejects.toMatchObject(error);
+    await expect(
+      client(routine, true).routines.update({
+        routineId: routine.id,
+        rostJobOut: "rost-reviewed-jobs/" + id,
+      }),
+    ).rejects.toMatchObject(error);
+    expect(adapters.postRoutineNotice).not.toHaveBeenCalled();
+  });
+
   it("create leaves a created row in the bot's chat, with the name only", async () => {
     await client().routines.create({
       botId: "bot-1",

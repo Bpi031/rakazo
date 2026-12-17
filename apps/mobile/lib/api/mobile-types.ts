@@ -173,7 +173,7 @@ export function blockText(message: MobileMessage) {
           .filter(Boolean)
           .join("\n");
       if (block.kind === "policy_review" || block.kind === "policy_approval")
-        return "Policy review. Open the original web chat to see it.";
+        return "Policy review. Open the original web chat to review the policy and manage rerun limits.";
       if (block.kind === "agent_status")
         return (block.plan ?? []).map((step) => `${step.step} (${step.status})`).join("\n");
       if (block.kind === "app") return `[app: ${block.server}]`;

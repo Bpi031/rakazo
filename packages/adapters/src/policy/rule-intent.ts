@@ -1,3 +1,6 @@
+import type { RuleTaskPayload } from "./rule-task-records.js";
+import { explicitlyNamedMonths } from "./rule-task-records.js";
+
 export function asksToResumeEdit(text: string) {
   return /^(?:please\s+)?(?:continue|resume|finish|complete|keep working on)\b.*\b(?:rule|policy|revision|draft|edit)s?\b|^(?:請|请)?(?:繼續|继续|完成).*(?:規則|规则|草稿)/iu.test(
     text.trim(),
@@ -6,7 +9,7 @@ export function asksToResumeEdit(text: string) {
 
 // This backstop flags missing evidence. It never authorizes tools or a solve.
 const scheduling =
-  /\b(?:rules?|polic(?:y|ies)|constraints?|quotas?|tier\s*[1-4]|(?:weekend|weekday|ph)[ /-]*(?:ph[ -]*)?[a-h]\b|[a-h][ -]calls?|standby|roster requirements?)\b|\.rost\b|規則|规则|限制|優先|优先|配額|配额|週末|周末|值班/iu;
+  /\b(?:rules?|polic(?:y|ies)|constraints?|quotas?|tier\s*[1-4]|(?:weekend|weekday|ph)[ /-]*(?:ph[ -]*)?[a-h]\b|[a-h][ -]calls?|standby|roster requirements?|paired ward|sunday rounds?)\b|\.rost\b|規則|规则|限制|優先|优先|配額|配额|週末|周末|值班/iu;
 const change =
   /\b(?:add|edit|modify|increase|reduce|raise|lower|change|remove|delete|update|replace|set|amend|drop|require|introduce|revise|make|ban|prohibit|allow|exclude|no more|must not|cannot|must have)\b|新增|增加|加入|更新|調整|调整|改為|改为|更改|刪除|删除|取消|禁止|不得/iu;
 const formatting =
@@ -21,11 +24,33 @@ export function stopsRuleEdit(text: string) {
 const explanation =
   /^(?:please\s+)?(?:why\b|explain\b|list\b|show\b|what\b|how (?:does|is|many)\b|解釋|解释|列出|為什麼|为什么)/iu;
 const noteOnly =
-  /\b(?:just remember|remember only|notes? only|future (?:months? )?only|for (?:next month only|future months?))\b|只(?:做)?(?:[記记][錄录]?|備註|备注)|下[個个]?月才|僅供日後/iu;
+  /\b(?:just remember|remember only|notes? only|(?:just|only) (?:make|take|save) a note)\b|只(?:做)?(?:[記记][錄录]?|備註|备注)|僅供日後/iu;
+
+// A deterministic backstop for explicit dates. Do not invent a case month
+// from today's date, file names, "next month", or earlier conversation.
+export function ruleTiming(text: string): Partial<RuleTaskPayload> {
+  if (/\bpaired ward\b/iu.test(text)) return { target: "ward_allocation" };
+  const effective = /\b(?:starting(?: from| in)?|effective(?: from| in)?|for|from)\s+(.+)/iu.exec(
+    text,
+  )?.[1];
+  if (!effective) return {};
+  const [from] = explicitlyNamedMonths(effective);
+  if (!from) return {};
+  const standing =
+    /\b(?:starting|effective from|onward|onwards|from)\b/iu.test(text) &&
+    !/\bonly\b/iu.test(effective);
+  return {
+    target: "monthly_roster",
+    from,
+    ...(standing ? {} : { through: from }),
+  };
+}
 
 export function ruleIntent(text: string) {
   const request = text.normalize("NFKC").trim();
   if (noteOnly.test(request)) return "notes";
+  if (/^(?:please\s+)?save\b.*\bfor polic(?:y|ies)\b/iu.test(request) && ruleTiming(request).from)
+    return "edit";
   // Keep "add this rule, do not change the others" distinct from a refusal
   // to edit. Do not combine an export verb with a rule in a different clause.
   const clauses = request.split(/[,;\n。；]|\.\s+|\s+(?:and|then|but)\s+/iu);
@@ -46,6 +71,8 @@ export interface RuleTurn {
   messageId: string;
   recorded?: boolean;
   draft?: boolean;
+  task?: Partial<RuleTaskPayload>;
+  caseMonth?: string;
   review?: {
     id: string;
     ruleIds: string[];

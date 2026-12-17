@@ -102,6 +102,14 @@ it("understands a single positive manager duration, never negations, ranges, or 
   ])
     expect(isRerun(text)).toBe(false);
 });
+it.each([
+  "Rerun January and give me the updated files.",
+  "Rerun January for 10 minutes this time.",
+  "\u8acb\u91cd\u8dd1\u4e00\u6708\u7684\u66f4\u8868\uff0c\u4e26\u628a\u66f4\u65b0\u7684\u4e09\u500b\u6a94\u6848\u7d66\u6211\u3002",
+])("cannot grant a natural-language rerun via the legacy shortcut: %s", (request) => {
+  expect(isRerun(request)).toBe(false);
+  expect(requestedMinutes(request)).toBeUndefined();
+});
 it("measures only unique, completed watches for the same source and compiler", () => {
   const good = reduceRostWatch(watch, observation);
   const bad = reduceRostWatch(watch, { ...observation, binding: "b".repeat(64) });
@@ -160,8 +168,8 @@ function fixture() {
       },
     },
     agentWorkbenchRecord: {
-      findFirst: async ({ where }: { where: { id?: string } }) =>
-        where.id ? prefs.get(where.id) : latest,
+      findFirst: async ({ where }: { where: { id?: string; kind?: string } }) =>
+        where.id ? prefs.get(where.id) : where.kind === "policy_owner_review" ? latest : null,
       upsert: async ({ create }: { create: { id: string } }) =>
         prefs.set(create.id, { ...create, updatedAt: new Date(1) }),
       deleteMany: async ({ where }: { where: { id: string } }) => prefs.delete(where.id),

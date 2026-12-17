@@ -22,6 +22,7 @@ import {
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { Prisma, runAsSystemInTransaction } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import { isOwnedRostWatch, OWNED_ROST_WATCH_MANAGED } from "../rost-job-watch.js";
 import {
   newRoutineEnd,
   routineEndError,
@@ -1143,6 +1144,7 @@ export async function updateScheduleFromTool(
   // An approval saw the row as it reads here; a field this call writes that moved since
   // conflicts rather than being overwritten, so the saved change is never different from the
   // one that was shown.
+  if (isOwnedRostWatch(existing.jobWatch)) return { error: OWNED_ROST_WATCH_MANAGED };
   if (input.expected?.name !== undefined && input.expected.name !== existing.name) {
     return { error: "The schedule changed while saving. Call schedule_list and try again." };
   }
@@ -1473,6 +1475,7 @@ export async function cancelScheduleFromTool(
   }
 
   // The scope is part of the delete, so the routine cannot change hands between the read and it.
+  if (isOwnedRostWatch(existing.jobWatch)) return { error: OWNED_ROST_WATCH_MANAGED };
   const { count } = await deps.prisma.routine.deleteMany({ where: { ...scope, id: existing.id } });
   if (count === 0) return { error: "Schedule not found." };
   await deps.events.publishSpaceChange?.(input.spaceId, "routines");

@@ -158,7 +158,7 @@ def checked_revision(proof, intent, status, root, directory):
     if not (directory / 'worker.log').is_file():
         raise ValueError('execution not established')
     if outcome(status) != 'candidate_needs_validation':
-        return 'applied'
+        return {'revisionEvidence': 'applied'}
     candidate = status['checked_candidate']
     solution = saved_candidate(directory, candidate)
     with tempfile.TemporaryFile() as output:
@@ -179,7 +179,15 @@ def checked_revision(proof, intent, status, root, directory):
             or receipt['policy']['source_sha256'] != proof['source']
             or receipt['solution_sha256'] != actual or candidate['solution_sha256'] != actual):
         raise ValueError('validation not bound to the saved candidate')
-    return 'validated'
+    return {'revisionEvidence': 'validated', 'solutionSha256': actual}
+
+
+def binding_for_intent(intent):
+    # Preparation can add captured inputs; bind only immutable reservation identity.
+    identity = {key: intent[key] for key in (
+        "schema", "created_utc", "created_monotonic", "policy_sha256", "rost_sha256",
+        "maximum_deadline_utc", "max_seconds", "seconds", "threads", "seed")}
+    return hashlib.sha256(json.dumps(identity, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
 def observe(relative, *, workspace=Path("/home/rakazo/workspace"), proof=None):
@@ -197,13 +205,9 @@ def observe(relative, *, workspace=Path("/home/rakazo/workspace"), proof=None):
     intent = json.loads(intent_path.read_bytes())
     if intent.get("schema") != "rost/solve-intent/v1":
         raise ValueError("unsupported intent")
-    # Preparation can add captured inputs; bind only immutable reservation identity.
-    identity = {key: intent[key] for key in (
-        "schema", "created_utc", "created_monotonic", "policy_sha256", "rost_sha256",
-        "maximum_deadline_utc", "max_seconds", "seconds", "threads", "seed")}
-    if not isinstance(identity["maximum_deadline_utc"], (float, int)):
+    if not isinstance(intent["maximum_deadline_utc"], (float, int)):
         raise ValueError("invalid deadline")
-    binding = hashlib.sha256(json.dumps(identity, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    binding = binding_for_intent(intent)
     result = subprocess.run(
         ["/opt/rost/bin/rost", "job", "status", "--out", str(directory)],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -234,10 +238,10 @@ def observe(relative, *, workspace=Path("/home/rakazo/workspace"), proof=None):
     if proof is not None:
         if proof['binding'] != binding:
             raise ValueError('job identity changed')
-        evidence['revisionEvidence'] = checked_revision(proof, intent, status, root, directory)
+        evidence.update(checked_revision(proof, intent, status, root, directory))
     if classification == 'proven_infeasible':
         verify_current_inputs(intent, root)
-    return {**evidence, "binding": binding, "deadlineUtc": identity["maximum_deadline_utc"],
+    return {**evidence, "binding": binding, "deadlineUtc": intent["maximum_deadline_utc"],
             "status": status.get("status"),
             "outcome": classification,
             **({"observedStatus": status["observed_status"]} if "observed_status" in status else {})}

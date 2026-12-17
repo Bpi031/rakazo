@@ -7,6 +7,9 @@ export type ManagedRuntimeAsset =
   | "policy-amendment.py"
   | "policy-priority-helper.py"
   | "policy-relaxation.py"
+  | "policy-roster-calendar.py"
+  | "policy-roster-native.py"
+  | "policy-roster-readback.py"
   | "policy-workflow.py"
   | "rost-job-observer.py"
   | "workbench-files.py";

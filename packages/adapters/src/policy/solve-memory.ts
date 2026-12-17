@@ -1,10 +1,15 @@
+import { randomUUID } from "node:crypto";
+import type { RosterRerunSettings } from "@rakazo/contracts";
+import { rosterCaseMonth, rosterRerunSettings } from "@rakazo/contracts";
 import { ACTIVE_RUN_STATUSES, isTimedRosterRun, ROSTER_RUN_NONCE_PREFIX } from "@rakazo/core";
-import type { PrismaClient, Run } from "@rakazo/db";
+import type { Prisma, PrismaClient, Run } from "@rakazo/db";
 import { checkpointThreadLock } from "@rakazo/db";
 import { z } from "zod";
 import { solveTiming } from "../rost-job-watch.js";
-import { teamDigest } from "../teams/team-policy.js";
+import { managerRole, teamDigest } from "../teams/team-policy.js";
+import { memberScope, TeamMembershipError } from "../teams/team-storage.js";
 import { hex, rosterMinutes } from "./policy-workflow-input.js";
+import { rosterLaunchSlotOccupied } from "./roster-launch-slot.js";
 
 type Owner = Pick<Run, "spaceId" | "userId" | "botId">;
 type Identity = Owner & { id: string; digest: string; runId: string | null; status: string };
@@ -15,6 +20,17 @@ type Rerun = Branch &
 const preference = z.strictObject({ reviewId: hex, digest: hex, minutes: rosterMinutes });
 const reservation = preference.extend({ scopeKey: hex });
 const kind = "roster_run_preference";
+const delegationKind = "roster_rerun_delegation";
+const delegationLifetimeMs = 30 * 86400_000;
+const delegationPayload = z.strictObject({
+  schema: z.literal("roster-rerun-delegation/v1"),
+  version: z.uuid(),
+  reviewId: hex,
+  reviewDigest: hex,
+  caseMonth: rosterCaseMonth,
+  settings: rosterRerunSettings,
+  expiresAt: z.iso.datetime(),
+});
 
 export function maximumMinutes() {
   const configured = process.env.ROST_MAX_RUN_MINUTES;
@@ -113,7 +129,7 @@ async function stored(db: Pick<PrismaClient, "agentWorkbenchRecord">, scope: Sco
   return { ...parsed.data, updatedAt: row.updatedAt };
 }
 
-async function latestApproval(
+export async function latestApproval(
   db: Pick<PrismaClient, "agentWorkbenchRecord">,
   scope: Scope,
   id: string,
@@ -122,9 +138,140 @@ async function latestApproval(
   const latest = await db.agentWorkbenchRecord.findFirst({
     where: { ...owner(scope), kind: "policy_owner_review" },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    select: { id: true, digest: true, status: true },
+    select: { id: true, digest: true, status: true, expiresAt: true },
   });
-  return latest?.id === id && latest.digest === digest && latest.status === "approved";
+  return (
+    latest?.id === id &&
+    latest.digest === digest &&
+    latest.status === "approved" &&
+    (!latest.expiresAt || latest.expiresAt > new Date())
+  );
+}
+
+function delegationKey(scope: Scope, reviewId: string) {
+  return teamDigest({ kind: delegationKind, scope: key(scope), reviewId });
+}
+
+export async function eligibleManager(db: Parameters<typeof memberScope>[0], scope: Owner) {
+  try {
+    return managerRole((await memberScope(db, scope.userId, scope.spaceId)).role);
+  } catch (error) {
+    if (error instanceof TeamMembershipError) return false;
+    throw error;
+  }
+}
+
+// This read is a snapshot for review, not a dispatch grant. The caller must
+// compare the version under the admission lock and recheck current authority.
+export async function readRosterRerunDelegation(
+  db: Pick<PrismaClient, "run" | "agentWorkbenchRecord" | "spaceMember" | "teamMemberControl">,
+  scope: Scope,
+  row: Identity,
+  now = new Date(),
+) {
+  const active = await reviewScope(db, row, scope.computerId);
+  if (!active || key(active.scope) !== key(scope) || row.status !== "approved") return;
+  const saved = await db.agentWorkbenchRecord.findFirst({
+    where: {
+      ...owner(scope),
+      id: delegationKey(scope, row.id),
+      kind: delegationKind,
+      status: "enabled",
+      expiresAt: { gt: now },
+    },
+    select: { payload: true, digest: true, expiresAt: true, updatedAt: true },
+  });
+  const value = delegationPayload.safeParse(saved?.payload).data;
+  if (
+    !saved ||
+    !value ||
+    teamDigest(value) !== saved.digest ||
+    value.reviewId !== row.id ||
+    value.reviewDigest !== row.digest ||
+    value.expiresAt !== saved.expiresAt?.toISOString()
+  )
+    return;
+  if (!(await eligibleManager(db, scope)) || !(await latestApproval(db, scope, row.id, row.digest)))
+    return;
+  return {
+    ...value.settings,
+    caseMonth: value.caseMonth,
+    version: value.version,
+    expiresAt: saved.expiresAt,
+    consentAt: saved.updatedAt,
+  };
+}
+
+// Only the authenticated owner-decision service may call this, after live
+// review, input and role checks. No model-facing tool writes a delegation.
+export async function writeRosterRerunDelegation(
+  tx: Prisma.TransactionClient,
+  scope: Scope,
+  row: Identity,
+  grant: { settings: RosterRerunSettings; caseMonth: string; expiresAt: Date } | null,
+) {
+  // The combined card already owns this row through sendUserMessage. Never
+  // acquire the checkpoint advisory lock after taking the thread row lock.
+  await tx.$queryRaw`SELECT id FROM threads WHERE id = ${scope.threadId} FOR UPDATE`;
+  const id = delegationKey(scope, row.id);
+  if (grant === null) {
+    await tx.agentWorkbenchRecord.updateMany({
+      where: { ...owner(scope), id, kind: delegationKind, status: "enabled" },
+      data: { status: "revoked" },
+    });
+    return;
+  }
+  const now = Date.now();
+  const expires = grant.expiresAt.getTime();
+  if (!Number.isFinite(expires) || expires <= now || expires > now + delegationLifetimeMs)
+    throw new Error("Invalid rerun delegation expiry");
+  const payload = delegationPayload.parse({
+    schema: "roster-rerun-delegation/v1",
+    version: randomUUID(),
+    reviewId: row.id,
+    reviewDigest: row.digest,
+    caseMonth: grant.caseMonth,
+    settings: grant.settings,
+    expiresAt: grant.expiresAt.toISOString(),
+  });
+  if (payload.settings.maximumSeconds > maximumMinutes() * 60)
+    throw new Error("Duration exceeds deployment limit");
+  const active = await reviewScope(tx, row, scope.computerId);
+  if (!active || key(active.scope) !== key(scope)) throw new Error("Review branch changed");
+  if (!(await eligibleManager(tx, scope))) throw new Error("Policy-owner manager role required");
+  if (!(await latestApproval(tx, scope, row.id, row.digest)))
+    throw new Error("Review is no longer current");
+  const existing = await readRosterRerunDelegation(tx, scope, { ...row, status: "approved" });
+  if (
+    existing?.expiresAt &&
+    existing.caseMonth === payload.caseMonth &&
+    existing.preferredSeconds === payload.settings.preferredSeconds &&
+    existing.maximumSeconds === payload.settings.maximumSeconds
+  )
+    return {
+      ...payload.settings,
+      caseMonth: payload.caseMonth,
+      version: existing.version,
+      expiresAt: existing.expiresAt.toISOString(),
+    };
+  const data = {
+    payload,
+    digest: teamDigest(payload),
+    expiresAt: grant.expiresAt,
+    status: "enabled",
+    runId: row.runId,
+  };
+  await tx.agentWorkbenchRecord.upsert({
+    where: { id },
+    create: { id, ...owner(scope), kind: delegationKind, ...data },
+    update: data,
+  });
+  return {
+    ...payload.settings,
+    caseMonth: payload.caseMonth,
+    version: payload.version,
+    expiresAt: payload.expiresAt,
+  };
 }
 
 export async function setRerunDefault(
@@ -242,82 +389,84 @@ export async function runHints(
   const { computerId: machine, ...filter } = scope;
   const prefix = ROSTER_RUN_NONCE_PREFIX + row.id + ":" + row.digest + ":";
   const showRerun = !caller && row.status === "approved";
-  const [saved, prior, chat, source, watches, latest, busyRun, busyWatch] = await Promise.all([
-    caller ? undefined : stored(db, scope),
-    db.run.findFirst({
-      where: {
-        ...filter,
-        trigger: "follow_up",
-        clientNonce: { startsWith: row.status === "pending" ? ROSTER_RUN_NONCE_PREFIX : prefix },
-      },
-      orderBy: { createdAt: "desc" },
-      select: { clientNonce: true, createdAt: true },
-    }),
-    lastChatRequest(db, scope, row),
-    row.status === "pending" && run.trigger === "user" && run.sourceMessageId
-      ? db.message.findFirst({
-          where: {
-            id: run.sourceMessageId,
-            threadId: scope.threadId,
-            branchId: scope.branchId,
-            role: "user",
-            authorUserId: scope.userId,
-          },
-          select: { blocks: true },
-        })
-      : null,
-    db.routine.findMany({
-      where: {
-        ...owner(scope),
-        threadId: scope.threadId,
-        checkpointGeneration: scope.checkpointGeneration,
-        AND: [
-          { jobWatch: { path: ["computerId"], equals: machine } },
-          { jobWatch: { path: ["timing", "source"], equals: candidate.sourceSha256 } },
-          ...(typeof candidate.compilerSha256 === "string"
-            ? [{ jobWatch: { path: ["timing", "compiler"], equals: candidate.compilerSha256 } }]
-            : []),
-        ],
-      },
-      orderBy: { createdAt: "desc" },
-      take: 20,
-      select: { jobWatch: true },
-    }),
-    showRerun ? latestApproval(db, scope, row.id, row.digest) : undefined,
-    showRerun
-      ? db.run.findFirst({
-          where: {
-            ...filter,
-            status: { in: [...ACTIVE_RUN_STATUSES] },
-            ...(row.runId
-              ? {
-                  NOT: {
-                    id: row.runId,
-                    status: "running",
-                    trigger: { in: ["user", "follow_up"] },
-                    OR: [
-                      { clientNonce: null },
-                      { clientNonce: { not: { startsWith: ROSTER_RUN_NONCE_PREFIX } } },
-                    ],
-                  },
-                }
-              : {}),
-          },
-          select: { id: true },
-        })
-      : null,
-    showRerun
-      ? db.routine.findFirst({
-          where: {
-            ...owner(scope),
-            threadId: scope.threadId,
-            active: true,
-            jobWatch: { path: ["schema"], equals: "rost/job-watch/v1" },
-          },
-          select: { id: true },
-        })
-      : null,
-  ]);
+  const [saved, prior, chat, source, busyOwnedJob, watches, latest, busyRun, busyWatch] =
+    await Promise.all([
+      caller ? undefined : stored(db, scope),
+      db.run.findFirst({
+        where: {
+          ...filter,
+          trigger: "follow_up",
+          clientNonce: { startsWith: row.status === "pending" ? ROSTER_RUN_NONCE_PREFIX : prefix },
+        },
+        orderBy: { createdAt: "desc" },
+        select: { clientNonce: true, createdAt: true },
+      }),
+      lastChatRequest(db, scope, row),
+      row.status === "pending" && run.trigger === "user" && run.sourceMessageId
+        ? db.message.findFirst({
+            where: {
+              id: run.sourceMessageId,
+              threadId: scope.threadId,
+              branchId: scope.branchId,
+              role: "user",
+              authorUserId: scope.userId,
+            },
+            select: { blocks: true },
+          })
+        : null,
+      showRerun ? rosterLaunchSlotOccupied(db, scope) : false,
+      db.routine.findMany({
+        where: {
+          ...owner(scope),
+          threadId: scope.threadId,
+          checkpointGeneration: scope.checkpointGeneration,
+          AND: [
+            { jobWatch: { path: ["computerId"], equals: machine } },
+            { jobWatch: { path: ["timing", "source"], equals: candidate.sourceSha256 } },
+            ...(typeof candidate.compilerSha256 === "string"
+              ? [{ jobWatch: { path: ["timing", "compiler"], equals: candidate.compilerSha256 } }]
+              : []),
+          ],
+        },
+        orderBy: { createdAt: "desc" },
+        take: 20,
+        select: { jobWatch: true },
+      }),
+      showRerun ? latestApproval(db, scope, row.id, row.digest) : undefined,
+      showRerun
+        ? db.run.findFirst({
+            where: {
+              ...filter,
+              status: { in: [...ACTIVE_RUN_STATUSES] },
+              ...(row.runId
+                ? {
+                    NOT: {
+                      id: row.runId,
+                      status: "running",
+                      trigger: { in: ["user", "follow_up"] },
+                      OR: [
+                        { clientNonce: null },
+                        { clientNonce: { not: { startsWith: ROSTER_RUN_NONCE_PREFIX } } },
+                      ],
+                    },
+                  }
+                : {}),
+            },
+            select: { id: true },
+          })
+        : null,
+      showRerun
+        ? db.routine.findFirst({
+            where: {
+              ...owner(scope),
+              threadId: scope.threadId,
+              active: true,
+              jobWatch: { path: ["schema"], equals: "rost/job-watch/v1" },
+            },
+            select: { id: true },
+          })
+        : null,
+    ]);
   const text = z
     .array(z.object({ kind: z.literal("text"), text: z.string() }))
     .length(1)
@@ -334,7 +483,7 @@ export async function runHints(
     lastMinutes,
     defaultMinutes,
     currentForReruns: latest,
-    activeRun: showRerun ? !!(busyRun || busyWatch) : undefined,
+    activeRun: showRerun ? !!(busyRun || busyWatch || busyOwnedJob) : undefined,
     ...measuredTimes(watches, candidate),
   };
 }
@@ -417,6 +566,7 @@ export async function claimChatRerun(
     )
       return;
     if (!(await latestApproval(tx, scope, reviewId, digest))) return;
+    if (await rosterLaunchSlotOccupied(tx, scope)) return;
     if (
       await tx.run.findFirst({
         where: { threadId, id: { not: run.id }, status: { in: [...ACTIVE_RUN_STATUSES] } },

@@ -6,8 +6,11 @@ import {
   createRostJobWatch,
   firstWatchCheck,
   hasRoutineEvents,
+  isOwnedRosterJobOutput,
+  isOwnedRostWatch,
   listAgentSkillRecords,
   lockOwnerComputerApproval,
+  OWNED_ROST_WATCH_MANAGED,
   ownerComputerRefusal,
   parseRoutineWatch,
   postRoutineNotice,
@@ -178,6 +181,15 @@ export function routinesRoutes(ctx: RouterContext) {
         const jobWatch = input.rostJobOut
           ? await createRostJobWatch(deps, { ...context.actor, botId: bot.id }, input.rostJobOut)
           : undefined;
+        if (
+          jobWatch &&
+          (await isOwnedRosterJobOutput(
+            deps.prisma,
+            { spaceId: context.actor.spaceId, botId: bot.id },
+            input.rostJobOut,
+          ))
+        )
+          throw new ClientError("BAD_REQUEST", OWNED_ROST_WATCH_MANAGED);
         if (input.watch) await assertRoutineWatch(input.watch, context.actor, bot);
         if (input.emailSenders) {
           await assertEmailTrigger(deps.prisma, deps.env.inboundEmailDomain, bot.id);
@@ -222,6 +234,8 @@ export function routinesRoutes(ctx: RouterContext) {
           },
         });
         if (!existing) throw new ORPCError("NOT_FOUND");
+        if (isOwnedRostWatch(existing.jobWatch))
+          throw new ClientError("BAD_REQUEST", OWNED_ROST_WATCH_MANAGED);
         // A routine runs with its owner's accounts, so only they change what it does. Anyone in
         // the Space may still turn it on or off, which keeps it theirs.
         if (existing.userId !== context.actor.userId) {
@@ -297,6 +311,15 @@ export function routinesRoutes(ctx: RouterContext) {
                   input.rostJobOut,
                   existing.threadId,
                 );
+        if (
+          input.rostJobOut &&
+          (await isOwnedRosterJobOutput(
+            deps.prisma,
+            { spaceId: context.actor.spaceId, botId: bot.id },
+            input.rostJobOut,
+          ))
+        )
+          throw new ClientError("BAD_REQUEST", OWNED_ROST_WATCH_MANAGED);
         if (input.watch) await assertRoutineWatch(input.watch, context.actor, bot);
         const watchChanged =
           input.watch !== undefined &&
@@ -560,6 +583,8 @@ export function routinesRoutes(ctx: RouterContext) {
         if (!existing) throw new IsolationError();
         if (existing.jobWatch != null && existing.userId !== context.actor.userId)
           throw new IsolationError();
+        if (isOwnedRostWatch(existing.jobWatch))
+          throw new ClientError("BAD_REQUEST", OWNED_ROST_WATCH_MANAGED);
         await deps.prisma.routine.delete({ where: { id: existing.id } });
         await deps.jobs.cancel(routineJobKey(existing.id));
         await postRoutineNotice(deps, {

@@ -542,56 +542,64 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       url: env.sandboxOptions.hostComputerUrl,
       token: env.sandboxOptions.hostComputerToken,
     });
-  const { runtime, executor, jobHandlers, messagingDelivery, teamChat, pageRevisions } =
-    createRunRuntime(runtimeEnv, connectors, {
-      checkpoints,
-      billingEnabled: modelCreditsEnabled,
-      mediaGeneration,
-      meetingWork: meetingProvider && meetings.work.bind(meetings),
-      meetingCalendarSync:
-        meetingCalendar && (({ connectionId }) => meetingCalendar.sync(connectionId)),
-      contextStrategy,
-      prisma,
-      runtime: baseRuntime,
-      pageRevisionRuntime:
-        runtimeOverride ?? (env.agentRuntime === "codex" ? baseRuntime : new PiAgentRuntime()),
-      codexCatalog,
-      sandbox,
-      memory,
-      memoryProviders,
-      home,
-      artifacts,
-      secretStore: secrets,
-      secretHttp: remoteConnectors,
-      notifications,
-      jobs,
-      events,
-      onTicketChange: ticketChanges,
-      email: botEmail,
-      // Single-process mode answers the job here; otherwise the worker does.
-      lifecycleEmail:
-        email && lifecycleEmailKinds.length > 0
-          ? createLifecycleEmailSender({
-              kinds: lifecycleEmailKinds,
-              prisma,
-              email,
-              jobs,
-              analytics,
-            })
-          : undefined,
-      messaging,
-      isMessagingInstallationActive: messagingInstallations
-        ? (id: string) => messagingInstallations.isActive(id)
+  const {
+    runtime,
+    executor,
+    jobHandlers,
+    messagingDelivery,
+    teamChat,
+    pageRevisions,
+    ownedRoster,
+    reconcileOwnedRosters,
+  } = createRunRuntime(runtimeEnv, connectors, {
+    checkpoints,
+    billingEnabled: modelCreditsEnabled,
+    mediaGeneration,
+    meetingWork: meetingProvider && meetings.work.bind(meetings),
+    meetingCalendarSync:
+      meetingCalendar && (({ connectionId }) => meetingCalendar.sync(connectionId)),
+    contextStrategy,
+    prisma,
+    runtime: baseRuntime,
+    pageRevisionRuntime:
+      runtimeOverride ?? (env.agentRuntime === "codex" ? baseRuntime : new PiAgentRuntime()),
+    codexCatalog,
+    sandbox,
+    memory,
+    memoryProviders,
+    home,
+    artifacts,
+    secretStore: secrets,
+    secretHttp: remoteConnectors,
+    notifications,
+    jobs,
+    events,
+    onTicketChange: ticketChanges,
+    email: botEmail,
+    // Single-process mode answers the job here; otherwise the worker does.
+    lifecycleEmail:
+      email && lifecycleEmailKinds.length > 0
+        ? createLifecycleEmailSender({
+            kinds: lifecycleEmailKinds,
+            prisma,
+            email,
+            jobs,
+            analytics,
+          })
         : undefined,
-      cloudAgent,
-      userDevices: botUserDevices,
-      paymentWallet,
-      web,
-      browser,
-      stoppingSignal: shutdown.signal,
-      shutdownSignal: runDrain.signal,
-      now,
-    });
+    messaging,
+    isMessagingInstallationActive: messagingInstallations
+      ? (id: string) => messagingInstallations.isActive(id)
+      : undefined,
+    cloudAgent,
+    userDevices: botUserDevices,
+    paymentWallet,
+    web,
+    browser,
+    stoppingSignal: shutdown.signal,
+    shutdownSignal: runDrain.signal,
+    now,
+  });
 
   if (inMemoryJobs) {
     await inMemoryJobs.start(jobHandlers);
@@ -611,7 +619,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
           mediaGeneration,
           billingEnabled: modelCreditsEnabled,
         },
-        {},
+        { reconcileOwnedRosters },
         { messagingDelivery, teamChat },
       )
     : undefined;
@@ -858,6 +866,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     events,
     checkpoints,
     sessionActor,
+    ownedRoster,
     emailEnabled: Boolean(email),
     verifyPassword: async (request, password) =>
       (await auth.api.verifyPassword({ body: { password }, headers: request.headers })).status ===

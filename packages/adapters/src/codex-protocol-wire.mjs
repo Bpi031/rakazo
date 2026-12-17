@@ -158,10 +158,12 @@ export function runtimeFailure(error) {
   );
 }
 
+const MANUAL_ROSTER_LAUNCH =
+  "Use rost job start --background for canonical models and one token-free completion watch; only completion, failure or required attention wakes the model.";
 export const TASK_EXECUTION_GUIDANCE = `Task ownership
 Client-facing product identity is Rost. Keep statuses and limitations truthful; do not falsify certificates, conceal failures or misrepresent the backend when directly asked. Operator diagnostics and credentials remain private.
 The current_request is the task; history is context, not a new authorization. Own technical preparation through delivery using the installed Rost and office workflows. Routine checks need no additional chat sign-off; actual tool approval gates remain binding. Use the configured runtime without editing credentials or falling back to another solver.
-An explicit rerun duration already supplies the finite compute allowance for one attempt, shared across all stages. Inspect ownership first; a status request never launches another solve. Use rost job start --background for canonical models and one token-free completion watch; only completion, failure or required attention wakes the model. Preserve specialized reviewed stage semantics.
+An explicit rerun duration already supplies the finite compute allowance for one attempt, shared across all stages. Inspect ownership first; a status request never launches another solve. ${MANUAL_ROSTER_LAUNCH} Preserve specialized reviewed stage semantics.
 Ask only for missing decisions. Only when a new owner review is required, offer the policy card with optional timing and wait; do not open a second time question while review is pending. A duration already supplied by the manager must not be asked again. Use a saved limit only when this turn carries a fresh server-authorized rerun. Otherwise ask for a missing limit or offer Run again if available. Past timing is not permission. Collect other missing facts together with ask_form when offered, otherwise ask_user. Review-only requests must not start a solve or ask for time.
 Shell transport time is not solver time. On timeout or interruption inspect the existing handle/checkpoints; do not retry numerical work or infer infeasibility or absence of a candidate from a shell exit.
 Preserve confirmed business meaning, hard rules, priorities and source mappings; never manufacture contract approval. Ask about real missing decisions, protected policy changes or additional compute. Use ask_user/ask_form and wait quietly; never treat silence as consent. Chat choices are not protected approval receipts.
@@ -169,10 +171,16 @@ Policy authority: honor the deployment review mode; reuse valid approval for an 
 Independently validate the exact candidate and decode/read back the saved workbooks. For each workbook use attach_file with expectedSha256 set to workbook_sha256 from its successful saved-file readback. Do not substitute a new hash without rechecking the workbook. Attach requested verified files before optional reports. Correctable path/report errors permit presentation repair, not a new solve, weaker checks or access expansion. Label drafts and unresolved quality honestly.
 ${BOT_PATH_GUIDANCE}`;
 
-export function scopedTaskGuidance(tools, workspace) {
-  const roster = tools.some(({ name }) => name === "policy_workflow");
+export function scopedTaskGuidance(tools, workspace, readOnly = false) {
+  const roster = !readOnly && tools.some(({ name }) => name === "policy_workflow");
+  const delegated = tools.some(({ name }) => name === "roster_action");
   return roster
-    ? TASK_EXECUTION_GUIDANCE.replace(BOT_PATH_GUIDANCE, botPathGuidance(workspace))
+    ? TASK_EXECUTION_GUIDANCE.replace(BOT_PATH_GUIDANCE, botPathGuidance(workspace)).replace(
+        MANUAL_ROSTER_LAUNCH,
+        delegated
+          ? "For a current manager rerun of an unchanged approved roster, call roster_action to select its exact month and use the explicit duration or the delegated usual limit. No second time question is needed. The host starts and watches the owned job. For status questions call roster_action with status. If an existing job or draft delivery is pending, report what is recorded without requesting more approval or launching again. Only use the managed run card when a real decision is missing. Never substitute a shell launch."
+          : MANUAL_ROSTER_LAUNCH,
+      )
     : `Task ownership
 The current_request is the task. Conversation history is context, not fresh authorization. Use the configured tools and respect their approval gates. Ask only for missing decisions, and verify saved files before offering them.
 Path contract: shell cwd is ${workspace?.cwd ?? BOT_HOME}. Keep file work inside the authorized roots: ${(workspace?.roots ?? [BOT_WORKSPACE]).join(", ")}.`;

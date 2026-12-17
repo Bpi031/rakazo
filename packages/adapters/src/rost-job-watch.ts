@@ -32,10 +32,29 @@ export const solveTiming = z.strictObject({
   elapsedSeconds: z.number().positive().max(604800),
   requestedSeconds: z.number().positive().max(604800),
 });
+export const rostJobOutcome = z.enum([
+  "running",
+  "proven_infeasible",
+  "candidate_needs_validation",
+  "technical_failure",
+  "no_candidate_unknown",
+]);
+export const OWNED_ROST_WATCH_MANAGED = "Rakazo manages this roster completion watch.";
+const ownedWatchTag = z.object({
+  schema: z.literal("rost/job-watch/v1"),
+  ownedLaunchId: z.string().regex(/^[a-f0-9]{64}$/u),
+});
+export function isOwnedRostWatch(raw: unknown) {
+  return ownedWatchTag.safeParse(raw).success;
+}
 const Observation = z
   .object({
     timing: solveTiming.optional().catch(undefined),
     revisionEvidence: z.enum(["applied", "validated"]).optional(),
+    solutionSha256: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/u)
+      .optional(),
     binding: z.string().regex(/^[a-f0-9]{64}$/),
     deadlineUtc: z.number().finite().positive(),
     status: z.enum([
@@ -51,15 +70,7 @@ const Observation = z
       "recovery_required",
     ]),
     observedStatus: z.literal("recovery_required").optional(),
-    outcome: z
-      .enum([
-        "running",
-        "proven_infeasible",
-        "candidate_needs_validation",
-        "technical_failure",
-        "no_candidate_unknown",
-      ])
-      .optional(),
+    outcome: rostJobOutcome.optional(),
   })
   .strict();
 const Watch = z
@@ -68,6 +79,10 @@ const Watch = z
     out: RostJobOut,
     computerId: z.string().min(1),
     checkpointGeneration: z.number().int().nonnegative().default(0),
+    ownedLaunchId: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/u)
+      .optional(),
     binding: Observation.shape.binding,
     deadlineUtc: Observation.shape.deadlineUtc,
     checks: z.number().int().nonnegative(),

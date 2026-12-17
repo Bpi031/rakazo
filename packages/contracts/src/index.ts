@@ -35,6 +35,7 @@ export * from "./bots/bot-secrets.js";
 export * from "./bots/bot-settings-layout.js";
 export * from "./bots/bot-template.js";
 export * from "./bots/builtin-tools.js";
+export * from "./bots/roster-action.js";
 export * from "./bots/scratchpad.js";
 export * from "./checkpoints.js";
 export * from "./clients/app-icons.js";

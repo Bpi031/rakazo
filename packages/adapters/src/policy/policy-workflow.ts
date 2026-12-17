@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { SandboxProvider } from "@rakazo/adapter-kit";
-import type { Actor } from "@rakazo/contracts";
-import { isTimedRosterRun } from "@rakazo/core";
+import type { Actor, RosterRequestedDuration, RosterRerunSettings } from "@rakazo/contracts";
+import { MIN_OWNED_ROSTER_SECONDS, rosterCaseMonth } from "@rakazo/contracts";
+import { isOwnedTimedRosterRun } from "@rakazo/core";
 import type { Prisma, PrismaClient, Run } from "@rakazo/db";
 import { readJsonColumn } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
@@ -11,24 +12,35 @@ import { readRostConflictStatus } from "../rost-conflict-status.js";
 import { managerRole, teamDigest } from "../teams/team-policy.js";
 import { memberScope } from "../teams/team-storage.js";
 import { PolicyFileRejection, policyFileRejection } from "./policy-file-rejection.js";
-import type { rosterPreferenceRequest } from "./policy-workflow-input.js";
+import type { rosterPreferenceRequest, rosterRunRequest } from "./policy-workflow-input.js";
 import {
   cwd,
   hex,
   name,
   policyWorkflowInput,
   relative,
-  rosterRunRequest,
+  rosterDelegationRequest,
+  timedRosterRequestFor,
 } from "./policy-workflow-input.js";
+import type { QualifiedRosterDraftVerifier, RosterDraftReview } from "./roster-delivery.js";
 import { rosterInstructions } from "./roster-edit.prompt.js";
-import { changedRules, sameRuleSet } from "./rule-delta.js";
+import { rosterLaunchSlotOccupied } from "./roster-launch-slot.js";
+import { changedRules, reviewedRuleFingerprint, sameRuleSet } from "./rule-delta.js";
 import type { RuleTurn } from "./rule-intent.js";
+import {
+  appliesTo,
+  hasMonthlyTasks,
+  readRuleTasks,
+  ruleTasksBlockRun,
+} from "./rule-task-records.js";
 import {
   claimChatRerun,
   maximumMinutes,
+  readRosterRerunDelegation,
   reviewScope,
   runHints,
   setRerunDefault,
+  writeRosterRerunDelegation,
 } from "./solve-memory.js";
 import { jobReport } from "./verified-job.js";
 
@@ -41,12 +53,14 @@ import {
   priorityHelper,
   relaxationDigest,
   relaxationHelper,
+  rosterCalendarHelper,
   sourceReviewHelper,
 } from "./policy-workflow-helpers.js";
 
 export {
   policyOwnerDecision,
   policyWorkflowInput,
+  rosterDelegationRequest,
   rosterPreferenceRequest,
   rosterRunRequest,
 } from "./policy-workflow-input.js";
@@ -60,7 +74,9 @@ const reviewPayload = z.looseObject({
     helperDigest: z.string(),
     computerId: z.string().nullable(),
     capture: z.looseObject({ policy: relative, workingDirectory: cwd }),
-    snapshot: z.looseObject({ candidate: z.looseObject({ sourceSha256: z.string() }) }),
+    snapshot: z.looseObject({
+      candidate: z.looseObject({ sourceSha256: z.string() }),
+    }),
     author: z.string(),
     purpose: z.string(),
     ruleIds: z.array(name).optional(),
@@ -104,12 +120,27 @@ export function policyWorkflowInstruction() {
 }
 
 export class PolicyWorkflow {
-  constructor(private deps: { prisma: PrismaClient; sandbox: Pick<SandboxProvider, "execute"> }) {}
+  constructor(
+    private deps: {
+      prisma: PrismaClient;
+      sandbox: Pick<SandboxProvider, "execute">;
+      supportsOwnedRerun?: QualifiedRosterDraftVerifier["supportsReview"];
+      ownsRosterBoundary?: (scope: Omit<RosterDraftReview, "reviewDigest">) => boolean;
+    },
+  ) {}
+  private allowsDelegation(scope: Omit<RosterDraftReview, "reviewDigest">, digest: string) {
+    return this.deps.supportsOwnedRerun?.({ ...scope, reviewDigest: digest }) ?? true;
+  }
   private async owned(actor: Actor, botId: string) {
     const scope = await memberScope(this.deps.prisma, actor.userId, actor.spaceId);
     if (!managerRole(scope.role)) throw new Error("Policy-owner manager role required");
     const bot = await this.deps.prisma.bot.findFirstOrThrow({
-      where: { id: botId, userId: actor.userId, spaceId: actor.spaceId, archivedAt: null },
+      where: {
+        id: botId,
+        userId: actor.userId,
+        spaceId: actor.spaceId,
+        archivedAt: null,
+      },
       include: { computer: true },
     });
     if (
@@ -131,11 +162,13 @@ export class PolicyWorkflow {
           ? (z.number().positive().parse(input.seconds) + 240) * 1000
           : 100_000;
     const codeSource =
-      input.operation === "capture_amendment"
-        ? amendmentHelper()
-        : operation.endsWith("_relaxation")
-          ? relaxationHelper()
-          : sourceReviewHelper();
+      operation === "capture_roster_month"
+        ? rosterCalendarHelper()
+        : input.operation === "capture_amendment"
+          ? amendmentHelper()
+          : operation.endsWith("_relaxation")
+            ? relaxationHelper()
+            : sourceReviewHelper();
     let stdout = "";
     let code: number | undefined;
     for await (const event of this.deps.sandbox.execute(
@@ -184,9 +217,14 @@ export class PolicyWorkflow {
   private async load(actor: Actor, id: string, allowHistory = false) {
     hex.parse(id);
     const row = await this.deps.prisma.agentWorkbenchRecord.findFirstOrThrow({
-      where: { id, userId: actor.userId, spaceId: actor.spaceId, kind: "policy_owner_review" },
+      where: {
+        id,
+        userId: actor.userId,
+        spaceId: actor.spaceId,
+        kind: "policy_owner_review",
+      },
     });
-    await this.owned(actor, row.botId);
+    const { bot } = await this.owned(actor, row.botId);
     const payload = storedPayload(reviewPayload, row);
     if (row.digest !== teamDigest(payload.review))
       throw new Error("Review identity/version changed");
@@ -204,10 +242,10 @@ export class PolicyWorkflow {
         : undefined;
     const current = helperCurrent && (!scoped || !!context);
     if (!current && !allowHistory) throw new Error("Review identity/version changed");
-    return { row, payload, current, context };
+    return { row, payload, current, context, bot };
   }
-  async get(actor: Actor, id: string) {
-    const { row, payload, current, context } = await this.load(actor, id, true);
+  async get(actor: Actor, id: string, includeDelegation = false) {
+    const { row, payload, current, context, bot } = await this.load(actor, id, true);
     const approvalMode = managerChatPolicy() ? "manager_chat" : "owner_review";
     if (!current)
       return {
@@ -222,8 +260,11 @@ export class PolicyWorkflow {
         policyApprovalGranted: false,
         solveStarted: false,
       };
+    const fenced = context && this.deps.ownsRosterBoundary?.(context.scope);
     const timedRunAvailable =
-      approvalMode === "owner_review" && payload.review.kind !== "relaxation";
+      approvalMode === "owner_review" &&
+      payload.review.kind !== "relaxation" &&
+      (!fenced || this.allowsDelegation(context.scope, row.digest));
     const hints =
       timedRunAvailable && ["pending", "approved"].includes(row.status)
         ? await bestEffort(
@@ -238,6 +279,18 @@ export class PolicyWorkflow {
             ),
           )
         : undefined;
+    const delegateHere =
+      includeDelegation &&
+      timedRunAvailable &&
+      context &&
+      this.allowsDelegation(context.scope, row.digest) &&
+      bot.profile === "roster" &&
+      maximumMinutes() > 0 &&
+      (row.status === "pending" || (row.status === "approved" && hints?.currentForReruns === true));
+    const grant =
+      delegateHere && row.status === "approved"
+        ? await readRosterRerunDelegation(this.deps.prisma, context.scope, row)
+        : undefined;
     return {
       id,
       botId: row.botId,
@@ -250,6 +303,20 @@ export class PolicyWorkflow {
       timedRunAvailable,
       maximumMinutes: maximumMinutes(),
       hints,
+      ...(delegateHere
+        ? {
+            rerunConsent: {
+              grant: grant
+                ? {
+                    caseMonth: grant.caseMonth,
+                    preferredSeconds: grant.preferredSeconds,
+                    maximumSeconds: grant.maximumSeconds,
+                    expiresAt: grant.expiresAt,
+                  }
+                : null,
+            },
+          }
+        : {}),
       receipt: payload.receipt ?? null,
       solveStarted: false,
     };
@@ -270,12 +337,16 @@ export class PolicyWorkflow {
     const approving = input.approve?.confirmed && current.status === "pending";
     if (!approving && (!current.policyApprovalGranted || !current.backgroundSupported))
       throw new Error("Review the current source and inputs first");
+    const grant =
+      approving && input.approve?.delegation
+        ? await this.captureRosterConsent(actor, loaded, input.approve.delegation)
+        : undefined;
     const { threadId, branchId, checkpointGeneration } = loaded.context.scope;
     return {
       reviewBranch: { threadId, branchId, checkpointGeneration },
       reviewRunId: row.runId,
       // Only a fresh send runs this callback. Replays have already committed both records.
-      recordApproval: approving ? this.decisionWriter(actor, loaded, "approve") : undefined,
+      recordApproval: approving ? this.decisionWriter(actor, loaded, "approve", grant) : undefined,
       policy: current.policy,
       workingDirectory: current.workingDirectory,
       computerId: payload.review.computerId,
@@ -302,9 +373,282 @@ export class PolicyWorkflow {
     await setRerunDefault(this.deps.prisma, current.scope, row, input.minutes);
     return { id: input.id, digest: input.digest, minutes: input.minutes };
   }
+  /** Only the authenticated browser route can write this consent, never the agent tool. */
+  async setDelegation(actor: Actor, raw: z.infer<typeof rosterDelegationRequest>) {
+    const input = rosterDelegationRequest.parse(raw);
+    const loaded = await this.load(actor, input.id);
+    const { row, payload, context, bot } = loaded;
+    if (
+      managerChatPolicy() ||
+      bot.profile !== "roster" ||
+      !context ||
+      row.botId !== input.botId ||
+      row.digest !== input.digest ||
+      row.status !== "approved" ||
+      payload.review.kind === "relaxation" ||
+      bot.computerId !== context.scope.computerId
+    )
+      throw new Error("Exact approved roster revision required");
+    if (input.settings === null) {
+      await this.deps.prisma.$transaction((tx) =>
+        writeRosterRerunDelegation(tx, context.scope, row, null),
+      );
+      return {
+        id: row.id,
+        digest: row.digest,
+        settings: null,
+        rerunConsent: { grant: null },
+      };
+    }
+    if (!this.allowsDelegation(context.scope, row.digest))
+      throw new Error("Conversational roster reruns are unavailable for this review");
+    if (!(await this.checkedStatus(actor, row.id, loaded)).policyApprovalGranted)
+      throw new Error("Review is no longer current");
+    const prepared = await this.captureRosterConsent(actor, loaded, input.settings);
+    const grant = await this.deps.prisma.$transaction((tx) =>
+      writeRosterRerunDelegation(tx, context.scope, row, prepared),
+    );
+    if (!grant) throw new Error("Roster consent not recorded");
+    return {
+      id: row.id,
+      digest: row.digest,
+      caseMonth: prepared.caseMonth,
+      settings: input.settings,
+      rerunConsent: {
+        grant: {
+          caseMonth: grant.caseMonth,
+          expiresAt: grant.expiresAt,
+          preferredSeconds: grant.preferredSeconds,
+          maximumSeconds: grant.maximumSeconds,
+        },
+      },
+    };
+  }
+  private async captureRosterConsent(
+    actor: Actor,
+    loaded: Awaited<ReturnType<PolicyWorkflow["load"]>>,
+    settings: RosterRerunSettings,
+  ) {
+    if (settings.maximumSeconds > maximumMinutes() * 60)
+      throw new Error("A finite consent within the deployment limit is required");
+    if (!loaded.context || !this.allowsDelegation(loaded.context.scope, loaded.row.digest))
+      throw new Error("Conversational roster reruns are unavailable for this review");
+    return {
+      caseMonth: await this.captureReviewedMonth(actor, loaded),
+      settings,
+      expiresAt: new Date(Date.now() + 30 * 86400_000),
+    };
+  }
+
+  private async captureReviewedMonth(
+    actor: Actor,
+    { row, payload, context, bot }: Awaited<ReturnType<PolicyWorkflow["load"]>>,
+    forTask = false,
+  ) {
+    if (
+      (!forTask && (managerChatPolicy() || !context)) ||
+      bot.profile !== "roster" ||
+      payload.review.kind === "relaxation"
+    )
+      throw new Error("An eligible native roster review is required");
+    return this.captureNativeMonth(
+      actor,
+      row.botId,
+      payload.review.capture,
+      payload.review.snapshot.candidate,
+      context?.scope.computerId ?? bot.computerId,
+    );
+  }
+
+  private async captureNativeMonth(
+    actor: Actor,
+    botId: string,
+    capture: { policy: string; workingDirectory: string },
+    candidate: unknown,
+    computerId: string | null,
+  ) {
+    const expected = z
+      .object({
+        sourceSha256: hex,
+        compilerSha256: hex,
+        inputs: z
+          .array(
+            z.object({
+              path: relative,
+              sha256: hex,
+              kind: z.string().optional(),
+            }),
+          )
+          .max(65),
+      })
+      .parse(candidate);
+    const observed = await this.execute(actor, botId, {
+      operation: "capture_roster_month",
+      policy: capture.policy,
+      workingDirectory: capture.workingDirectory,
+      expected,
+    });
+    if (!computerId || observed.computerId !== computerId)
+      throw new Error("Reviewed computer changed");
+    return rosterCaseMonth.parse(observed.value.month);
+  }
+
+  async ruleTaskEvidence(run: Run, id: string, ruleIds: string[]) {
+    const actor = {
+      userId: run.userId,
+      spaceId: run.spaceId,
+      email: "",
+      isDeploymentOwner: false,
+    };
+    const loaded = await this.load(actor, id);
+    const { row, payload } = loaded;
+    if (row.botId !== run.botId || !row.runId || payload.review.purpose !== "rule_change") return;
+    if (
+      row.runId !== run.id &&
+      !(await this.deps.prisma.run.findFirst({
+        where: {
+          id: row.runId,
+          spaceId: run.spaceId,
+          userId: run.userId,
+          botId: run.botId,
+          threadId: run.threadId,
+          branchId: run.branchId,
+          checkpointGeneration: run.checkpointGeneration,
+        },
+        select: { id: true },
+      }))
+    )
+      return;
+    const live = await this.checkedStatus(actor, id, loaded);
+    if (
+      !["pending", "checked", "approved"].includes(live.status) ||
+      !live.ruleIds?.length ||
+      !sameRuleSet(live.ruleIds, changedRules(payload.review.snapshot)) ||
+      !ruleIds.every((ruleId) => live.ruleIds?.includes(ruleId))
+    )
+      return;
+    const fingerprint = reviewedRuleFingerprint(payload.review.snapshot.candidate, ruleIds);
+    if (!fingerprint) return;
+    return {
+      month: await this.captureReviewedMonth(actor, loaded, true),
+      ruleIds: live.ruleIds,
+      status: live.status,
+      fingerprint,
+    };
+  }
+
+  private async delegatedCase(run: Run) {
+    if (
+      managerChatPolicy() ||
+      run.trigger !== "user" ||
+      !run.sourceMessageId ||
+      run.routineId ||
+      run.retryOfRunId ||
+      run.delegatedFromRunId
+    )
+      return;
+    const actor = {
+      userId: run.userId,
+      spaceId: run.spaceId,
+      email: "",
+      isDeploymentOwner: false,
+    };
+    const { bot } = await this.owned(actor, run.botId);
+    if (bot.profile !== "roster" || !bot.computerId) return;
+    const row = await this.deps.prisma.agentWorkbenchRecord.findFirst({
+      where: {
+        spaceId: run.spaceId,
+        userId: run.userId,
+        botId: run.botId,
+        kind: "policy_owner_review",
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      select: {
+        id: true,
+        digest: true,
+        runId: true,
+        status: true,
+        spaceId: true,
+        userId: true,
+        botId: true,
+      },
+    });
+    if (!row) return;
+    const scope = {
+      spaceId: run.spaceId,
+      userId: run.userId,
+      botId: run.botId,
+      threadId: run.threadId,
+      branchId: run.branchId,
+      checkpointGeneration: run.checkpointGeneration,
+      computerId: bot.computerId,
+    };
+    const grant = await readRosterRerunDelegation(this.deps.prisma, scope, row);
+    if (!grant || grant.consentAt > run.createdAt) return;
+    return { actor, scope, row, grant };
+  }
+
+  async listDelegatedMonths(
+    run: Run,
+    supportsReview: QualifiedRosterDraftVerifier["supportsReview"],
+  ) {
+    const selected = await this.delegatedCase(run);
+    return selected && supportsReview({ ...selected.scope, reviewDigest: selected.row.digest })
+      ? [selected.grant.caseMonth]
+      : [];
+  }
+
+  async prepareDelegatedRerun(run: Run, month: string, duration: RosterRequestedDuration) {
+    const selected = await this.delegatedCase(run);
+    if (!selected || selected.grant.caseMonth !== month)
+      return { status: "no_matching_delegation" } as const;
+    const { actor, scope, row, grant } = selected;
+    const seconds = duration.mode === "usual" ? grant.preferredSeconds : duration.seconds;
+    if (seconds < MIN_OWNED_ROSTER_SECONDS)
+      return {
+        status: "below_minimum",
+        minimumSeconds: MIN_OWNED_ROSTER_SECONDS,
+      } as const;
+    if (seconds > Math.min(maximumMinutes() * 60, grant.maximumSeconds))
+      return { status: "outside_limit" } as const;
+    const loaded = await this.load(actor, row.id);
+    const current = await this.checkedStatus(actor, row.id, loaded);
+    if (
+      !current.policyApprovalGranted ||
+      !current.backgroundSupported ||
+      loaded.row.digest !== row.digest ||
+      loaded.payload.review.computerId !== scope.computerId
+    )
+      return { status: "review_not_current" } as const;
+    if (
+      await ruleTasksBlockRun(
+        this.deps.prisma,
+        run,
+        month,
+        row.id,
+        loaded.payload.review.snapshot.candidate,
+      )
+    )
+      return { status: "rule_changes_pending" } as const;
+    return {
+      status: "ready",
+      scope,
+      seconds,
+      caseMonth: month,
+      reviewId: row.id,
+      reviewDigest: row.digest,
+      grantVersion: grant.version,
+      durationSource: duration.mode === "usual" ? "manager_default" : "explicit_request",
+    } as const;
+  }
   async chatRerun(run: Run) {
     if (managerChatPolicy() || run.trigger !== "user") return;
-    const actor = { userId: run.userId, spaceId: run.spaceId, email: "", isDeploymentOwner: false };
+    const actor = {
+      userId: run.userId,
+      spaceId: run.spaceId,
+      email: "",
+      isDeploymentOwner: false,
+    };
     const { bot } = await this.owned(actor, run.botId);
     if (!bot.computerId) return;
     return claimChatRerun(this.deps.prisma, run, bot.computerId, async (id, digest, minutes) => {
@@ -315,32 +659,32 @@ export class PolicyWorkflow {
         minutes,
         requestId: randomUUID(),
       });
+      if (!(await this.reviewIncludesRuleTasks(run, actor, id))) return false;
       return this.canStart(run);
     });
   }
   /** Recheck after waiting: the authoring turn could have started a job or changed the draft. */
   async verifyQueuedRun(run: Run) {
-    if (!isTimedRosterRun(run) || !run.sourceMessageId || run.retryOfRunId) return false;
-    const parts = (run.clientNonce ?? "").split(":");
-    if (parts.length !== 5) return false;
-    const [, id, digest, minutes, requestId] = parts;
-    const actor = { userId: run.userId, spaceId: run.spaceId, email: "", isDeploymentOwner: false };
+    const input = timedRosterRequestFor(run);
+    if (!input || !run.sourceMessageId || run.retryOfRunId) return false;
+    const actor = {
+      userId: run.userId,
+      spaceId: run.spaceId,
+      email: "",
+      isDeploymentOwner: false,
+    };
     try {
-      const input = rosterRunRequest.parse({
-        id,
-        digest,
-        minutes: Number(minutes),
-        requestId,
-        botId: run.botId,
-      });
       const { reviewBranch } = await this.prepareRosterRun(actor, input);
+      if (!(await this.reviewIncludesRuleTasks(run, actor, input.id))) return false;
       if (
         reviewBranch.threadId !== run.threadId ||
         reviewBranch.branchId !== run.branchId ||
         reviewBranch.checkpointGeneration !== run.checkpointGeneration
       )
         return false;
-      if (!(await this.canStart(run))) return false;
+      // The owned launcher arbitrates against competing work while holding the thread lock,
+      // and can recognize a replay of its own receipt. The legacy path still checks here.
+      if (!isOwnedTimedRosterRun(run) && !(await this.canStart(run))) return false;
       // A timed card can wait behind the turn that created it. Do not treat an
       // older launch as current after the manager has sent another instruction.
       const newest = await this.deps.prisma.message.findFirst({
@@ -376,14 +720,61 @@ export class PolicyWorkflow {
       return false;
     }
   }
+  async prepareOwnedTimedRerun(run: Run) {
+    if (!isOwnedTimedRosterRun(run) || !(await this.verifyQueuedRun(run))) return;
+    const input = timedRosterRequestFor(run);
+    if (!input) return;
+    const actor = {
+      userId: run.userId,
+      spaceId: run.spaceId,
+      email: "",
+      isDeploymentOwner: false,
+    };
+    const loaded = await this.load(actor, input.id);
+    const scope = loaded.context?.scope;
+    if (
+      !scope ||
+      loaded.row.botId !== run.botId ||
+      loaded.row.digest !== input.digest ||
+      scope.branchId !== run.branchId ||
+      scope.checkpointGeneration !== run.checkpointGeneration ||
+      scope.threadId !== run.threadId ||
+      loaded.row.status !== "approved"
+    )
+      return;
+    const seconds = input.minutes * 60;
+    const caseMonth = await this.captureReviewedMonth(actor, loaded);
+    if (
+      await ruleTasksBlockRun(
+        this.deps.prisma,
+        run,
+        caseMonth,
+        input.id,
+        loaded.payload.review.snapshot.candidate,
+      )
+    )
+      return;
+    return {
+      scope,
+      seconds,
+      caseMonth,
+      reviewId: input.id,
+      reviewDigest: input.digest,
+      cardRequestId: input.requestId,
+      durationSource: "explicit_request" as const,
+    };
+  }
   private async canStart(run: Run) {
     const { threadId, botId } = run;
+    if (await rosterLaunchSlotOccupied(this.deps.prisma, run)) return false;
     const pending = await this.deps.prisma.run.findFirst({
       where: {
         threadId,
         botId,
         id: { not: run.id },
-        status: { in: ["waiting_input", "waiting_takeover", "leased", "running"] },
+        status: {
+          in: ["waiting_input", "waiting_takeover", "leased", "running"],
+        },
       },
       select: { id: true },
     });
@@ -471,9 +862,16 @@ export class PolicyWorkflow {
     };
   }
   /** Browser-only authenticated boundary. Never offered as a model tool. */
-  async decide(actor: Actor, id: string, digest: string, decision: "approve" | "reject") {
+  async decide(
+    actor: Actor,
+    id: string,
+    digest: string,
+    decision: "approve" | "reject",
+    consent?: RosterRerunSettings,
+  ) {
     if (managerChatPolicy())
       throw new Error("Separate approval cards are disabled for this manager-chat deployment");
+    if (consent && decision !== "approve") throw new Error("Only approval can delegate reruns");
     const initial = await this.load(actor, id);
     if (initial.row.digest !== digest) throw new Error("Review digest changed");
     const live = await this.status(actor, id);
@@ -482,17 +880,35 @@ export class PolicyWorkflow {
       live.status !== (decision === "approve" ? "approved" : "rejected")
     )
       throw new Error("Review expired, stale or already decided");
-    if (live.status !== "pending") return live;
-    await this.deps.prisma.$transaction(this.decisionWriter(actor, initial, decision));
+    if (live.status !== "pending") {
+      if (consent) {
+        const existing =
+          initial.context &&
+          (await readRosterRerunDelegation(this.deps.prisma, initial.context.scope, initial.row));
+        if (
+          existing?.preferredSeconds !== consent.preferredSeconds ||
+          existing.maximumSeconds !== consent.maximumSeconds
+        )
+          throw new Error("The earlier decision did not record this consent");
+      }
+      return live;
+    }
+    const prepared = consent ? await this.captureRosterConsent(actor, initial, consent) : undefined;
+    await this.deps.prisma.$transaction(this.decisionWriter(actor, initial, decision, prepared));
     return this.status(actor, id);
   }
   private decisionWriter(
     actor: Actor,
     initial: Awaited<ReturnType<PolicyWorkflow["load"]>>,
     decision: "approve" | "reject",
+    delegation?: Awaited<ReturnType<PolicyWorkflow["captureRosterConsent"]>>,
   ) {
     const { id, digest } = initial.row;
     return async (tx: Prisma.TransactionClient) => {
+      if (delegation) {
+        if (!initial.context) throw new Error("Exact roster branch required");
+        await tx.$queryRaw`SELECT id FROM threads WHERE id = ${initial.context.scope.threadId} FOR UPDATE`;
+      }
       const { scope } = await this.owned(actor, initial.row.botId);
       const receipt = {
         schema: "rakazo/policy-owner-receipt/v1",
@@ -529,6 +945,8 @@ export class PolicyWorkflow {
         },
       });
       if (changed.count !== 1) throw new Error("Review changed; refresh");
+      if (delegation && initial.context)
+        await writeRosterRerunDelegation(tx, initial.context.scope, initial.row, delegation);
       await tx.teamAudit.create({
         data: {
           organizationId: scope.organizationId,
@@ -603,7 +1021,12 @@ export class PolicyWorkflow {
     };
   }
   async turnStatus(run: Run, id: string, jobOut?: string, expected?: RuleTurn["review"]) {
-    const actor = { userId: run.userId, spaceId: run.spaceId, email: "", isDeploymentOwner: false };
+    const actor = {
+      userId: run.userId,
+      spaceId: run.spaceId,
+      email: "",
+      isDeploymentOwner: false,
+    };
     const loaded = await this.load(actor, id);
     const { row, payload } = loaded;
     if (row.botId !== run.botId) throw new Error("Exact owned policy required");
@@ -653,16 +1076,36 @@ export class PolicyWorkflow {
     return { ...live, ...report };
   }
 
-  async agent(runId: string, effectKey: string, raw: unknown) {
+  private async reviewIncludesRuleTasks(run: Run, actor: Actor, id: string) {
+    const tasks = await readRuleTasks(this.deps.prisma, run);
+    if (tasks.incomplete) return false;
+    if (!hasMonthlyTasks(tasks)) return true;
+    const loaded = await this.load(actor, id);
+    const month = await this.captureReviewedMonth(actor, loaded, true);
+    return !(await ruleTasksBlockRun(
+      this.deps.prisma,
+      run,
+      month,
+      id,
+      loaded.payload.review.snapshot.candidate,
+    ));
+  }
+
+  async agent(runId: string, effectKey: string, raw: unknown, task?: RuleTurn["task"]) {
     try {
-      return await this.agentOperation(runId, effectKey, raw);
+      return await this.agentOperation(runId, effectKey, raw, task);
     } catch (error) {
       if (error instanceof PolicyFileRejection) return error.agentResult();
       throw error;
     }
   }
 
-  private async agentOperation(runId: string, effectKey: string, raw: unknown) {
+  private async agentOperation(
+    runId: string,
+    effectKey: string,
+    raw: unknown,
+    task?: RuleTurn["task"],
+  ) {
     const parsed = policyWorkflowInput.safeParse(raw);
     if (!parsed.success)
       return {
@@ -672,9 +1115,16 @@ export class PolicyWorkflow {
           "Review needs baseline/candidate paths, both working directories, purpose and reason. Diagnose needs an explicit 1-300 second allowance. Status needs the review ID; conflict_status is read-only and takes no other fields. Follow the deployment approval mode; invalid arguments do not authorize a retry or another solve.",
       };
     const input = parsed.data;
-    const run = await this.deps.prisma.run.findUniqueOrThrow({ where: { id: runId } });
+    const run = await this.deps.prisma.run.findUniqueOrThrow({
+      where: { id: runId },
+    });
     if (run.status !== "running") throw new Error("Live owned turn required");
-    const actor = { userId: run.userId, spaceId: run.spaceId, email: "", isDeploymentOwner: false };
+    const actor = {
+      userId: run.userId,
+      spaceId: run.spaceId,
+      email: "",
+      isDeploymentOwner: false,
+    };
     await this.owned(actor, run.botId);
     if (input.operation === "conflict_status") return readRostConflictStatus(this.deps, run);
     if (input.operation === "status") return this.turnStatus(run, input.id, input.jobOut);
@@ -706,6 +1156,13 @@ export class PolicyWorkflow {
           managerChatPolicy() && live.status === "checked" && payload.review.managerRequest;
         if (!checked && (live.status !== "approved" || payload.receipt?.decision !== "approve"))
           throw new Error("Manager decision required");
+        if (!(await this.reviewIncludesRuleTasks(run, actor, input.id)))
+          return {
+            ...live,
+            status: "rule_changes_pending",
+            adopted: false,
+            backgroundSupported: false,
+          };
         // Source revisions are already separate drafts. Adoption never overwrites a baseline or active job.
         return {
           ...live,
@@ -869,7 +1326,11 @@ export class PolicyWorkflow {
         proposal: input.proposal,
         kind: "relaxation_review",
       });
-      if (await this.deps.prisma.agentWorkbenchRecord.findUnique({ where: { id: claimId } }))
+      if (
+        await this.deps.prisma.agentWorkbenchRecord.findUnique({
+          where: { id: claimId },
+        })
+      )
         return {
           status: "already_attempted",
           action: "Inspect existing review evidence; never automatically repeat numerical review.",
@@ -963,7 +1424,9 @@ export class PolicyWorkflow {
     }
     if (input.operation === "diagnose") {
       // Claim before invoking native work. A lost response is not permission to rerun.
-      const existing = await this.deps.prisma.agentWorkbenchRecord.findUnique({ where: { id } });
+      const existing = await this.deps.prisma.agentWorkbenchRecord.findUnique({
+        where: { id },
+      });
       if (existing) {
         if (
           existing.userId !== run.userId ||
@@ -1012,7 +1475,11 @@ export class PolicyWorkflow {
       }
       await this.deps.prisma.agentWorkbenchRecord.updateMany({
         where: { id, status: "running" },
-        data: { status: "completed", payload: json(value), digest: teamDigest(value) },
+        data: {
+          status: "completed",
+          payload: json(value),
+          digest: teamDigest(value),
+        },
       });
       const { snapshot: _snapshot, ...summary } = value;
       return {
@@ -1031,7 +1498,9 @@ export class PolicyWorkflow {
       policy: input.policy,
       workingDirectory: input.workingDirectory,
     };
-    const existing = await this.deps.prisma.agentWorkbenchRecord.findUnique({ where: { id } });
+    const existing = await this.deps.prisma.agentWorkbenchRecord.findUnique({
+      where: { id },
+    });
     if (existing) {
       const {
         row,
@@ -1049,9 +1518,28 @@ export class PolicyWorkflow {
           solveStarted: false,
           policyApprovalGranted: false,
         };
+      if (task?.target === "monthly_roster" && task.from) {
+        const month = await this.captureReviewedMonth(actor, await this.load(actor, id), true);
+        if (!appliesTo(task, month))
+          return {
+            status: "outside_rule_effective_month",
+            solveStarted: false,
+          };
+      }
       return { ...(await this.status(actor, id)), reusedReview: true };
     }
     const { value: snapshot, computerId } = await this.execute(actor, run.botId, capture);
+    if (task?.target === "monthly_roster" && task.from) {
+      const month = await this.captureNativeMonth(
+        actor,
+        run.botId,
+        capture,
+        snapshot.candidate,
+        computerId,
+      );
+      if (!appliesTo(task, month))
+        return { status: "outside_rule_effective_month", solveStarted: false };
+    }
     const ruleIds = input.purpose === "rule_change" ? changedRules(snapshot) : undefined;
     if (input.purpose === "rule_change" && !sameRuleSet(ruleIds, input.ruleIds)) {
       return {
@@ -1107,7 +1595,12 @@ export class PolicyWorkflow {
   }
   private async sourceReview(
     actor: Actor,
-    run: { id: string; botId: string; threadId: string | null; sourceMessageId?: string | null },
+    run: {
+      id: string;
+      botId: string;
+      threadId: string | null;
+      sourceMessageId?: string | null;
+    },
     id: string,
     capture: { policy: string; workingDirectory: string } & Data,
     snapshot: Data,
@@ -1126,7 +1619,11 @@ export class PolicyWorkflow {
           id: run.sourceMessageId,
           threadId: run.threadId,
           role: "user",
-          thread: { userId: actor.userId, spaceId: actor.spaceId, botId: run.botId },
+          thread: {
+            userId: actor.userId,
+            spaceId: actor.spaceId,
+            botId: run.botId,
+          },
         },
         select: { id: true },
       });
@@ -1144,7 +1641,10 @@ export class PolicyWorkflow {
         botId: run.botId,
         kind: "policy_owner_review",
         status: { in: chat ? ["checked"] : ["approved", "pending"] },
-        payload: { path: ["review", "capture", "policy"], equals: capture.policy },
+        payload: {
+          path: ["review", "capture", "policy"],
+          equals: capture.policy,
+        },
       },
       orderBy: { createdAt: "desc" },
       take: 100,
@@ -1164,7 +1664,11 @@ export class PolicyWorkflow {
       if (!loaded.current) continue;
       const live = await this.checkedStatus(actor, row.id, loaded);
       if ((chat ? ["checked"] : ["approved", "pending"]).includes(live.status))
-        return { ...live, reusedApproval: live.status === "approved", reusedReview: true };
+        return {
+          ...live,
+          reusedApproval: live.status === "approved",
+          reusedReview: true,
+        };
       if (live.status === "stale" || live.status === "verification_unavailable") return live;
     }
     const review = {

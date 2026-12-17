@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import {
   isSandboxProviderOutage,
   SandboxFileTooLargeError,
   SecretStoreUnavailableError,
 } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
-import { ATTACHMENT_MAX_BYTES, attachmentSizeLabel } from "@rakazo/contracts";
+import { ATTACHMENT_MAX_BYTES, attachmentSizeLabel, rosterDraftKind } from "@rakazo/contracts";
 import {
   inferAttachmentMimeType,
   isBackgroundRunTrigger,
@@ -23,6 +24,16 @@ import type { MediaSource, ResolvedMediaSource } from "../../media/media-sources
 import { mediaVideoProviderForSource, readMediaJobSource } from "../../media/media-sources.js";
 import { hostedMediaPrice } from "../../media/media-usage.js";
 import { mediaDelivery, scheduleMediaPoll } from "../../media/media-video-poll.js";
+import {
+  existingRosterDraft,
+  isOwnedDraftPath,
+  isRosterDeliveryResume,
+  ownedRosterDeliveryId,
+  readRosterDelivery,
+  rosterReadbackReceipt,
+} from "../../policy/roster-delivery.js";
+import { recordDeliveredRosterDraft } from "../../policy/roster-launch.js";
+import { checkedJobEvidence } from "../../policy/verified-job.js";
 import { attachWorkspaceFileToThread } from "../../storage/thread-artifacts.js";
 import type { RunWorkspace } from "../../tools/workspace-file-tools.js";
 import {
@@ -163,6 +174,148 @@ async function generateMedia(ctx: RunContext, call: ToolCall) {
   return call.finish(await callMediaTool(ctx, call));
 }
 
+class RosterDraftAlreadyAttached extends Error {
+  constructor(readonly artifactId: string) {
+    super("The requested draft has already been attached.");
+  }
+}
+
+type DraftFileContext = Pick<RunContext, "deps" | "run" | "context"> & {
+  computer: Pick<RunContext["computer"], "mode" | "get">;
+  bot: Pick<RunContext["bot"], "id">;
+  thread: Pick<RunContext["thread"], "id">;
+  source: Pick<RunContext["source"], "conversationThreadId">;
+};
+type FileCall = Pick<ToolCall, "name" | "executionId">;
+type DraftFileCall = FileCall & Pick<ToolCall, "args">;
+
+export async function attachOwnedRosterDraft(
+  ctx: DraftFileContext,
+  call: DraftFileCall,
+  id: string,
+  expectedSolutionSha256?: string,
+) {
+  const { deps, run } = ctx;
+  const unavailable = {
+    error: "The saved roster draft could not be verified. No new file was attached.",
+  };
+  const stale = { error: "This roster delivery is no longer current. Check the latest request." };
+  const kind = rosterDraftKind.safeParse(call.args.rosterOutput).data;
+  const lease = runLeaseFor(deps, run.id);
+  if (
+    !kind ||
+    !lease ||
+    !deps.verifyRosterDraft ||
+    ctx.computer.mode !== "dedicated" ||
+    ctx.thread.id !== run.threadId ||
+    (ctx.source.conversationThreadId && ctx.source.conversationThreadId !== run.threadId)
+  )
+    return unavailable;
+  try {
+    const pending = await readRosterDelivery(deps.prisma, run, lease, id);
+    if (!pending || !pending.claim.saved.intent.outputs.includes(kind)) return stale;
+    const prior = await existingRosterDraft(deps.prisma, run, pending, kind);
+    if (prior && expectedSolutionSha256 && prior.solutionSha256 !== expectedSolutionSha256)
+      return unavailable;
+    if (prior) return { ok: true, artifactId: prior.artifactId, reused: true };
+
+    const filePath = String(call.args.path ?? "");
+    const { out, binding, computerId } = pending.watch;
+    if (!isOwnedDraftPath(out, filePath, kind)) return unavailable;
+    const candidate = await checkedJobEvidence(deps, run, out, computerId, pending.candidate);
+    if (
+      candidate?.revisionEvidence !== "validated" ||
+      !candidate.solutionSha256 ||
+      (expectedSolutionSha256 && candidate.solutionSha256 !== expectedSolutionSha256) ||
+      (pending.claim.saved.deliveryResume &&
+        pending.claim.saved.deliveryResume.solutionSha256 !== candidate.solutionSha256) ||
+      pending.claim.saved.drafts?.some((draft) => draft.solutionSha256 !== candidate.solutionSha256)
+    )
+      return unavailable;
+    const { caseMonth, reviewDigest } = pending.claim.saved.intent;
+    const proof = rosterReadbackReceipt.safeParse(
+      await deps.verifyRosterDraft(
+        {
+          kind,
+          binding,
+          reviewDigest,
+          solutionSha256: candidate.solutionSha256,
+          computerId,
+          caseMonth,
+          out,
+          filePath,
+        },
+        ctx.context,
+      ),
+    ).data;
+    if (
+      !proof ||
+      proof.kind !== kind ||
+      proof.binding !== binding ||
+      proof.reviewDigest !== reviewDigest ||
+      proof.solutionSha256 !== candidate.solutionSha256 ||
+      (call.args.expectedSha256 !== undefined && call.args.expectedSha256 !== proof.sha256)
+    )
+      return unavailable;
+    const read = await readWorkspaceFile(ctx, call, filePath);
+    if ("error" in read || createHash("sha256").update(read.bytes).digest("hex") !== proof.sha256)
+      return unavailable;
+
+    let committed: Awaited<ReturnType<typeof persistMessageInTransaction>> | undefined;
+    const saved = await saveWorkspaceFile(
+      ctx,
+      call,
+      filePath,
+      read.bytes,
+      { botId: run.botId },
+      {
+        expectedSha256: proof.sha256,
+      },
+      async (tx, artifact) => {
+        ctx.context.signal.throwIfAborted();
+        const current = await readRosterDelivery(tx, run, lease, id);
+        if (
+          !current ||
+          current.watch.binding !== proof.binding ||
+          current.claim.saved.intent.reviewDigest !== proof.reviewDigest
+        )
+          throw new Error("Stale roster delivery.");
+        const existing = await existingRosterDraft(tx, run, current, kind);
+        if (existing) throw new RosterDraftAlreadyAttached(existing.artifactId);
+        committed = await persistMessageInTransaction(
+          tx,
+          run,
+          "bot",
+          [messageBlockForArtifact(artifact)],
+          undefined,
+          undefined,
+          false,
+          lease,
+        );
+        await recordDeliveredRosterDraft(tx, current.claim, {
+          kind,
+          artifactId: artifact.id,
+          messageId: committed.message.id,
+          solutionSha256: proof.solutionSha256,
+          sha256: proof.sha256,
+        });
+      },
+    );
+    if (committed)
+      await deps.events
+        .notify(run.threadId, committed.eventSeq, committed.firstResponseRunId)
+        .catch(() =>
+          getLogger().warn("Roster draft committed; the realtime signal was unavailable"),
+        );
+    return { ok: true, artifactId: saved.artifactId };
+  } catch (error) {
+    if (error instanceof RosterDraftAlreadyAttached)
+      return { ok: true, artifactId: error.artifactId, reused: true };
+    ctx.context.signal.throwIfAborted();
+    return unavailable;
+  }
+}
+
 /** Workspace files, attachments, plots and generated media. */
 export const fileTools: ToolHandlers = {
   async list_files(ctx, call) {
@@ -214,6 +367,10 @@ export const fileTools: ToolHandlers = {
   },
   async attach_file(ctx, call) {
     const { deps, run, bot } = ctx;
+    const owned = await ownedRosterDeliveryId(deps.prisma, run);
+    if (owned) return call.finish(await attachOwnedRosterDraft(ctx, call, owned));
+    if (isRosterDeliveryResume(run) || call.args.rosterOutput !== undefined)
+      return call.finish({ error: "There is no owned roster delivery for this turn." });
     const filePath = String(call.args.path ?? "");
     const fail = async (error: string) => {
       await recordComputerAction(ctx, call, "attach_file", filePath, { error });
@@ -275,8 +432,8 @@ export const fileTools: ToolHandlers = {
 
 /** Read a file from this bot's computer that can become an attachment, without saving it. */
 export async function readWorkspaceFile(
-  ctx: RunContext,
-  call: ToolCall,
+  ctx: Pick<DraftFileContext, "deps" | "bot" | "context" | "computer">,
+  call: Pick<FileCall, "name">,
   filePath: string,
 ): Promise<{ error: string } | { bytes: Uint8Array }> {
   const { deps, bot, context } = ctx;
@@ -310,8 +467,8 @@ export async function readWorkspaceFile(
  * a bot's own chat, or a group's.
  */
 export async function saveWorkspaceFile(
-  ctx: RunContext,
-  call: ToolCall,
+  ctx: Pick<DraftFileContext, "deps" | "run">,
+  call: Pick<FileCall, "executionId">,
   filePath: string,
   bytes: Uint8Array,
   owner: { botId: string; groupId?: string },

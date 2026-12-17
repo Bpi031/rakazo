@@ -31,7 +31,8 @@ def gateway_sources():
 
 
 def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarded_fixture=False, loopback_proxy=False,
-          proxy_factory=None, gateway_port=0, wire_error_checks=False):
+          proxy_factory=None, gateway_port=0, wire_error_checks=False, roster_action_fixture=False,
+          required_version=None):
     if guarded_fixture and server_compaction_fixture:
         raise ValueError('the initial guarded fixture does not qualify compaction')
     if (loopback_proxy or proxy_factory or wire_error_checks) and not guarded_fixture:
@@ -40,6 +41,8 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
         raise ValueError('select exactly one fixture proxy')
     if gateway_port and proxy_factory is None:
         raise ValueError('a fixed gateway port requires an explicit proxy fixture')
+    if roster_action_fixture and (source_first or server_compaction_fixture or wire_error_checks):
+        raise ValueError('roster action has its own bounded tool fixture')
     requests=[]
     rejection=None
     skill_sha256=None
@@ -48,6 +51,28 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
     early_text='Offline guarded text before terminal'
     private_item={'id':'rs_offline','type':'reasoning','summary':[],
                   'encrypted_content':'offline-private-provider-fixture'}
+    roster_tool = 'rakazo__roster_action'
+    roster_request = 'Rerun January and send the draft call list, please.'
+    roster_calls = [
+        ({'operation': 'list_reruns'}, {'months': ['2027-01'], 'solveStarted': False}),
+        ({'operation': 'request_rerun', 'case': '2027-01',
+          'duration': {'mode': 'usual'}, 'outputs': ['call_list_draft']},
+         {'status': 'watching', 'seconds': 3600, 'solveStarted': True}),
+    ]
+    roster_tool_schema = {
+        'type': 'object', 'required': ['operation'], 'additionalProperties': False,
+        'properties': {'operation': {'enum': ['list_reruns', 'request_rerun']},
+                       'case': {'type': 'string'}, 'duration': {'type': 'object'},
+                       'outputs': {'type': 'array', 'items': {'type': 'string'}}},
+    }
+    lane = 'execute' if roster_action_fixture else 'plan'
+    if roster_action_fixture:
+        catalog = {'tools': [{'type': 'function', 'name': roster_tool,
+                              'parameters': roster_tool_schema}]}
+        for readonly_lane in ('plan', 'helper'):
+            _, offered = gateway.native_tools(catalog, {'nativeLane': readonly_lane})
+            if roster_tool in offered:
+                raise ValueError('read-only lane exposed a roster action')
     gateway_handler=gateway.handler({}, '', None)
     rejected_tool_replies = ('guarded_invalid', 'wire_error_late', 'wire_utf16', 'wire_surrogate',
                              'wire_conflicting_terminal', 'wire_truncated_tail', 'wire_truncated_chunk')
@@ -80,8 +105,9 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
         def log_message(self,*_args):pass
         def do_POST(self):
             size=int(self.headers.get('Content-Length','0'))
-            if not 0<size<2*1024**2 or len(requests)>=(14 if guarded_fixture else 13):self.send_error(400);return
-            scope={'model':'offline-native','nativeLane':'plan'}
+            cap = 3 if roster_action_fixture else 14 if guarded_fixture else 13
+            if not 0<size<2*1024**2 or len(requests)>=cap:self.send_error(400);return
+            scope={'model':'offline-native','nativeLane':lane}
             raw={}
             try:
                 raw=json.loads(self.rfile.read(size))
@@ -109,7 +135,19 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
             if any(n in {'exec_command','shell','apply_patch','write_stdin','spawn_agent','run_agent','view_image','create_goal','update_goal'} for n in names):
                 self.send_error(400);requests.append({'unsafe_tools':names});return
             requests.append({'path':self.path,'tools':names})
-            if len(requests)==2 and not any(
+            if roster_action_fixture:
+                index = len(requests) - 1
+                if roster_tool not in names or (roster_request not in json.dumps(body['input'])):
+                    self.send_error(400, 'Roster action or current request was not passed');return
+                if index and not any(
+                    item.get('type') == 'function_call_output'
+                    and item.get('call_id') == f'roster_step_{index - 1}'
+                    and json.dumps(roster_calls[index - 1][1], sort_keys=True)
+                        == json.dumps(json.loads(item.get('output', 'null')), sort_keys=True)
+                    for item in body.get('input', []) if isinstance(item, dict)
+                ):
+                    self.send_error(400, 'A roster tool receipt did not round-trip');return
+            elif len(requests)==2 and not any(
                 item.get('type')=='function_call_output' and item.get('call_id')=='read_fixture'
                 and 'Fixture read-only content' in json.dumps(item.get('output'))
                 for item in body.get('input',[]) if isinstance(item,dict)
@@ -140,7 +178,12 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
             item={'id':'msg_'+str(len(requests)),'type':'message','role':'assistant','status':'completed','content':[{'type':'output_text','text':json.dumps(receipt),'annotations':[]}]}
             if rejection == 'wire_refusal':
                 item['content'] = [{'type': 'refusal', 'refusal': 'private refusal fixture'}]
-            if len(requests)==1:
+            if roster_action_fixture and len(requests) <= len(roster_calls):
+                index = len(requests) - 1
+                item = {'id': f'call_roster_{index}', 'type': 'function_call', 'name': roster_tool,
+                        'call_id': f'roster_step_{index}', 'arguments': json.dumps(roster_calls[index][0]),
+                        'status': 'completed'}
+            elif not roster_action_fixture and len(requests)==1:
                 item={'id':'call_read','type':'function_call','name':'rakazo__workspace_read','call_id':'read_fixture','arguments':json.dumps({'path':'workspace/a.md'}),'status':'completed'}
             output=[compaction,item] if server_compaction_fixture and len(requests)==1 else [item]
             if guarded_fixture and len(requests)==1:
@@ -259,6 +302,34 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
                     assert not called or confirmed, 'Codex did not echo the completed tool result'
                     return e['params']['turn']['id'],called
                 if e.get('id') is not None:raise ValueError('Unexpected native server request: '+str(e.get('method'))+' '+str(e.get('error')))
+        def complete_roster(self):
+            calls, confirmed = {}, set()
+            while True:
+                event = self.event()
+                method, params = event.get('method'), event.get('params') or {}
+                item = params.get('item') or {}
+                if method == 'item/tool/call':
+                    index = len(calls)
+                    assert index < len(roster_calls), 'Roster action was dispatched twice'
+                    args, receipt = roster_calls[index]
+                    call_id = f'roster_step_{index}'
+                    assert params['tool'] == roster_tool and params['callId'] == call_id
+                    assert params['arguments'] == args
+                    result = {'success': True, 'contentItems': [{'type': 'inputText', 'text': json.dumps(receipt)}]}
+                    calls[call_id] = result
+                    self.send({'id': event['id'], 'result': result})
+                elif method == 'item/completed' and item.get('type') == 'dynamicToolCall':
+                    call_id = item['id']
+                    assert call_id in calls and call_id not in confirmed
+                    assert item['tool'] == roster_tool and item['status'] == 'completed'
+                    assert all(item.get(key) == value for key, value in calls[call_id].items())
+                    confirmed.add(call_id)
+                elif method == 'turn/completed':
+                    assert params['turn']['status'] == 'completed', params['turn'].get('error')
+                    assert confirmed == set(calls) and len(calls) == len(roster_calls)
+                    return
+                elif event.get('id') is not None:
+                    raise ValueError('Unexpected roster request: ' + str(method))
         def close(self):
             self.selector.close();self.p.stdin.close()
             try:os.killpg(self.p.pid,signal.SIGTERM)
@@ -290,7 +361,7 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
             contract=compile_offline_probe(row,profile,output_cap=gateway.MAX_OUTPUT)
             client_model=contract.session_model
             scope={'space':'smoke-space','user':'smoke-user','bot':'smoke-bot','run':'smoke-run',
-                   'model':client_model,'nativeLane':'plan','exp':int(time.time())+180}
+                   'model':client_model,'nativeLane':lane,'exp':int(time.time())+180}
             encode=lambda raw:base64.urlsafe_b64encode(raw).decode().rstrip('=')
             payload=encode(json.dumps(scope).encode())
             client_key=payload+'.'+encode(hmac.digest(key.encode(),payload.encode(),'sha256'))
@@ -316,6 +387,8 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
             client_port=stack.enter_context(fixture.relay(client_port))
         version=subprocess.run([str(binary),'--version'],env={'PATH':os.environ['PATH'],'HOME':str(home),'CODEX_HOME':str(home)},
                                capture_output=True,text=True,timeout=15,check=True).stdout.strip()
+        if required_version and version != 'codex-cli ' + required_version:
+            raise ValueError('Codex does not match the packaged test pin')
         if source_first:
             rost_source = os.environ.get("ROST_SOURCE_CHECKOUT")
             if not rost_source:
@@ -330,6 +403,24 @@ def smoke(binary, *, source_first=False, server_compaction_fixture=False, guarde
         (workspace/'a.md').write_text('fixture')
         c=Client(home,workspace)
         try:
+            if roster_action_fixture:
+                thread = c.rpc('thread/start', {
+                    'model': client_model, 'cwd': str(workspace), 'approvalPolicy': 'never',
+                    'sandbox': 'workspace-write', 'ephemeral': True,
+                    'dynamicTools': [{'type': 'function', 'name': roster_tool,
+                                      'description': 'Propose an exact managed roster action.',
+                                      'inputSchema': roster_tool_schema}],
+                })['thread']['id']
+                c.rpc('turn/start', {'threadId': thread, 'input': [{'type': 'text', 'text': roster_request}]})
+                c.complete_roster()
+                assert len(requests) == 3, 'Unexpected model request or retry'
+                return {'schema': 'rost/codex-roster-action-loopback/v1', 'status': 'passed', **gateway_sources(),
+                        'fixtureSha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                        'version': version, 'provider_requests': len(requests),
+                        'roster_tool_calls': len(roster_calls), 'guarded_transport': guarded_fixture,
+                        'guarded_loopback_proxy': loopback_proxy, 'synthetic_tool_receipts': True,
+                        'read_only_roster_action_suppressed': True,
+                        'live_provider': False, 'solver_started': False}
             for method,params in [('model/list',{'limit':100}),('skills/list',{'cwds':[str(workspace)],'forceReload':True}),('configRequirements/read',{})]:
                 result=c.rpc(method,params)
                 if source_first and method=='skills/list':
@@ -430,7 +521,11 @@ if __name__=='__main__':
     p.add_argument('--server-compaction-fixture',action='store_true')
     p.add_argument('--guarded-fixture',action='store_true')
     p.add_argument('--wire-error-checks',action='store_true')
+    p.add_argument('--roster-action-fixture', action='store_true')
+    p.add_argument('--required-version')
     p.add_argument('--loopback-proxy',action='store_true');args=p.parse_args()
     print(json.dumps(smoke(args.codex,source_first=args.source_first,server_compaction_fixture=args.server_compaction_fixture,
                            guarded_fixture=args.guarded_fixture,loopback_proxy=args.loopback_proxy,
-                           wire_error_checks=args.wire_error_checks),indent=2))
+                           wire_error_checks=args.wire_error_checks,
+                           roster_action_fixture=args.roster_action_fixture,
+                           required_version=args.required_version),indent=2))

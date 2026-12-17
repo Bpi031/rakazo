@@ -1,4 +1,6 @@
+import { rosterRerunSettings } from "@rakazo/contracts";
 import { hasAsciiControl } from "@rakazo/contracts/managed-text";
+import { isOwnedTimedRosterRun, isTimedRosterRun } from "@rakazo/core";
 import { z } from "zod";
 import { RostJobOut } from "../rost-job-watch.js";
 
@@ -14,6 +16,27 @@ export const relative = z
   );
 export const cwd = z.union([z.literal("workspace"), relative]);
 export const hex = z.string().regex(/^[a-f0-9]{64}$/);
+export function timedRosterRequestFor(run: {
+  botId: string;
+  trigger: string;
+  clientNonce: string | null;
+}) {
+  if (!isTimedRosterRun(run)) return;
+  const parts = (run.clientNonce ?? "").split(":");
+  if (isOwnedTimedRosterRun(run)) {
+    // Use an explicit placeholder for absent consent so this new mode cannot be read by an
+    // older worker as an ordinary card that it would instruct the model to run.
+    if (parts.length !== 7 || (parts[5] !== "-" && !hex.safeParse(parts[5]).success)) return;
+  } else if (parts.length !== 5 && (parts.length !== 6 || !hex.safeParse(parts[5]).success)) return;
+  const [, id, digest, minutes, requestId] = parts;
+  return rosterRunRequest.safeParse({
+    id,
+    digest,
+    minutes: Number(minutes),
+    requestId,
+    botId: run.botId,
+  }).data;
+}
 export const name = z
   .string()
   .regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
@@ -98,8 +121,10 @@ export const policyOwnerDecision = z
     digest: hex,
     decision: z.enum(["approve", "reject"]),
     confirmed: z.literal(true),
+    delegation: rosterRerunSettings.optional(),
   })
-  .strict();
+  .strict()
+  .refine((value) => !value.delegation || value.decision === "approve");
 export const rosterMinutes = z.number().int().min(1).max(1440);
 export const rosterPreferenceRequest = z.strictObject({
   id: hex,
@@ -107,11 +132,20 @@ export const rosterPreferenceRequest = z.strictObject({
   botId: z.string().min(1).max(100),
   minutes: rosterMinutes.nullable(),
 });
+export const rosterDelegationRequest = z.strictObject({
+  id: hex,
+  digest: hex,
+  botId: z.string().min(1).max(100),
+  settings: rosterRerunSettings.nullable(),
+  confirmed: z.literal(true),
+});
 export const rosterRunRequest = z.strictObject({
   id: hex,
   digest: hex,
   botId: z.string().min(1).max(100),
   minutes: rosterMinutes,
   requestId: z.uuid(),
-  approve: z.strictObject({ confirmed: z.literal(true) }).optional(),
+  approve: z
+    .strictObject({ confirmed: z.literal(true), delegation: rosterRerunSettings.optional() })
+    .optional(),
 });

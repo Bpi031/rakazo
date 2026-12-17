@@ -22,6 +22,7 @@ import {
 } from "./auto-review.prompt.js";
 import { passConfidenceFloor } from "./decision-models.js";
 import type { DecisionCalibration } from "./model-descriptor.js";
+import { invalidRosterAutoReview } from "./roster-auto-review.js";
 
 const MAX_BOT_CHARS = 240;
 export const APPROVAL_DECISION_RUBRIC_VERSION = "approval-v11";
@@ -42,11 +43,13 @@ export class DecisionAutoReviewProvider implements AutoReviewProvider {
       id: this.options.providerId,
       contractVersion: "1",
       adapterVersion: "0.1.0",
-      capabilities: { offline: false, keyless: false },
+      capabilities: { offline: false, keyless: false, rosterReruns: true },
     };
   }
   async review(request: AutoReviewRequest, context: AdapterContext): Promise<AutoReviewResult> {
     const modelLabel = `${this.options.providerId}/${this.options.model}`;
+    if (invalidRosterAutoReview(request))
+      return { decision: "ask", model: modelLabel, reason: "Incomplete roster review evidence." };
     if (reviewArgsTooLong(request)) {
       return { decision: "ask", model: modelLabel, reason: TOO_LONG_TO_REVIEW };
     }
@@ -55,12 +58,13 @@ export class DecisionAutoReviewProvider implements AutoReviewProvider {
         {
           model: this.options.model,
           state: {
-            rubricVersion: APPROVAL_DECISION_RUBRIC_VERSION,
+            rubricVersion: request.rosterRerun?.schema ?? APPROVAL_DECISION_RUBRIC_VERSION,
             toolName: request.toolName,
             connectorKind: request.connectorKind,
             args: request.args,
             userTask: truncateReviewText(request.userTask, reviewTaskMaxChars(request)),
             botDescription: truncateReviewText(request.botDescription, MAX_BOT_CHARS),
+            ...(request.rosterRerun ? { rosterRerun: request.rosterRerun } : {}),
             matchingRules: request.matchingRules.map((rule) => ({
               effect: rule.effect,
               matchKind: rule.matchKind,
@@ -93,6 +97,7 @@ export class DecisionAutoReviewProvider implements AutoReviewProvider {
         return { decision: "error", model, reason: "Checker returned no decision." };
       if (
         typeof answer.confidence !== "number" ||
+        !Number.isFinite(answer.confidence) ||
         answer.confidence <
           (this.options.minConfidence ??
             autoReviewMinConfidence() ??

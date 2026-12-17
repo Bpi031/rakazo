@@ -1,5 +1,5 @@
 import type { ConnectorTool } from "@rakazo/adapter-kit";
-import { PURCHASE_CARD_FIELDS } from "@rakazo/contracts";
+import { PURCHASE_CARD_FIELDS, rosterDraftKind } from "@rakazo/contracts";
 import { BROWSER_ACT_KINDS } from "../browser/browser-tools.js";
 
 export const READ_FILE_MAX_BYTES = 250_000;
@@ -228,6 +228,12 @@ export const computerTools: ConnectorTool[] = [
         name: { type: "string" },
         description: { type: "string" },
         expectedSha256: { type: "string", pattern: "^[a-fA-F0-9]{64}$" },
+        rosterOutput: {
+          type: "string",
+          enum: rosterDraftKind.options,
+          description:
+            "For an owned roster completion only: the requested draft this file contains.",
+        },
       },
       required: ["path"],
     },

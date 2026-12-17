@@ -1,7 +1,9 @@
 import { Trans } from "@lingui/react/macro";
 import { ChatMarkdown } from "@rakazo/chat-ui/web";
+import type { RosterRerunConsentView, RosterRerunSettings } from "@rakazo/contracts";
+import { rosterRerunConsentView } from "@rakazo/contracts";
 import { Button, Field, FieldLabel, Input } from "@rakazo/ui-web";
-import { Check, History, Play, RefreshCw, X } from "lucide-react";
+import { Check, FileCheck, History, Play, RefreshCw, ShieldMinus, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { RpcClient } from "../lib/query/rpc";
 import { useBoundSpaceId } from "../lib/query/space-rpc";
@@ -14,12 +16,15 @@ type ReviewIdentity = {
   digest: string;
   expiresAt: string | null;
   approvalMode?: "manager_chat" | "owner_review";
+  draftRetirement?: { offer: string; reason: "expired" | "superseded"; missingCount: number };
 };
 type CurrentReview = ReviewIdentity & {
   historical?: false;
   status: string;
   timedRunAvailable?: boolean;
   maximumMinutes?: number;
+  rerunConsent?: RosterRerunConsentView;
+  draftDelivery?: { offer: string; missingCount: number };
   hints?: {
     requestedMinutes?: number;
     defaultMinutes?: number;
@@ -49,11 +54,15 @@ type Review = CurrentReview | (ReviewIdentity & { historical: true; recordedStat
 function suggestedLimit(review: Review) {
   if (review.historical || !review.timedRunAvailable) return "";
   if (review.hints?.currentForReruns === false) return "";
+  const saved = review.rerunConsent?.grant?.preferredSeconds;
+  const defaultMinutes = saved ? saved / 60 : undefined;
   const hint =
     review.status === "pending"
       ? review.hints?.requestedMinutes
-      : (review.hints?.defaultMinutes ?? review.hints?.lastMinutes);
-  return hint && hint <= (review.maximumMinutes ?? 1440) ? String(hint) : "";
+      : (defaultMinutes ?? review.hints?.defaultMinutes ?? review.hints?.lastMinutes);
+  return hint && Number.isInteger(hint) && hint <= (review.maximumMinutes ?? 1440)
+    ? String(hint)
+    : "";
 }
 class RosterBusyError extends Error {}
 async function api(path: string, body?: unknown, spaceId?: string | null) {
@@ -78,7 +87,11 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
   const [error, setError] = useState("");
   const [continued, setContinued] = useState(false);
   const [duration, setDuration] = useState("");
+  const [delegateMinutes, setDelegateMinutes] = useState<number | null>(null);
   const [queued, setQueued] = useState<false | "waiting" | "requested" | "ended">(false);
+  const [deliveryQueued, setDeliveryQueued] = useState(false);
+  const [deliveryRetired, setDeliveryRetired] = useState(false);
+  const deliveryRequest = useRef<{ offer: string; id: string } | null>(null);
   const requestId = useRef<string | null>(null);
   const edited = useRef(false);
   const durationId = useId();
@@ -97,9 +110,12 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
       if (value.botId !== botId || value.id !== reviewId)
         throw new Error("Review ownership changed");
       setConfirmed(false);
+      setDelegateMinutes(null);
       if (!edited.current || value.digest !== review?.digest) setDuration(suggestedLimit(value));
       requestId.current = null;
       setQueued(false);
+      setDeliveryQueued(false);
+      setDeliveryRetired(false);
       setError("");
       setReview(value);
     } finally {
@@ -112,7 +128,11 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
     setConfirmed(false);
     setContinued(false);
     setDuration("");
+    setDelegateMinutes(null);
     setQueued(false);
+    setDeliveryQueued(false);
+    setDeliveryRetired(false);
+    deliveryRequest.current = null;
     requestId.current = null;
     setError("");
     void api("review/" + reviewId, undefined, spaceId)
@@ -130,6 +150,42 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
       live = false;
     };
   }, [botId, reviewId, spaceId]);
+  function changeDraftDelivery(current: Review, retire = false) {
+    const offer = retire
+      ? current.draftRetirement?.offer
+      : current.historical
+        ? undefined
+        : current.draftDelivery?.offer;
+    if (!offer || busy || deliveryQueued || deliveryRetired) return;
+    if (deliveryRequest.current?.offer !== offer)
+      deliveryRequest.current = { offer, id: crypto.randomUUID() };
+    const id = deliveryRequest.current.id;
+    write.run(async (scope) => {
+      setError("");
+      try {
+        const result = await api(
+          retire ? "retire-delivery" : "resume-delivery",
+          {
+            reviewId: current.id,
+            botId,
+            digest: current.digest,
+            offer,
+            requestId: id,
+            confirmed: true,
+          },
+          scope.spaceId,
+        );
+        if (result.status !== "recorded" || result.requestId !== id)
+          throw new Error("Draft delivery not confirmed");
+        if (scope.isCurrent()) {
+          if (retire) setDeliveryRetired(true);
+          else setDeliveryQueued(true);
+        }
+      } catch {
+        if (scope.isCurrent()) setError("Draft delivery not confirmed. Refresh to check.");
+      }
+    });
+  }
   function changePreference(current: CurrentReview) {
     const selected = current.hints?.defaultMinutes ? null : minutes;
     if (busy || (selected !== null && !validDuration)) return;
@@ -157,6 +213,61 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
       }
     });
   }
+  function changeDelegation(current: CurrentReview, revoke = false) {
+    if (busy || !current.rerunConsent || (!revoke && !validDuration)) return;
+    const settings = revoke
+      ? null
+      : { preferredSeconds: minutes * 60, maximumSeconds: minutes * 60 };
+    write.run(async (scope) => {
+      setError("");
+      try {
+        const result = await api(
+          "delegation",
+          {
+            id: current.id,
+            digest: current.digest,
+            botId,
+            confirmed: true,
+            settings,
+          },
+          scope.spaceId,
+        );
+        const view = rosterRerunConsentView.parse(result.rerunConsent);
+        if (
+          result.id !== current.id ||
+          result.digest !== current.digest ||
+          view.grant?.maximumSeconds !== settings?.maximumSeconds ||
+          view.grant?.preferredSeconds !== settings?.preferredSeconds
+        )
+          throw new Error("Saved rerun consent not confirmed");
+        if (scope.isCurrent()) setReview({ ...current, rerunConsent: view });
+      } catch {
+        if (scope.isCurrent()) setError("Saved rerun limit not confirmed. Refresh to check.");
+      }
+    });
+  }
+  function newConsent(current: CurrentReview): RosterRerunSettings | undefined {
+    if (!current.rerunConsent || !validDuration || delegateMinutes !== minutes) return;
+    return { preferredSeconds: minutes * 60, maximumSeconds: minutes * 60 };
+  }
+  async function readSavedConsent(
+    current: CurrentReview,
+    space: string | null,
+    consent: RosterRerunSettings,
+  ) {
+    const result = await api("review/" + reviewId, undefined, space);
+    const view = rosterRerunConsentView.parse(result.rerunConsent);
+    if (
+      result.id !== reviewId ||
+      result.botId !== botId ||
+      result.digest !== current.digest ||
+      result.status !== "approved" ||
+      view.grant?.preferredSeconds !== consent.preferredSeconds ||
+      view.grant?.maximumSeconds !== consent.maximumSeconds
+    )
+      throw new Error("Saved rerun consent not confirmed");
+    return view;
+  }
   async function continueInChat(client: RpcClient) {
     await client.threads.followUp({
       botId,
@@ -164,7 +275,12 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
       text: "Policy approved. Continue the existing request.",
     });
   }
-  async function queueRun(current: CurrentReview, space: string | null, approve: boolean) {
+  async function queueRun(
+    current: CurrentReview,
+    space: string | null,
+    approve: boolean,
+    consent?: RosterRerunSettings,
+  ) {
     requestId.current ??= crypto.randomUUID();
     const nonce = requestId.current;
     const response = await api(
@@ -175,7 +291,9 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
         digest: current.digest,
         minutes,
         requestId: nonce,
-        ...(approve ? { approve: { confirmed: true } } : {}),
+        ...(approve
+          ? { approve: { confirmed: true, ...(consent ? { delegation: consent } : {}) } }
+          : {}),
       },
       space,
     );
@@ -200,20 +318,31 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
       return;
     write.run(async (scope) => {
       setError("");
+      const consent = approve ? newConsent(current) : undefined;
       try {
-        const state = await queueRun(current, scope.spaceId, approve);
+        const state = await queueRun(current, scope.spaceId, approve, consent);
         if (scope.isCurrent()) {
-          setReview({
+          const approved = {
             ...current,
             status: "approved",
             expiresAt: null,
             hints: { ...current.hints, lastMinutes: minutes },
-          });
+          };
+          setReview(approved);
           setQueued(state);
           edited.current = false;
-          const saved = current.hints?.defaultMinutes;
-          setDuration(String(saved && saved <= maxMinutes ? saved : minutes));
+          setDuration(suggestedLimit(approved) || String(minutes));
+          setDelegateMinutes(null);
           requestId.current = null;
+          if (consent) {
+            const view = await readSavedConsent(current, scope.spaceId, consent).catch(
+              () => undefined,
+            );
+            if (scope.isCurrent()) {
+              if (view) setReview({ ...approved, rerunConsent: view });
+              else setError("Run request recorded. The saved rerun limit could not be confirmed.");
+            }
+          }
         }
       } catch (error) {
         if (scope.isCurrent())
@@ -232,17 +361,34 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
     if (withRun) return requestRun(review, true);
     write.run(async (scope, client) => {
       setError("");
+      const consent = decision === "approve" ? newConsent(review) : undefined;
       try {
         const result = await api(
           "decide",
-          { id: reviewId, digest: review.digest, decision, confirmed: true },
+          {
+            id: reviewId,
+            digest: review.digest,
+            decision,
+            confirmed: true,
+            ...(consent ? { delegation: consent } : {}),
+          },
           scope.spaceId,
         );
         const status = decision === "approve" ? "approved" : "rejected";
         if (result.id !== reviewId || result.digest !== review.digest || result.status !== status)
           throw new Error("Decision changed");
         if (!scope.isCurrent()) return;
-        setReview({ ...review, status });
+        const decided = { ...review, status };
+        setReview(decided);
+        setDelegateMinutes(null);
+        if (consent) {
+          const view = await readSavedConsent(review, scope.spaceId, consent).catch(
+            () => undefined,
+          );
+          if (!scope.isCurrent()) return;
+          if (view) setReview({ ...decided, rerunConsent: view });
+          else setError("Approval recorded. The saved rerun limit could not be confirmed.");
+        }
         if (decision === "approve" && !approveOnly) {
           try {
             await continueInChat(client);
@@ -264,17 +410,56 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
       }
     });
   }
+  const retirement = review?.draftRetirement && (
+    <div className="min-w-0 space-y-2 text-body-sm">
+      {deliveryRetired ? (
+        <p role="status">
+          <Trans>Pending delivery closed. Existing files were kept. No solve started.</Trans>
+        </p>
+      ) : (
+        <details className="space-y-2">
+          <summary className="cursor-pointer">
+            <Trans>Close pending draft delivery</Trans>
+          </summary>
+          <p>
+            {review.draftRetirement.reason === "expired" ? (
+              <Trans>The approval for this draft expired.</Trans>
+            ) : (
+              <Trans>A newer policy was approved.</Trans>
+            )}{" "}
+            <Trans>
+              Closing stops delivery of the remaining drafts and keeps existing files. It does not
+              start a new solve.
+            </Trans>
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={() => changeDraftDelivery(review, true)}
+          >
+            <Check size={16} aria-hidden="true" />
+            <Trans>Confirm close delivery</Trans>
+          </Button>
+        </details>
+      )}
+      {review.historical && error && <p role="alert">{error}</p>}
+    </div>
+  );
   if (review?.historical)
     return (
       <div className="flex min-w-0 items-start gap-2 text-body-sm text-muted-foreground">
         <History className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-        <p>
-          {review.recordedStatus === "approved" ? (
-            <Trans>Prior approval. Review the current policy before a new run.</Trans>
-          ) : (
-            <Trans>Past policy review. No action is available on this version.</Trans>
-          )}
-        </p>
+        <div className="min-w-0 space-y-2">
+          <p>
+            {review.recordedStatus === "approved" ? (
+              <Trans>Prior approval. Review the current policy before a new run.</Trans>
+            ) : (
+              <Trans>Past policy review. No action is available on this version.</Trans>
+            )}
+          </p>
+          {retirement}
+        </div>
       </div>
     );
   if (review?.approvalMode === "manager_chat" || (!review && !error)) return null;
@@ -294,6 +479,7 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
         value={duration}
         onChange={(event) => {
           setDuration(event.target.value);
+          setDelegateMinutes(null);
           edited.current = true;
           requestId.current = null;
         }}
@@ -355,7 +541,38 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
           {details}
           <p>Feasibility and workbook validation are separate.</p>
         </details>
-        {review.timedRunAvailable && (
+        {retirement}
+        {review.draftDelivery && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy || deliveryQueued}
+              onClick={() => changeDraftDelivery(review)}
+            >
+              <FileCheck size={16} aria-hidden="true" />
+              <Trans>Resume draft delivery</Trans>
+            </Button>
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              aria-label="Refresh draft delivery status"
+              disabled={busy}
+              onClick={() => void refresh().catch(() => setError("Review unavailable."))}
+            >
+              <RefreshCw aria-hidden="true" />
+            </Button>
+            <span role="status" className="text-muted-foreground">
+              {deliveryQueued ? (
+                <Trans>Draft delivery requested</Trans>
+              ) : (
+                <Trans>Uses the completed roster. No new solve.</Trans>
+              )}
+            </span>
+          </div>
+        )}
+        {!review.draftDelivery && !review.draftRetirement && review.timedRunAvailable && (
           <div className="flex flex-wrap items-end gap-2">
             {durationInput}
             <Button
@@ -402,6 +619,69 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
             )}
           </div>
         )}
+        {!review.draftDelivery &&
+          !review.draftRetirement &&
+          review.timedRunAvailable &&
+          review.rerunConsent && (
+            <div className="space-y-1.5 text-body-sm">
+              {review.rerunConsent.grant ? (
+                <p>
+                  {review.rerunConsent.grant.maximumSeconds % 60 === 0 ? (
+                    <Trans>
+                      Saved chat rerun limit: {review.rerunConsent.grant.maximumSeconds / 60} min
+                    </Trans>
+                  ) : (
+                    <Trans>
+                      Saved chat rerun limit: {review.rerunConsent.grant.maximumSeconds} s
+                    </Trans>
+                  )}
+                </p>
+              ) : null}
+              <p className="text-muted-foreground">
+                <Trans>
+                  Only when you ask in this chat, for the same policy and inputs. Drafts stay here.
+                </Trans>{" "}
+                {review.rerunConsent.grant ? (
+                  <Trans>
+                    Expires {new Date(review.rerunConsent.grant.expiresAt).toLocaleDateString()}.
+                  </Trans>
+                ) : (
+                  <Trans>Applies for 30 days.</Trans>
+                )}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => changeDelegation(review)}
+                  disabled={
+                    busy ||
+                    !validDuration ||
+                    (review.rerunConsent.grant?.maximumSeconds === minutes * 60 &&
+                      review.rerunConsent.grant.preferredSeconds === minutes * 60)
+                  }
+                >
+                  <Check size={16} aria-hidden="true" />
+                  {review.rerunConsent.grant ? (
+                    <Trans>Update rerun limit</Trans>
+                  ) : (
+                    <Trans>Save rerun limit</Trans>
+                  )}
+                </Button>
+                {review.rerunConsent.grant && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => changeDelegation(review, true)}
+                  >
+                    <ShieldMinus size={16} aria-hidden="true" />
+                    <Trans>Revoke rerun limit</Trans>
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
         {review.timedRunAvailable && review.hints && (
           <div className="space-y-2 text-body-sm">
             {review.hints.lastElapsedSeconds != null && (
@@ -416,27 +696,28 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
                 )}
               </p>
             )}
-            {(review.hints.defaultMinutes ||
-              (validDuration && review.hints.currentForReruns !== false)) && (
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  disabled={busy}
-                  checked={!!review.hints.defaultMinutes}
-                  onChange={() => changePreference(review)}
-                />
-                {review.hints.defaultMinutes &&
-                (review.hints.defaultMinutes > maxMinutes ||
-                  review.hints.currentForReruns === false) ? (
-                  <Trans>Saved rerun limit: {review.hints.defaultMinutes} min (paused)</Trans>
-                ) : (
-                  <Trans>
-                    Use up to {review.hints.defaultMinutes ?? minutes} min when I say “rerun” for
-                    this revision
-                  </Trans>
-                )}
-              </label>
-            )}
+            {!review.rerunConsent &&
+              (review.hints.defaultMinutes ||
+                (validDuration && review.hints.currentForReruns !== false)) && (
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    disabled={busy}
+                    checked={!!review.hints.defaultMinutes}
+                    onChange={() => changePreference(review)}
+                  />
+                  {review.hints.defaultMinutes &&
+                  (review.hints.defaultMinutes > maxMinutes ||
+                    review.hints.currentForReruns === false) ? (
+                    <Trans>Saved rerun limit: {review.hints.defaultMinutes} min (paused)</Trans>
+                  ) : (
+                    <Trans>
+                      Use up to {review.hints.defaultMinutes ?? minutes} min when I say “rerun” for
+                      this revision
+                    </Trans>
+                  )}
+                </label>
+              )}
           </div>
         )}
         {error && (
@@ -525,6 +806,29 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
                       </Button>
                     )}
                 </div>
+              )}
+              {review.timedRunAvailable && review.rerunConsent && (
+                <label className="flex items-start gap-2 text-body-sm">
+                  <input
+                    type="checkbox"
+                    checked={delegateMinutes !== null}
+                    disabled={busy || !validDuration}
+                    onChange={(event) => {
+                      requestId.current = null;
+                      setDelegateMinutes(event.target.checked ? minutes : null);
+                    }}
+                  />
+                  {validDuration ? (
+                    <Trans>
+                      Use up to {minutes} min when I ask to rerun this unchanged roster for the next
+                      30 days.
+                    </Trans>
+                  ) : (
+                    <Trans>
+                      Use the selected limit for future requests to rerun this unchanged roster.
+                    </Trans>
+                  )}
+                </label>
               )}
               <label className="flex items-start gap-2 text-body">
                 <input

@@ -73,6 +73,7 @@ import {
 } from "../tools/run-tool-selection.js";
 import { MANAGED_TOOL_NAMES, managedTools } from "../tools/run-tools-managed.js";
 import { historyMyChatsAllowed } from "../tools/run-tools-memory.js";
+import { delegatedRosterToolAvailable } from "../tools/run-tools-roster.js";
 import type { UserComputerState } from "../tools/run-tools-user-computer.js";
 import { USER_COMPUTER_SHELL_TOOL, userComputerOwner } from "../tools/run-tools-user-computer.js";
 import {
@@ -742,6 +743,11 @@ export async function selectRunTools(
       runtime: deps.runtime.describe().id,
       roster: bot.profile !== "general",
       privateRoster: bot.profile === "roster" && bot.computer?.scope === "dedicated",
+      rosterAction:
+        !conversationThread.groupId &&
+        !conversationThread.externalConversationId &&
+        !nonOwnerChatRun &&
+        (await delegatedRosterToolAvailable(deps, run)),
       direct:
         run.userId === bot.userId &&
         !conversationThread.groupId &&

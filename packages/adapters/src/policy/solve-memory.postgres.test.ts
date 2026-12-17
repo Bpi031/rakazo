@@ -2,7 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { ROSTER_RUN_NONCE_PREFIX } from "@rakazo/core";
 import { asSystem, createDb, runAsTenant } from "@rakazo/db";
 import { expect, it } from "vitest";
-import { claimChatRerun, runHints, setRerunDefault } from "./solve-memory.js";
+import {
+  claimChatRerun,
+  readRosterRerunDelegation,
+  runHints,
+  setRerunDefault,
+  writeRosterRerunDelegation,
+} from "./solve-memory.js";
 
 const url = process.env.ROST_USAGE_SMOKE_DATABASE_URL;
 it.skipIf(!url)(
@@ -23,6 +29,12 @@ it.skipIf(!url)(
       await setup.organization.create({ data: { id, name: id, slug: id, createdAt: new Date() } });
       await setup.space.create({ data: { id, organizationId: id, name: "Fixture" } });
       await setup.user.create({ data: { id, name: "Fixture", email: id + "@example.invalid" } });
+      await setup.member.create({
+        data: { id, organizationId: id, userId: id, role: "admin", createdAt: new Date() },
+      });
+      await setup.spaceMember.create({
+        data: { id, spaceId: id, organizationId: id, userId: id, createdAt: new Date() },
+      });
       await runAsTenant(user, async () => {
         await prisma.bot.create({ data: { id, ...user, name: "Roster", color: "blue" } });
         await prisma.thread.create({ data: { id, ...owner } });
@@ -57,6 +69,45 @@ it.skipIf(!url)(
           },
         });
         await setRerunDefault(prisma, scope, review, 60);
+        expect(await readRosterRerunDelegation(prisma, scope, review)).toBeUndefined();
+        const settings = { preferredSeconds: 600, maximumSeconds: 3600 };
+        const save = (expiresAt: Date) =>
+          prisma.$transaction((tx) =>
+            writeRosterRerunDelegation(tx, scope, review, {
+              settings,
+              expiresAt,
+              caseMonth: "2027-01",
+            }),
+          );
+        await expect(save(new Date(Date.now() - 10_000))).rejects.toThrow("expiry");
+        const expiresAt = new Date(Date.now() + 60_000);
+        const first = await save(expiresAt);
+        const second = await save(expiresAt);
+        expect(first?.version).toEqual(expect.any(String));
+        expect(second).toEqual(first);
+        expect(await readRosterRerunDelegation(prisma, scope, review)).toMatchObject(settings);
+        expect(await readRosterRerunDelegation(prisma, scope, review, expiresAt)).toBeUndefined();
+        for (const shift of [
+          { computerId: "replaced" },
+          { branchId: "another" },
+          { checkpointGeneration: 1 },
+          { userId: "another" },
+          { botId: "another" },
+        ])
+          expect(
+            await readRosterRerunDelegation(prisma, { ...scope, ...shift }, review),
+          ).toBeUndefined();
+        expect(
+          await readRosterRerunDelegation(prisma, scope, { ...review, digest: "f".repeat(64) }),
+        ).toBeUndefined();
+        await prisma.$transaction((tx) => writeRosterRerunDelegation(tx, scope, review, null));
+        expect(await readRosterRerunDelegation(prisma, scope, review)).toBeUndefined();
+        expect(await runHints(prisma, review, id, candidate)).toMatchObject({ defaultMinutes: 60 });
+        await save(expiresAt);
+        await setup.member.update({ where: { id }, data: { role: "member" } });
+        expect(await readRosterRerunDelegation(prisma, scope, review)).toBeUndefined();
+        await expect(save(expiresAt)).rejects.toThrow("manager role required");
+        await setup.member.update({ where: { id }, data: { role: "admin" } });
         const watch = await prisma.routine.create({
           data: {
             ...chat,
@@ -92,6 +143,24 @@ it.skipIf(!url)(
         await prisma.routine.update({ where: { id: watch.id }, data: { active: true } });
         expect((await runHints(prisma, review, id, candidate))?.activeRun).toBe(true);
         await prisma.routine.update({ where: { id: watch.id }, data: { active: false } });
+        const held = await prisma.agentWorkbenchRecord.create({
+          data: {
+            id: randomUUID(),
+            userId: id,
+            spaceId: id,
+            botId: id,
+            kind: "roster_owned_launch",
+            digest: "f".repeat(64),
+            status: "outcome_unknown",
+            payload: { threadId: id },
+          },
+        });
+        expect((await runHints(prisma, review, id, candidate))?.activeRun).toBe(true);
+        await prisma.agentWorkbenchRecord.update({
+          where: { id: held.id },
+          data: { status: "delivered" },
+        });
+        expect((await runHints(prisma, review, id, candidate))?.activeRun).toBe(false);
         const message = await prisma.message.create({
           data: {
             threadId: id,
@@ -168,6 +237,8 @@ it.skipIf(!url)(
         });
         await prisma.thread.update({ where: { id }, data: { checkpointGeneration: 1 } });
         expect(await runHints(prisma, review, id, candidate)).toBeUndefined();
+        expect(await readRosterRerunDelegation(prisma, scope, review)).toBeUndefined();
+        await expect(save(expiresAt)).rejects.toThrow("branch changed");
         await expect(setRerunDefault(prisma, scope, review, 20)).rejects.toThrow("branch changed");
       });
     } finally {
