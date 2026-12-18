@@ -213,11 +213,6 @@ it.each([
   ["Please update the Excel formatting, leave the rules unchanged", "other"],
   ["這個月禁止週末 G 更", "edit"],
   ["Please add a new rule for next month only", "edit"],
-  ["Proceed with the extra team lead off as listed. Please move Sample B to 31/1 round.", "edit"],
-  ["Move the Sunday round to the 31st.", "edit"],
-  ["照上面安排休假，將月底的查房移到31日，再給我更表。", "edit"],
-  ["How will these extra AC1 weekends off affect January coverage?", "unknown"],
-  ["Just change the heading to Draft 6", "unknown"],
 ])("classifies %s before treating a memory save as a draft request", (text, intent) => {
   const turn: RuleTurn = { messageId: "message", intent: ruleIntent(text) };
   expect(turn.intent).toBe(intent);
@@ -229,44 +224,6 @@ it("does not continue a draft when steering explicitly changes the request to no
   await beginRuleTurn(ctx, "second", "Actually, just remember this for future months.");
   expect(noteRuleTool(ctx.state.ruleTurn!, "remember", { ok: true })).toBe(false);
   expect(await ruleTurnSummary(ctx)).toContain("Note saved");
-});
-
-it("links a reply to the earlier same-branch manager message without saving its content", async () => {
-  const { ctx, upsert } = fixture();
-  const findFirst = vi
-    .fn()
-    .mockResolvedValueOnce({
-      seq: 9,
-      replyToMessageId: "availability",
-    })
-    .mockResolvedValueOnce({ id: "availability" });
-  Object.assign(ctx.deps.prisma, { message: { findFirst } });
-  await beginRuleTurn(ctx, "proceed", "Proceed with the extra team lead off as listed.");
-  expect(findFirst).toHaveBeenLastCalledWith({
-    where: {
-      id: "availability",
-      threadId: "thread",
-      branchId: "branch",
-      authorUserId: "owner",
-      role: "user",
-      externalTranscriptFor: { is: null },
-      seq: { lt: 9 },
-    },
-    orderBy: { seq: "desc" },
-    select: { id: true },
-  });
-  expect(upsert).toHaveBeenCalledWith(
-    expect.objectContaining({
-      create: expect.objectContaining({
-        status: "requested",
-        payload: expect.objectContaining({
-          messageId: "proceed",
-          contextMessageId: "availability",
-        }),
-      }),
-    }),
-  );
-  expect(JSON.stringify(upsert.mock.calls)).not.toContain("extra team lead off");
 });
 const checked = {
   id: "a".repeat(64),

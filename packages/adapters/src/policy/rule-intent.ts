@@ -33,11 +33,6 @@ const explanation =
   /^(?:please\s+)?(?:why\b|explain\b|list\b|show\b|what\b|how (?:does|is|many)\b|解釋|解释|列出|為什麼|为什么)/iu;
 const noteOnly =
   /\b(?:just remember|remember only|notes? only|(?:just|only) (?:make|take|save) a note)\b|只(?:做)?(?:[記记][錄录]?|備註|备注)|僅供日後/iu;
-// Advisory only. A missed classification must never enable unverified delivery.
-const assignmentEdit =
-  /^(?:please\s+)?(?:move|swap|reassign|assign|cancel)\b[^.!?\n]{0,160}\b(?:rounds?|dut(?:y|ies)|shifts?|calls?)\b|(?:將|将|把)[^。！？\n]{0,100}(?:查房|巡房|當值|当值)[^。！？\n]{0,25}(?:移|改|換|换|調|调)/iu;
-const availabilityConfirmation =
-  /^(?:please\s+)?(?:proceed with|apply|record|add|update)\b[^.!?\n]{0,160}\b(?:leave|off weekends?|weekends? off|availability|off as listed)\b|^(?:請|请)?(?:照上面|按上述|確認|确认|新增|更新)[^。！？\n]{0,90}(?:休假|請假|请假)/iu;
 
 // A deterministic backstop for explicit dates. Do not invent a case month
 // from today's date, file names, "next month", or earlier conversation.
@@ -86,12 +81,7 @@ export function ruleIntent(text: string) {
     const clause = part.trim();
     if (stopsRuleEdit(clause) || explanation.test(clause) || formatting.test(clause)) {
       readOnly = true;
-    } else if (
-      (change.test(clause) && mentionsSchedulingRule(clause)) ||
-      (!/[?？]$/u.test(clause) &&
-        (assignmentEdit.test(clause) || availabilityConfirmation.test(clause)))
-    )
-      return "edit";
+    } else if (change.test(clause) && mentionsSchedulingRule(clause)) return "edit";
   }
   if (readOnly) return "other";
   if (change.test(request) && mentionsSchedulingRule(request)) return "edit";

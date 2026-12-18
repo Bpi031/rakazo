@@ -31,7 +31,6 @@ export const taskPayload = z
   .strictObject({
     branch: z.string(),
     messageId: z.string(),
-    contextMessageId: z.string().optional(),
     review: reviewId.nullable(),
     target: ruleTarget.optional(),
     from: ruleMonth.optional(),

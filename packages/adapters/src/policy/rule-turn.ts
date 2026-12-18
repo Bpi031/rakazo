@@ -131,14 +131,6 @@ export async function beginRuleTurn(ctx: RunContext, messageId: string, text: st
   if (asksToResumeEdit(text))
     return pendingTaskReminder(ctx, anotherMonth ? undefined : month, true);
   if (intent === "edit") {
-    if (/\b(?:as listed|as above|as discussed)\b|照上面|按上述/iu.test(text)) {
-      const contextMessageId = await bestEffort(
-        "find the preceding manager request",
-        precedingManagerMessage(ctx, messageId),
-      );
-      if (contextMessageId)
-        ctx.state.ruleTurn.task = { ...ctx.state.ruleTurn.task, contextMessageId };
-    }
     await saveTask(ctx, "requested");
     if (ctx.state.ruleTurn.task?.from)
       return "This is a dated policy change, not a reminder. Leave earlier months intact. If the target model or inputs are missing, use roster_rule_tasks plan to record it as scheduled; do not guess inputs or edit a different month.";
@@ -150,35 +142,6 @@ export async function beginRuleTurn(ctx: RunContext, messageId: string, text: st
     false,
     ctx.state.ruleTurn.task?.target === "ward_allocation" || /\bward assignments?\b/iu.test(text),
   );
-}
-
-// A history pointer, not permission. Match only earlier messages from this
-// owner in the same thread and branch; never copy their contents into tasks.
-async function precedingManagerMessage(ctx: RunContext, messageId: string) {
-  const { run, deps } = ctx;
-  const scope = {
-    threadId: run.threadId,
-    branchId: run.branchId,
-    authorUserId: run.userId,
-    role: "user" as const,
-    externalTranscriptFor: { is: null },
-  };
-  const source = await deps.prisma.message.findFirst({
-    where: { ...scope, id: messageId },
-    select: { seq: true, replyToMessageId: true },
-  });
-  if (!source) return;
-  return (
-    await deps.prisma.message.findFirst({
-      where: {
-        ...scope,
-        seq: { lt: source.seq },
-        ...(source.replyToMessageId ? { id: source.replyToMessageId } : {}),
-      },
-      orderBy: { seq: "desc" },
-      select: { id: true },
-    })
-  )?.id;
 }
 
 async function pendingTaskReminder(
@@ -383,7 +346,6 @@ export async function handleRuleTask(ctx: RunContext, raw: unknown) {
           id: {
             in: selected.flatMap(({ payload }) => [
               payload.messageId,
-              ...(payload.contextMessageId ? [payload.contextMessageId] : []),
               ...(payload.revisions ?? []),
             ]),
           },
@@ -391,7 +353,6 @@ export async function handleRuleTask(ctx: RunContext, raw: unknown) {
           branchId: ctx.run.branchId,
           role: "user",
           authorUserId: ctx.run.userId,
-          externalTranscriptFor: { is: null },
         },
         select: { id: true, blocks: true },
       })
@@ -419,9 +380,6 @@ export async function handleRuleTask(ctx: RunContext, raw: unknown) {
       id,
       status,
       instruction: texts.get(payload.messageId) ?? null,
-      contextInstruction: payload.contextMessageId
-        ? (texts.get(payload.contextMessageId) ?? null)
-        : undefined,
       followUps: payload.revisions?.flatMap((id) => texts.get(id) ?? []),
       target: payload.target ?? "unspecified",
       from: payload.from,

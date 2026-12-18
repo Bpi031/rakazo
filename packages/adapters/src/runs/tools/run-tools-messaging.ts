@@ -20,10 +20,6 @@ import {
   resolveBotWorkspacePath,
 } from "../../computers/screens/computer-support.js";
 import { messageBot, unresolvedBotError } from "../../messaging/bot-messages.js";
-import {
-  requiresManagedRosterAttachment,
-  unverifiedRosterAttachment,
-} from "../../policy/roster-attachment.js";
 import { startBackgroundHelper } from "../../tasks/background-helpers.js";
 import type { RunContext } from "../assembly/run-context.js";
 import {
@@ -61,7 +57,6 @@ async function prepareSentFiles(
   const paths = filePaths(call);
   if ("error" in paths) return paths;
   if (!paths.length) return { files: [], sharedPaths: [] };
-  if (await requiresManagedRosterAttachment(ctx)) return unverifiedRosterAttachment;
   const target = await findRecipient(ctx, recipient);
   if (!target) {
     if (recipient.groupId) return { error: "no bot found with that id or name. Nothing was sent." };
@@ -450,8 +445,6 @@ export const messagingTools: ToolHandlers = {
     if ("error" in group) return call.finish({ error: `${group.error}. Nothing was posted.` });
     const paths = filePaths(call);
     if ("error" in paths) return call.finish({ error: paths.error });
-    if (paths.length && (await requiresManagedRosterAttachment(ctx)))
-      return call.finish(unverifiedRosterAttachment);
     // A copy keeps its file name, which every member sees, so one holding a secret is refused.
     if (paths.some((path) => redactSecrets(path, ctx.secrets) !== path)) {
       return call.finish({ error: "one of the paths can't be shared. Nothing was posted." });

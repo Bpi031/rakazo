@@ -25,10 +25,6 @@ import { mediaVideoProviderForSource, readMediaJobSource } from "../../media/med
 import { hostedMediaPrice } from "../../media/media-usage.js";
 import { mediaDelivery, scheduleMediaPoll } from "../../media/media-video-poll.js";
 import {
-  requiresManagedRosterAttachment,
-  unverifiedRosterAttachment,
-} from "../../policy/roster-attachment.js";
-import {
   existingRosterDraft,
   isOwnedDraftPath,
   isRosterDeliveryResume,
@@ -217,7 +213,7 @@ export async function attachOwnedRosterDraft(
     return unavailable;
   try {
     const pending = await readRosterDelivery(deps.prisma, run, lease, id);
-    if (!pending?.claim.saved.intent.outputs.includes(kind)) return stale;
+    if (!pending || !pending.claim.saved.intent.outputs.includes(kind)) return stale;
     const prior = await existingRosterDraft(deps.prisma, run, pending, kind);
     if (prior && expectedSolutionSha256 && prior.solutionSha256 !== expectedSolutionSha256)
       return unavailable;
@@ -375,7 +371,6 @@ export const fileTools: ToolHandlers = {
     if (owned) return call.finish(await attachOwnedRosterDraft(ctx, call, owned));
     if (isRosterDeliveryResume(run) || call.args.rosterOutput !== undefined)
       return call.finish({ error: "There is no owned roster delivery for this turn." });
-    if (await requiresManagedRosterAttachment(ctx)) return call.finish(unverifiedRosterAttachment);
     const filePath = String(call.args.path ?? "");
     const fail = async (error: string) => {
       await recordComputerAction(ctx, call, "attach_file", filePath, { error });
