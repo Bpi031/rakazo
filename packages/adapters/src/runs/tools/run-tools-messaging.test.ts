@@ -99,6 +99,25 @@ function context(servoComputerId: string) {
 describe("sending files to another bot", () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it.each([
+    ["message_bot", "computer-team"],
+    ["message_bot", "computer-other"],
+    ["handoff_to_bot", "computer-team"],
+    ["post_to_group", "computer-other"],
+  ])("blocks a roster file sent via %s (%s)", async (tool, computerId) => {
+    const { ctx, listFiles } = context(computerId);
+    Object.assign(ctx.bot, { profile: "roster" });
+    await expect(
+      messagingTools[tool]!(ctx, callWith(tool, { group_name: "Launch", files: ["drafts.zip"] })),
+    ).resolves.toMatchObject({ error: expect.stringContaining("managed delivery") });
+    expect(listFiles).not.toHaveBeenCalled();
+    expect(mocks.readWorkspaceFile).not.toHaveBeenCalled();
+    expect(mocks.saveWorkspaceFile).not.toHaveBeenCalled();
+    expect(mocks.messageBot).not.toHaveBeenCalled();
+    expect(mocks.handoffToGroupBot).not.toHaveBeenCalled();
+    expect(mocks.postToGroup).not.toHaveBeenCalled();
+  });
+
   it("refuses more files than one message can carry before reading any", async () => {
     const { ctx, listFiles } = context("computer-team");
     await expect(
