@@ -1577,6 +1577,41 @@ describe.skipIf(!url)("fenced delegated roster launch in PostgreSQL", () => {
         expect(await prisma.message.count({ where: { runId: deliveryRuns } })).toBe(3);
         expect(notify).toHaveBeenCalledTimes(3);
         expect(await rosterLaunchSlotOccupied(prisma, action.scope)).toBe(false);
+        if (observed === "running") {
+          await prisma.run.update({
+            where: { id: continuation.id },
+            data: { status: "completed" },
+          });
+          const edit = await direct("Use larger headings; keep the roster assignments unchanged.");
+          const editRun = await prisma.run.findUniqueOrThrow({ where: { id: edit.runId } });
+          const editCtx = {
+            ...completionCtx,
+            run: editRun,
+            deps: {
+              ...completionCtx.deps,
+              runLease: { runId: editRun.id, owner: edit.workerId, fence: edit.leaseFence },
+            },
+          };
+          const path = `${bound.out}/exports/formatted.xlsx`;
+          const first = await attach("call_list_draft", path, editCtx);
+          expect(first).toMatchObject({ ok: true, artifactId: expect.any(String) });
+          expect(await attach("call_list_draft", path, editCtx)).toMatchObject({
+            artifactId: (first as { artifactId: string }).artifactId,
+            ok: true,
+            reused: true,
+          });
+          expect(await prisma.artifact.count({ where: { runId: editRun.id } })).toBe(1);
+          expect(await prisma.message.count({ where: { runId: editRun.id } })).toBe(1);
+
+          put.mockImplementationOnce(async () => {
+            await message("Hold the draft while I check this.");
+            return { id: randomUUID(), hash: "" };
+          });
+          expect(
+            await attach("roster_document", `${bound.out}/exports/formatted.docx`, editCtx),
+          ).toHaveProperty("error");
+          expect(await prisma.artifact.count({ where: { runId: editRun.id } })).toBe(1);
+        }
         expect(start).toHaveBeenCalledOnce();
       },
     ),
