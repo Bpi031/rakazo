@@ -220,7 +220,7 @@ export const computerTools: ConnectorTool[] = [
   {
     name: "attach_file",
     description:
-      "Attach a workspace file to chat. Name and describe standalone documents. Roster drafts require rosterOutput and host verification; a checksum is not validation.",
+      "Attach a file from this bot's workspace to chat. Name and describe standalone pages or documents; reuse the name to update an artifact. Roster workspaces require owned delivery and rosterOutput, not just a checksum.",
     inputSchema: {
       type: "object",
       properties: {
@@ -232,7 +232,7 @@ export const computerTools: ConnectorTool[] = [
           type: "string",
           enum: rosterDraftKind.options,
           description:
-            "Requested roster format. In manager chat, use the delivered job's exports folder; assignments must remain unchanged.",
+            "For an owned roster completion only: the requested draft this file contains.",
         },
       },
       required: ["path"],

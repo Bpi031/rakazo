@@ -7,18 +7,11 @@ valid. A model-reported result or a file hash cannot replace the host check.
 
 ## Controlled delivery
 
-- Normal bots on non-roster computers retain ordinary attachments and file
-  handoffs. A Roster Bot can answer general questions, compare rosters and
-  explain trade-offs in chat without a roster action. It can return a file the
-  user uploaded in the current private turn, with the original name and exact
-  bytes. Rakazo checks the persisted upload record, scope, checksum, media type
-  and size; a matching filename, proposed file type or agent verdict is not
-  sufficient. This is not a way to hand off files to a different chat.
-- Generated files of unknown provenance in a roster workspace stay private.
-  Present general analysis in chat or create unrelated documents on a normal
-  bot with an isolated workspace. Do not hand off a blocked roster artifact to
-  turn it into a normal attachment. A bot sharing a qualified roster computer
-  remains restricted. There is no generic roster-document exemption.
+- Generated files from roster workspaces must use the managed roster delivery
+  path. Ordinary workspace attachments and file handoffs (including group
+  posts) are blocked in those workspaces, regardless of filename, format,
+  runtime or user-intent classification. Normal bots retain ordinary
+  attachments. A bot sharing a qualified roster computer remains restricted.
 - A pre-existing owned job follows its existing review, lease, validation,
   readback, branch and transaction checks. Lack of evidence never falls back
   to an ordinary attachment. The gate does not revoke old attachments or
@@ -27,23 +20,6 @@ valid. A model-reported result or a file hash cannot replace the host check.
   separate operations. Reuse approved policy only when it applies to the
   request. A branch-scoped earlier manager message can provide context, not
   approval. Report uncertainty and an unavailable delivery path accurately.
-
-## Interactive formatting
-
-An authenticated manager can request a new presentation of a previously
-delivered, owned native job in the same private chat and checkpoint branch.
-Save the changed file under the owned job's exports directory and specify its
-roster output kind. This does not start a solve or require a fresh policy
-decision. The host rechecks the approved policy, live inputs and exact
-baseline solution, invokes the installed decoder, compares the assignment
-tuples and attaches only the checked file bytes. If the source message,
-authority, branch or review changes before commit, publication rolls back.
-The formatting receipt records the attachment without changing the original
-job's delivery record. An identical receipt in the same turn is reused.
-
-This is not an assignment revision lane. Changes to people, dates or duties
-fail the baseline comparison. A separately authored and authorized manual
-revision still needs its own host-bound validation and readback receipt.
 
 ## Private manual candidate and repair
 
@@ -72,11 +48,10 @@ overwrites. It does not accept natural language or infer authorization.
 ## Effective release gate
 
 Before deploying the block to a tenant, exercise a positive delivery of each
-required format via the installed, qualified path for that tenant. The new
-interactive presentation path still requires a delivered job and an installed
-profile with the exact decoder; it is not a fallback for older jobs or
-unqualified workspaces. Do not deploy a configuration that would remove the
-tenant's only working download path. The manual-revision follow-up should bind the exact manager
+required format via the installed, qualified path for that tenant. **Direct
+manual and formatting-only delivery still need a host-owned interactive
+receipt path.** Do not deploy a configuration that would remove the tenant's
+only working download path. The follow-up should bind the exact manager
 request and permitted delta to the current policy and input snapshot, validate
 a frozen candidate and independently decode the final Office bytes. Verify
 again at commit against the live branch, review and file bytes. This work does

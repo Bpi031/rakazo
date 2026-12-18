@@ -109,7 +109,7 @@ describe("sending files to another bot", () => {
     Object.assign(ctx.bot, { profile: "roster" });
     await expect(
       messagingTools[tool]!(ctx, callWith(tool, { group_name: "Launch", files: ["drafts.zip"] })),
-    ).resolves.toMatchObject({ error: expect.stringContaining("saved-file readback") });
+    ).resolves.toMatchObject({ error: expect.stringContaining("managed delivery") });
     expect(listFiles).not.toHaveBeenCalled();
     expect(mocks.readWorkspaceFile).not.toHaveBeenCalled();
     expect(mocks.saveWorkspaceFile).not.toHaveBeenCalled();

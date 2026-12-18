@@ -26,7 +26,6 @@ import { hostedMediaPrice } from "../../media/media-usage.js";
 import { mediaDelivery, scheduleMediaPoll } from "../../media/media-video-poll.js";
 import {
   requiresManagedRosterAttachment,
-  sameTurnRosterInput,
   unverifiedRosterAttachment,
 } from "../../policy/roster-attachment.js";
 import {
@@ -37,11 +36,9 @@ import {
   readRosterDelivery,
   rosterReadbackReceipt,
 } from "../../policy/roster-delivery.js";
-import { readInteractiveRosterDelivery } from "../../policy/roster-interactive-delivery.js";
 import { recordDeliveredRosterDraft } from "../../policy/roster-launch.js";
 import { checkedJobEvidence } from "../../policy/verified-job.js";
 import { attachWorkspaceFileToThread } from "../../storage/thread-artifacts.js";
-import { teamDigest } from "../../teams/team-policy.js";
 import type { RunWorkspace } from "../../tools/workspace-file-tools.js";
 import {
   listFilesFromTool,
@@ -199,7 +196,7 @@ type DraftFileCall = FileCall & Pick<ToolCall, "args">;
 export async function attachOwnedRosterDraft(
   ctx: DraftFileContext,
   call: DraftFileCall,
-  target: string | { baselineOut: string },
+  id: string,
   expectedSolutionSha256?: string,
 ) {
   const { deps, run } = ctx;
@@ -219,18 +216,9 @@ export async function attachOwnedRosterDraft(
   )
     return unavailable;
   try {
-    const readTarget = async (tx: Prisma.TransactionClient) => {
-      if (typeof target === "string") {
-        const value = await readRosterDelivery(tx, run, lease, target);
-        return value && { ...value, revision: null };
-      }
-      const value = await readInteractiveRosterDelivery(tx, run, lease, target.baselineOut);
-      return value && { ...value, revision: { baseline: value.baseline, digest: value.digest } };
-    };
-    const pending = await readTarget(deps.prisma);
+    const pending = await readRosterDelivery(deps.prisma, run, lease, id);
     if (!pending?.claim.saved.intent.outputs.includes(kind)) return stale;
-    const { revision } = pending;
-    const prior = revision ? undefined : await existingRosterDraft(deps.prisma, run, pending, kind);
+    const prior = await existingRosterDraft(deps.prisma, run, pending, kind);
     if (prior && expectedSolutionSha256 && prior.solutionSha256 !== expectedSolutionSha256)
       return unavailable;
     if (prior) return { ok: true, artifactId: prior.artifactId, reused: true };
@@ -242,7 +230,6 @@ export async function attachOwnedRosterDraft(
     if (
       candidate?.revisionEvidence !== "validated" ||
       !candidate.solutionSha256 ||
-      (revision && candidate.solutionSha256 !== revision.baseline) ||
       (expectedSolutionSha256 && candidate.solutionSha256 !== expectedSolutionSha256) ||
       (pending.claim.saved.deliveryResume &&
         pending.claim.saved.deliveryResume.solutionSha256 !== candidate.solutionSha256) ||
@@ -278,8 +265,6 @@ export async function attachOwnedRosterDraft(
     if ("error" in read || createHash("sha256").update(read.bytes).digest("hex") !== proof.sha256)
       return unavailable;
 
-    const revisionKind = "interactive_roster_delivery";
-    const revisionId = revision && teamDigest({ revisionKind, revision: revision.digest, proof });
     let committed: Awaited<ReturnType<typeof persistMessageInTransaction>> | undefined;
     const saved = await saveWorkspaceFile(
       ctx,
@@ -289,59 +274,18 @@ export async function attachOwnedRosterDraft(
       { botId: run.botId },
       {
         expectedSha256: proof.sha256,
-        description: revision ? "Formatting copy. Roster assignments are unchanged." : undefined,
       },
       async (tx, artifact) => {
         ctx.context.signal.throwIfAborted();
-        const current = await readTarget(tx);
+        const current = await readRosterDelivery(tx, run, lease, id);
         if (
           !current ||
           current.watch.binding !== proof.binding ||
-          current.claim.saved.intent.reviewDigest !== proof.reviewDigest ||
-          current.revision?.digest !== revision?.digest
+          current.claim.saved.intent.reviewDigest !== proof.reviewDigest
         )
           throw new Error("Stale roster delivery.");
-        const existing = revision ? undefined : await existingRosterDraft(tx, run, current, kind);
+        const existing = await existingRosterDraft(tx, run, current, kind);
         if (existing) throw new RosterDraftAlreadyAttached(existing.artifactId);
-        if (revisionId) {
-          const previous = await tx.agentWorkbenchRecord.findFirst({
-            where: {
-              id: revisionId,
-              kind: revisionKind,
-              status: "delivered",
-              runId: run.id,
-              spaceId: run.spaceId,
-              userId: run.userId,
-              botId: run.botId,
-            },
-            select: { payload: true },
-          });
-          if (previous) {
-            const value = previous.payload;
-            if (
-              value &&
-              typeof value === "object" &&
-              "artifactId" in value &&
-              typeof value.artifactId === "string"
-            ) {
-              const prior = await tx.artifact.findFirst({
-                where: {
-                  id: value.artifactId,
-                  spaceId: run.spaceId,
-                  userId: run.userId,
-                  botId: run.botId,
-                  runId: run.id,
-                  branchId: run.branchId,
-                  checkpointHidden: false,
-                  hash: proof.sha256,
-                },
-                select: { id: true },
-              });
-              if (prior) throw new RosterDraftAlreadyAttached(prior.id);
-            }
-            throw new Error("The previous formatting receipt is unavailable.");
-          }
-        }
         committed = await persistMessageInTransaction(
           tx,
           run,
@@ -352,28 +296,13 @@ export async function attachOwnedRosterDraft(
           false,
           lease,
         );
-        if (!revision)
-          await recordDeliveredRosterDraft(tx, current.claim, {
-            kind,
-            artifactId: artifact.id,
-            messageId: committed.message.id,
-            solutionSha256: proof.solutionSha256,
-            sha256: proof.sha256,
-          });
-        else if (revisionId)
-          await tx.agentWorkbenchRecord.create({
-            data: {
-              id: revisionId,
-              kind: revisionKind,
-              status: "delivered",
-              digest: revision.digest,
-              spaceId: run.spaceId,
-              userId: run.userId,
-              botId: run.botId,
-              runId: run.id,
-              payload: { ...proof, artifactId: artifact.id, messageId: committed.message.id },
-            },
-          });
+        await recordDeliveredRosterDraft(tx, current.claim, {
+          kind,
+          artifactId: artifact.id,
+          messageId: committed.message.id,
+          solutionSha256: proof.solutionSha256,
+          sha256: proof.sha256,
+        });
       },
     );
     if (committed)
@@ -444,26 +373,10 @@ export const fileTools: ToolHandlers = {
     const { deps, run, bot } = ctx;
     const owned = await ownedRosterDeliveryId(deps.prisma, run);
     if (owned) return call.finish(await attachOwnedRosterDraft(ctx, call, owned));
-    if (isRosterDeliveryResume(run))
+    if (isRosterDeliveryResume(run) || call.args.rosterOutput !== undefined)
       return call.finish({ error: "There is no owned roster delivery for this turn." });
+    if (await requiresManagedRosterAttachment(ctx)) return call.finish(unverifiedRosterAttachment);
     const filePath = String(call.args.path ?? "");
-    if (call.args.rosterOutput !== undefined) {
-      const baseline = /^(rost-reviewed-jobs\/[a-f0-9]{64})\/exports\//u.exec(filePath)?.[1];
-      if (!baseline || run.trigger !== "user") return call.finish(unverifiedRosterAttachment);
-      return call.finish(await attachOwnedRosterDraft(ctx, call, { baselineOut: baseline }));
-    }
-    const managed = await requiresManagedRosterAttachment(ctx);
-    const lease = runLeaseFor(deps, run.id);
-    const mimeType = inferAttachmentMimeType(filePath);
-    if (
-      managed &&
-      (!lease ||
-        !mimeType ||
-        run.trigger !== "user" ||
-        ctx.thread.id !== run.threadId ||
-        (ctx.source.conversationThreadId && ctx.source.conversationThreadId !== run.threadId))
-    )
-      return call.finish(unverifiedRosterAttachment);
     const fail = async (error: string) => {
       await recordComputerAction(ctx, call, "attach_file", filePath, { error });
       return call.finish({ error, path: filePath });
@@ -475,24 +388,11 @@ export const fileTools: ToolHandlers = {
     )
       return fail("Use the 64-character SHA-256 from the saved-file readback receipt.");
     const read = await readWorkspaceFile(ctx, call, filePath);
-    if ("error" in read)
-      return managed ? call.finish(unverifiedRosterAttachment) : fail(read.error);
+    if ("error" in read) return fail(read.error);
     try {
-      const inputProof =
-        managed && lease && mimeType
-          ? {
-              hash: createHash("sha256").update(read.bytes).digest("hex"),
-              size: read.bytes.byteLength,
-              mimeType,
-            }
-          : undefined;
-      const original =
-        inputProof && lease
-          ? await sameTurnRosterInput(deps.prisma, run, lease, inputProof)
-          : undefined;
-      if (managed && !original) return call.finish(unverifiedRosterAttachment);
       // Background runs post no message (publishMessage drops attachment blocks).
       const background = isBackgroundRunTrigger(run.trigger);
+      const lease = runLeaseFor(deps, run.id);
       let committed: Awaited<ReturnType<typeof persistMessageInTransaction>> | undefined;
       const saved = await saveWorkspaceFile(
         ctx,
@@ -501,28 +401,16 @@ export const fileTools: ToolHandlers = {
         read.bytes,
         { botId: bot.id, groupId: await artifactGroupId(ctx) },
         {
-          name: original?.name ?? (typeof call.args.name === "string" ? call.args.name : undefined),
+          name: typeof call.args.name === "string" ? call.args.name : undefined,
           expectedSha256,
           description:
-            !managed && typeof call.args.description === "string"
-              ? call.args.description
-              : undefined,
+            typeof call.args.description === "string" ? call.args.description : undefined,
         },
         // The message commits with the artifact row, so a post that fails leaves no artifact
         // the user was never shown.
         background
           ? undefined
           : async (tx, artifact) => {
-              ctx.context.signal.throwIfAborted();
-              if (
-                original &&
-                lease &&
-                inputProof &&
-                (await sameTurnRosterInput(tx, run, lease, inputProof))?.id !== original.id
-              )
-                throw new Error(
-                  "The source attachment is no longer current. No file was attached.",
-                );
               committed = await persistMessageInTransaction(
                 tx,
                 run,

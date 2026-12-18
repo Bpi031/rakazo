@@ -1,13 +1,9 @@
-import { createHash } from "node:crypto";
 import { SandboxFileTooLargeError } from "@rakazo/adapter-kit";
 import { describe, expect, it, vi } from "vitest";
 import * as delivery from "../../policy/roster-delivery.js";
-import * as interactive from "../../policy/roster-interactive-delivery.js";
 import { ruleIntent } from "../../policy/rule-intent.js";
 import * as job from "../../policy/verified-job.js";
-import * as storage from "../../storage/thread-artifacts.js";
 import type { RunContext } from "../assembly/run-context.js";
-import * as messages from "../assembly/run-messages.js";
 import type { ToolCall } from "./run-tool-gate.js";
 import { fileTools, readWorkspaceFile } from "./run-tools-files.js";
 
@@ -31,7 +27,7 @@ function fixture(signal = new AbortController().signal) {
       events: { append: vi.fn().mockResolvedValue(undefined) },
       prisma: {
         run: { findUnique: vi.fn().mockResolvedValue(run) },
-        agentWorkbenchRecord: { findFirst: vi.fn().mockResolvedValue(null), create: vi.fn() },
+        agentWorkbenchRecord: { findFirst: vi.fn().mockResolvedValue(null) },
       },
     },
     bot: { id: "bot", profile: "general" },
@@ -131,7 +127,7 @@ describe("roster delivery without an owned validation receipt", () => {
     const lookup = vi.mocked(f.ctx.deps.prisma.agentWorkbenchRecord.findFirst);
     lookup.mockResolvedValueOnce({ id: "previous-review" } as never);
     await expect(f.attach()).resolves.toMatchObject({
-      code: "ROSTER_VALIDATION_REQUIRED",
+      error: expect.stringContaining("managed delivery"),
     });
     expect(lookup).toHaveBeenCalledWith({
       where: { spaceId: "space", botId: "bot", kind: "policy_owner_review" },
@@ -182,142 +178,6 @@ describe("roster delivery without an owned validation receipt", () => {
       pending.mockRestore();
       receipt.mockRestore();
       validate.mockRestore();
-    }
-  });
-});
-
-describe("interactive delivery in a roster workspace", () => {
-  const bytes = Buffer.from("captured fixture");
-  const hash = createHash("sha256").update(bytes).digest("hex");
-  const baseline = "b".repeat(64);
-  const binding = "c".repeat(64);
-  const reviewDigest = "d".repeat(64);
-  const out = `rost-reviewed-jobs/${"a".repeat(64)}`;
-  const lease = { runId: "run", owner: "worker", fence: 1 };
-
-  function setup() {
-    const f = fixture();
-    Object.assign(f.ctx.run, { trigger: "user", sourceMessageId: "source", branchId: null });
-    Object.assign(f.ctx.bot, { profile: "roster" });
-    f.readFile.mockResolvedValue(bytes);
-    const verifyRosterDraft = vi.fn(async ({ kind }: { kind: string }) => ({
-      schema: "rakazo/roster-draft-readback/v1",
-      kind,
-      sha256: hash,
-      binding,
-      reviewDigest,
-      solutionSha256: baseline,
-    }));
-    const artifact = {
-      id: "verified",
-      name: "verified",
-      mimeType: "text/plain",
-      size: bytes.length,
-    };
-    Object.assign(f.ctx.deps, {
-      runLease: lease,
-      verifyRosterDraft,
-      events: { notify: vi.fn(async () => undefined), append: vi.fn(async () => undefined) },
-    });
-    const save = vi
-      .spyOn(storage, "attachWorkspaceFileToThread")
-      .mockImplementation(async ({ prisma }, { onAttached }) => {
-        await onAttached?.(prisma, artifact as never);
-        return { artifactId: artifact.id, block: {} as never };
-      });
-    const post = vi.spyOn(messages, "persistMessageInTransaction").mockResolvedValue({
-      message: { id: "posted" },
-      eventSeq: 5,
-    } as never);
-    return { ...f, verifyRosterDraft, save, post };
-  }
-
-  it.each([
-    ["call_list_draft", "xlsx"],
-    ["roster_document", "docx"],
-  ])("posts verified formatting of the same assignments (%s)", async (kind, extension) => {
-    const f = setup();
-    const pending = {
-      watch: { out, binding, computerId: "computer" },
-      claim: { saved: { intent: { outputs: [kind], reviewDigest, caseMonth: "2027-01" } } },
-      baseline,
-      digest: "current",
-    } as never;
-    const scope = vi.spyOn(interactive, "readInteractiveRosterDelivery").mockResolvedValue(pending);
-    const validate = vi.spyOn(job, "checkedJobEvidence").mockResolvedValue({
-      revisionEvidence: "validated",
-      solutionSha256: baseline,
-    } as never);
-    try {
-      const path = `${out}/exports/formatted.${extension}`;
-      await expect(f.attach(undefined, path, kind)).resolves.toMatchObject({ ok: true });
-      expect(scope).toHaveBeenCalledTimes(2);
-      expect(f.verifyRosterDraft).toHaveBeenCalledWith(
-        expect.objectContaining({ kind, binding, reviewDigest, solutionSha256: baseline }),
-        f.ctx.context,
-      );
-      expect(f.post).toHaveBeenCalledOnce();
-      expect(f.save.mock.calls[0]?.[1].expectedSha256).toBe(hash);
-
-      f.save.mockClear();
-      f.post.mockClear();
-      f.readFile.mockResolvedValueOnce(Buffer.from("file changed"));
-      await expect(f.attach(undefined, path, kind)).resolves.toHaveProperty("error");
-      expect(f.save).not.toHaveBeenCalled();
-
-      validate.mockResolvedValueOnce({
-        revisionEvidence: "validated",
-        solutionSha256: hash,
-      } as never);
-      f.verifyRosterDraft.mockClear();
-      await expect(f.attach(undefined, path, kind)).resolves.toHaveProperty("error");
-      expect(f.verifyRosterDraft).not.toHaveBeenCalled();
-
-      scope.mockResolvedValueOnce(pending);
-      scope.mockResolvedValueOnce(undefined);
-      await expect(f.attach(undefined, path, kind)).resolves.toHaveProperty("error");
-      expect(f.post).not.toHaveBeenCalled();
-    } finally {
-      vi.restoreAllMocks();
-    }
-  });
-
-  it("returns a matching user upload, not arbitrary generated bytes or a renamed Office document", async () => {
-    const f = setup();
-    const source = vi.spyOn(interactive, "currentDirectDeliverySource").mockResolvedValue({
-      source: { blocks: [{ kind: "file", artifactId: "user-upload" }] },
-    } as never);
-    const lookup = vi.fn(async ({ where }) =>
-      where.hash === hash && where.mimeType === "text/plain"
-        ? { id: "user-upload", name: "original.txt" }
-        : null,
-    );
-    Object.assign(f.ctx.deps.prisma, { artifact: { findFirst: lookup } });
-    try {
-      await expect(f.attach(undefined, "workspace/returned.txt")).resolves.toHaveProperty(
-        "ok",
-        true,
-      );
-      expect(f.save.mock.calls[0]?.[1].name).toBe("original.txt");
-      expect(lookup).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            id: { in: ["user-upload"] },
-            spaceId: "space",
-            branchId: null,
-            runId: null,
-          }),
-        }),
-      );
-      f.save.mockClear();
-      await expect(f.attach(undefined, "workspace/renamed.xlsx")).resolves.toHaveProperty("error");
-      f.readFile.mockResolvedValueOnce(Buffer.from("unreviewed generated file"));
-      await expect(f.attach(undefined, "workspace/report.txt")).resolves.toHaveProperty("error");
-      source.mockResolvedValueOnce(undefined);
-      await expect(f.attach(undefined, "workspace/returned.txt")).resolves.toHaveProperty("error");
-      expect(f.save).not.toHaveBeenCalled();
-    } finally {
-      vi.restoreAllMocks();
     }
   });
 });
