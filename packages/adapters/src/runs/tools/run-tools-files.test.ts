@@ -38,6 +38,7 @@ function fixture(signal = new AbortController().signal) {
     run,
     runId: run.id,
     source: {},
+    state: { reply: {} },
     thread: { id: run.threadId },
     secrets: [],
   } as unknown as RunContext;
@@ -59,6 +60,48 @@ function fixture(signal = new AbortController().signal) {
 }
 
 describe("workspace attachment reads", () => {
+  it("marks Office delivery only after the ordinary attachment message commits", async () => {
+    const f = fixture();
+    const artifact = {
+      id: "original-file",
+      name: "Ward Assignment.xlsx",
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      size: 123,
+    };
+    const post = vi.spyOn(messages, "persistMessageInTransaction").mockResolvedValue({
+      message: { id: "message" },
+      eventSeq: 5,
+    } as never);
+    const save = vi
+      .spyOn(storage, "attachWorkspaceFileToThread")
+      .mockImplementation(async ({ prisma }, { onAttached }) => {
+        await onAttached?.(prisma, artifact as never);
+        return {
+          artifactId: artifact.id,
+          block: { kind: "file", artifactId: artifact.id, ...artifact },
+        };
+      });
+    try {
+      Object.assign(f.ctx.deps.events, { notify: vi.fn().mockResolvedValue(undefined) });
+      f.readFile.mockResolvedValue(new Uint8Array([1, 2, 3]));
+      save.mockRejectedValueOnce(new Error("attachment could not be stored"));
+      await expect(f.attach()).resolves.toHaveProperty("error");
+      expect(f.ctx.state.reply.officeAttachmentPosted).toBeUndefined();
+      await expect(f.attach()).resolves.toMatchObject({ ok: true, artifactId: artifact.id });
+      expect(f.ctx.state.reply.officeAttachmentPosted).toBe(true);
+      expect(post.mock.calls[0]?.[3]).toEqual([
+        expect.objectContaining({
+          kind: "file",
+          artifactId: artifact.id,
+          name: artifact.name,
+          mimeType: artifact.mimeType,
+        }),
+      ]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it("reports a file above the configured attachment limit as too large, not missing", async () => {
     const f = fixture();
     f.readFile.mockRejectedValue(new SandboxFileTooLargeError(1024 * 1024));
@@ -191,7 +234,9 @@ describe("verified roster delivery", () => {
       source.mockResolvedValueOnce(pending).mockResolvedValueOnce(undefined);
       await expect(f.attach(undefined, path, kind)).resolves.toHaveProperty("error");
       expect(post).not.toHaveBeenCalled();
+      expect(f.ctx.state.reply.officeAttachmentPosted).toBeUndefined();
       await expect(f.attach(undefined, path, kind)).resolves.toMatchObject({ ok: true });
+      expect(f.ctx.state.reply.officeAttachmentPosted).toBe(true);
       expect(save.mock.lastCall?.[1].expectedSha256).toBe(sha256);
       expect(post).toHaveBeenCalledOnce();
     } finally {

@@ -45,6 +45,7 @@ import {
 } from "../../tools/workspace-file-tools.js";
 import type { RunContext } from "../assembly/run-context.js";
 import { persistMessageInTransaction, runLeaseFor } from "../assembly/run-messages.js";
+import { isOfficeDeliveryBlock } from "../lifecycle/roster-delivery-reply.js";
 import { textContentArg } from "../turn/tool-text.js";
 import { readStoppedRunFile } from "./run-stopped-file.js";
 import type { ToolCall, ToolHandlers } from "./run-tool-gate.js";
@@ -418,11 +419,14 @@ export const fileTools: ToolHandlers = {
   async attach_file(ctx, call) {
     const { deps, run, bot } = ctx;
     const owned = await ownedRosterDeliveryId(deps.prisma, run);
-    if (owned) return call.finish(await attachOwnedRosterDraft(ctx, call, owned));
-    if (isRosterDeliveryResume(run))
+    if (!owned && isRosterDeliveryResume(run))
       return call.finish({ error: "There is no owned roster delivery for this turn." });
-    if (call.args.rosterOutput !== undefined)
-      return call.finish(await attachOwnedRosterDraft(ctx, call, undefined));
+    if (owned || call.args.rosterOutput !== undefined) {
+      const result = await attachOwnedRosterDraft(ctx, call, owned);
+      if ("ok" in result && result.ok && !result.reused)
+        ctx.state.reply.officeAttachmentPosted = true;
+      return call.finish(result);
+    }
     const filePath = String(call.args.path ?? "");
     const fail = async (error: string) => {
       await recordComputerAction(ctx, call, "attach_file", filePath, { error });
@@ -479,10 +483,12 @@ export const fileTools: ToolHandlers = {
               );
             },
       );
-      if (committed)
+      if (committed) {
+        if (isOfficeDeliveryBlock(saved.block)) ctx.state.reply.officeAttachmentPosted = true;
         await deps.events
           .notify(run.threadId, committed.eventSeq, committed.firstResponseRunId)
           .catch((error) => getLogger().error("thread message realtime notification", error));
+      }
       await recordComputerAction(ctx, call, "attach_file", filePath);
       return call.finish({ ok: true, artifactId: saved.artifactId, path: filePath });
     } catch (error) {

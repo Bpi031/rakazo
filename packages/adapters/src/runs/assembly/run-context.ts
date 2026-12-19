@@ -90,6 +90,8 @@ export interface RunComputerUseState {
 }
 
 export interface ReplyState {
+  /** An Office file was actually posted in this run, independently of validation. */
+  officeAttachmentPosted?: boolean;
   assembled: string;
   currentTextSegment: string;
   messageSegments: MessageBlock[];

@@ -31,6 +31,11 @@ import {
 import type { ExecutorDeps } from "../executor/executor-deps.js";
 import { PAGE_BROWSER_TOOL_NAMES } from "../tools/run-tool-selection.js";
 import {
+  formatRosterDeliveryReply,
+  isOfficeDeliveryBlock,
+  isRosterDeliveryReply,
+} from "./roster-delivery-reply.js";
+import {
   clampUserProgressMessage,
   extractNarrationText,
   isUserProgressClientNonce,
@@ -85,8 +90,10 @@ export async function createReplyState(
     select: { id: true, blocks: true, clientNonce: true },
   });
   for (const message of priorProgress) {
+    const blocks = storedMessageBlocks(message);
+    if (blocks.some(isOfficeDeliveryBlock)) reply.officeAttachmentPosted = true;
     if (!isUserProgressClientNonce(message.clientNonce)) continue;
-    const text = messageBlocksText(storedMessageBlocks(message)).trim();
+    const text = messageBlocksText(blocks).trim();
     if (!text) continue;
     reply.midTurnUserTexts.push(text);
     reply.publishedMidTurnUserMessage = true;
@@ -149,6 +156,10 @@ function nextProgressNonce(ctx: RunContext) {
 export async function publishInterimMessage(ctx: RunContext, text: string, markUnread?: boolean) {
   const { deps, run } = ctx;
   const { reply } = ctx.state;
+  if (isRosterDeliveryReply(ctx)) {
+    text = formatRosterDeliveryReply(text).trim();
+    if (!text) return;
+  }
   await publishMessage(
     deps,
     run,
@@ -255,6 +266,11 @@ export function shownProgress(ctx: Pick<RunContext, "replyMode">) {
 export async function flushProgress(ctx: RunContext) {
   const { deps, run, runId, bot, thread } = ctx;
   const { reply } = ctx.state;
+  // After delivery, show the cleaned final reply instead of its raw token chunks.
+  if (isRosterDeliveryReply(ctx)) {
+    reply.pendingProgress = "";
+    return;
+  }
   // Routines and webhook deliveries may finish silently. Do not leak narration or a
   // partial silence sentinel before the final outcome is known.
   if (
@@ -292,7 +308,7 @@ export async function publishMidTurnNarration(ctx: RunContext, beforeConnectCard
   const extracted = extractNarrationText(reply.messageSegments, reply.currentTextSegment);
   reply.messageSegments = extracted.remaining;
   reply.currentTextSegment = "";
-  const text = redactSecretsAfter(reply.narrationSoFar, extracted.text, ctx.secrets).trim();
+  let text = redactSecretsAfter(reply.narrationSoFar, extracted.text, ctx.secrets).trim();
   reply.narrationSoFar += extracted.text;
   if (!text) return undefined;
   reply.assembled = "";
@@ -300,6 +316,10 @@ export async function publishMidTurnNarration(ctx: RunContext, beforeConnectCard
   reply.pendingProgress = "";
   // Text the redactor still holds back belongs to the text just taken out.
   reply.redactor.skip();
+  if (isRosterDeliveryReply(ctx)) {
+    text = formatRosterDeliveryReply(text).trim();
+    if (!text) return undefined;
+  }
   const promotes = runPromotesMidTurnNarration(run.trigger);
   if (
     text.length <= USER_PROGRESS_MESSAGE_MAX_LENGTH &&
@@ -355,6 +375,7 @@ export async function publishNarrationBeforeAsk(ctx: RunContext) {
  */
 export async function showNarrationStatus(ctx: RunContext, note: string | undefined) {
   const { deps, run, runId, bot, thread } = ctx;
+  if (note && isRosterDeliveryReply(ctx)) note = formatRosterDeliveryReply(note).trim();
   if (
     !note ||
     ctx.scripted ||

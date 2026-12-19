@@ -3,6 +3,7 @@ import {
   historyCompactJob,
   memoryRetainTurnJob,
 } from "@rakazo/adapter-kit";
+import type { MessageBlock } from "@rakazo/contracts";
 import {
   BACKGROUND_HELPER_TRIGGER,
   containsSecret,
@@ -44,6 +45,7 @@ import {
   stripStrayNoResponse,
 } from "../assembly/silent-reply.js";
 import { keptTurnTranscript, saveLatestStepScreenshot } from "../turn/tool-step-calls.js";
+import { formatRosterDeliveryReply, isRosterDeliveryReply } from "./roster-delivery-reply.js";
 import { enqueueSteeringContinuation, renewRunLease } from "./run-lifecycle.js";
 import {
   completionMarksUnread,
@@ -329,15 +331,25 @@ async function finalReply(ctx: RunContext) {
       skipEmptyFallback: reply.publishedTerminalSubagent || reply.publishedMidTurnUserMessage,
     });
   }
-  const blocks = ctx.state.handedOff
+  let blocks = ctx.state.handedOff
     ? []
     : finalBlocksAfterMidTurnProgress(
         redactBlocks(completionBlocks, ctx.secrets),
         reply.publishedMidTurnUserMessage || runAllowsSilentEmpty(run.trigger),
       );
+  const rosterDelivery = isRosterDeliveryReply(ctx);
+  if (rosterDelivery)
+    blocks = blocks.flatMap<MessageBlock>((block) => {
+      if (block.kind !== "text") return [block];
+      const text = formatRosterDeliveryReply(block.text).trim();
+      return text ? [{ ...block, text }] : [];
+    });
+  const assembled = rosterDelivery
+    ? formatRosterDeliveryReply(silentReply.assembled).trim()
+    : silentReply.assembled;
   const text = ctx.state.handedOff
     ? ""
-    : redactSecrets(completionNotificationBody(silentReply.assembled, blocks), ctx.secrets);
+    : redactSecrets(completionNotificationBody(assembled, blocks), ctx.secrets);
   if (containsSecret(text, ctx.secrets)) {
     throw new Error("refusing to persist a secret in the thread");
   }
