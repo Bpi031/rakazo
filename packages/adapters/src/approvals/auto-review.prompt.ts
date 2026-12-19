@@ -8,7 +8,7 @@ import { invalidRosterAutoReview, ROSTER_OWNER_REQUEST_MAX } from "./roster-auto
 const ROSTER_REVIEW_PASS =
   "The current manager message clearly asks to start one rerun for this same month and deliver the proposed draft types here. An explicit limit must match the proposed seconds. Without an explicit limit, the confirmed usual limit may be used only for a clear rerun request.";
 const ROSTER_REVIEW_ASK =
-  "It is only a question, explanation, status or export request, a quotation, a negation or a conditional request whose condition has not been verified. Ask also if the month, number of runs, duration or outputs do not match, or if rules, inputs or the recipient would change.";
+  "It is only a question, explanation, status or export request, a quotation, a negation or a conditional request whose condition has not been verified. Ask also if the request adds a rule, a month-only exception, or an assignment change before the rerun, even if it never says 'rule'. Ask if month, number of runs, duration, outputs, inputs or recipient do not match.";
 
 const MAX_TASK_CHARS = 400;
 /** A new site is judged on the owner's words alone, so they get more room. */

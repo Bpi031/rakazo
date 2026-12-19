@@ -95,7 +95,7 @@ export async function beginRuleTurn(ctx: RunContext, messageId: string, text: st
   const current = ctx.state.ruleTurn;
   if (current?.intent === "edit") {
     if (intent === "notes" || (intent === "other" && stopsRuleEdit(text))) {
-      ctx.state.ruleTurn = { intent, messageId: current.messageId };
+      ctx.state.ruleTurn = { intent, messageId: current.messageId, readOnlyRequested: true };
       await saveTask(ctx, "withdrawn");
       return;
     }
@@ -124,6 +124,7 @@ export async function beginRuleTurn(ctx: RunContext, messageId: string, text: st
   ctx.state.ruleTurn = {
     messageId,
     intent,
+    ...(intent === "other" && stopsRuleEdit(text) ? { readOnlyRequested: true } : {}),
     task: ruleTiming(text),
     caseMonth: anotherMonth ? undefined : month,
   };
@@ -210,6 +211,7 @@ const taskRequest = z.discriminatedUnion("operation", [
   z.strictObject({ operation: z.literal("list"), month: ruleMonth.optional() }),
   z.strictObject({
     operation: z.literal("plan"),
+    taskId: reviewId.optional(),
     target: ruleTarget.exclude(["unspecified"]),
     from: ruleMonth.optional(),
     through: ruleMonth.optional(),
@@ -226,7 +228,7 @@ const taskRequest = z.discriminatedUnion("operation", [
 export const ruleTaskTool = {
   name: ruleTaskToolName,
   description:
-    "Track a real manager-requested scheduling change, not a note or preference. Plan the current request with its executable target and effective months (inclusive YYYY-MM; omit through for standing scope). Use waitingInputs only if necessary facts or target files are missing. List applicable tasks before a roster build or launch. After reviewing a separate .rost revision, link each task with verify and its exact changed ruleIds. Compare the manager's instruction with CNL first. This tool grants no policy approval or solve authority.",
+    "Track an actual rule change. Plan with its target and effective months (YYYY-MM; omit through for standing scope). Pass taskId for a manager follow-up to an open task. Use waitingInputs if the case is not ready. List before a rerun. Link the task to a checked Rost review with verify after comparing CNL to the request. Does not approve or launch.",
   inputSchema: {
     type: "object",
     properties: {
@@ -253,30 +255,84 @@ export async function handleRuleTask(ctx: RunContext, raw: unknown) {
   const edit = ctx.state.ruleTurn;
   if (!request || !edit || !canTrackRules(ctx)) return { status: "unavailable" };
   if (request.operation === "plan") {
-    if (edit.intent === "notes" || edit.intent === "other" || edit.review)
+    if (edit.intent === "notes" || edit.readOnlyRequested || edit.review)
       return { status: "not_a_new_policy_request" };
-    const existing = edit.task;
+    const prior = request.taskId
+      ? await readRuleTasks(ctx.deps.prisma, ctx.run).then(({ tasks, incomplete }) =>
+          !incomplete
+            ? tasks.find(
+                ({ id, status }) =>
+                  id === request.taskId && status !== "checked" && status !== "approved",
+              )
+            : undefined,
+        )
+      : undefined;
+    if (request.taskId && !prior) return { status: "open_task_not_found" };
+    if (edit !== ctx.state.ruleTurn) return { status: "rule_task_changed" };
+    const existing = prior?.payload ?? edit.task;
     if (
       (existing?.target && existing.target !== request.target) ||
-      (existing?.from && existing.from !== request.from) ||
-      (existing?.through && existing.through !== request.through)
+      (!prior && existing?.from && existing.from !== request.from) ||
+      (!prior && existing?.through && existing.through !== request.through)
     )
       return {
         status: "scope_conflict",
         action: "Use the effective scope in the manager's message; clarify if it is ambiguous.",
       };
-    const { operation: _operation, ...metadata } = request;
+    const { operation: _operation, taskId: _taskId, ...metadata } = request;
+    const messageId = prior?.payload.messageId ?? edit.messageId;
+    const revisions = prior
+      ? [
+          ...new Set([
+            ...(existing?.revisions ?? []),
+            ...(edit.task?.revisions ?? []),
+            edit.messageId,
+          ]),
+        ].filter((id) => id !== messageId)
+      : existing?.revisions;
+    if (revisions && revisions.length > 24) return { status: "task_history_needs_reconciliation" };
     const value = taskPayload.safeParse({
-      ...existing,
+      // A manager follow-up replaces the proposed scope and clears earlier evidence.
+      ...(prior ? {} : existing),
       ...metadata,
+      ...(revisions ? { revisions } : {}),
       review: null,
-      messageId: edit.messageId,
+      messageId,
       branch: ruleTaskBranch(ctx.run),
     });
     if (!value.success) return { status: "invalid_scope" };
+    const status = request.waitingInputs ? "scheduled" : "draft";
+    if (prior) {
+      const payload = value.data;
+      const updated = await ctx.deps.prisma.$transaction(async (tx) => {
+        const saved = await tx.agentWorkbenchRecord.updateMany({
+          where: {
+            ...ruleTaskScope(ctx.run),
+            id: prior.id,
+            status: prior.status,
+            digest: prior.digest,
+          },
+          data: { status, payload, digest: teamDigest(payload) },
+        });
+        if (saved.count !== 1) return false;
+        if (messageId !== edit.messageId)
+          await tx.agentWorkbenchRecord.updateMany({
+            where: {
+              ...ruleTaskScope(ctx.run),
+              id: ruleTaskId(ctx.run, edit.messageId),
+              status: "requested",
+              runId: ctx.runId,
+            },
+            data: { status: "withdrawn" },
+          });
+        return true;
+      });
+      if (!updated || edit !== ctx.state.ruleTurn) return { status: "rule_task_changed" };
+    }
+    edit.messageId = messageId;
     edit.intent = "edit";
     edit.task = value.data;
-    await saveTask(ctx, request.waitingInputs ? "scheduled" : "draft");
+    if (!prior) await saveTask(ctx, status);
     return {
       status: request.waitingInputs ? "scheduled" : "open",
       taskId: ruleTaskId(ctx.run, edit.messageId),
@@ -552,6 +608,11 @@ export async function ruleTurnSummary(ctx: RunContext) {
       edit.review = undefined;
       edit.draft = true;
     } else {
+      if (edit.task?.evidence?.review !== live.id) {
+        edit.draft = true;
+        await saveTask(ctx, "draft");
+        return "**Policy draft checked.** The manager's rule change has not been linked to that revision.";
+      }
       await saveTask(ctx, live.status === "approved" ? "approved" : "checked");
       if (jobOut && live.status !== "pending") return jobSummary(live.revisionEvidence);
       if (live.status === "approved")
@@ -563,8 +624,11 @@ export async function ruleTurnSummary(ctx: RunContext) {
   }
   if (edit.task?.evidence) {
     const evidence = edit.task.evidence;
-    const live = await currentReview(ctx, evidence.review);
-    if (live && evidence.ruleIds.every((id) => live.ruleIds?.includes(id)))
+    const live = await bestEffort(
+      "recheck the linked executable rule change",
+      new PolicyWorkflow(ctx.deps).ruleTaskEvidence(ctx.run, evidence.review, evidence.ruleIds),
+    );
+    if (live?.month === evidence.month && live.fingerprint === evidence.fingerprint)
       return "**Linked to a checked policy revision.** Approval and run authorization are separate.";
     edit.task = { ...edit.task, evidence: undefined };
     edit.draft = true;

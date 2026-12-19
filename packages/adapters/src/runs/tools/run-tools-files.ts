@@ -28,7 +28,9 @@ import {
   existingRosterDraft,
   isOwnedDraftPath,
   isRosterDeliveryResume,
+  ownedDraftOutput,
   ownedRosterDeliveryId,
+  readInteractiveRosterDraft,
   readRosterDelivery,
   rosterReadbackReceipt,
 } from "../../policy/roster-delivery.js";
@@ -192,7 +194,7 @@ type DraftFileCall = FileCall & Pick<ToolCall, "args">;
 export async function attachOwnedRosterDraft(
   ctx: DraftFileContext,
   call: DraftFileCall,
-  id: string,
+  id: string | undefined,
   expectedSolutionSha256?: string,
 ) {
   const { deps, run } = ctx;
@@ -202,30 +204,39 @@ export async function attachOwnedRosterDraft(
   const stale = { error: "This roster delivery is no longer current. Check the latest request." };
   const kind = rosterDraftKind.safeParse(call.args.rosterOutput).data;
   const lease = runLeaseFor(deps, run.id);
+  const filePath = String(call.args.path ?? "");
+  const interactiveOut = id ? undefined : ownedDraftOutput(filePath);
   if (
     !kind ||
     !lease ||
     !deps.verifyRosterDraft ||
+    (!id && !interactiveOut) ||
     ctx.computer.mode !== "dedicated" ||
     ctx.thread.id !== run.threadId ||
     (ctx.source.conversationThreadId && ctx.source.conversationThreadId !== run.threadId)
   )
     return unavailable;
+  const loadDelivery = (tx: Prisma.TransactionClient) =>
+    id
+      ? readRosterDelivery(tx, run, lease, id)
+      : interactiveOut
+        ? readInteractiveRosterDraft(tx, run, lease, interactiveOut)
+        : undefined;
   try {
-    const pending = await readRosterDelivery(deps.prisma, run, lease, id);
-    if (!pending || !pending.claim.saved.intent.outputs.includes(kind)) return stale;
-    const prior = await existingRosterDraft(deps.prisma, run, pending, kind);
+    const pending = await loadDelivery(deps.prisma);
+    if (!pending?.claim.saved.intent.outputs.includes(kind)) return stale;
+    const prior = id ? await existingRosterDraft(deps.prisma, run, pending, kind) : undefined;
     if (prior && expectedSolutionSha256 && prior.solutionSha256 !== expectedSolutionSha256)
       return unavailable;
     if (prior) return { ok: true, artifactId: prior.artifactId, reused: true };
 
-    const filePath = String(call.args.path ?? "");
     const { out, binding, computerId } = pending.watch;
     if (!isOwnedDraftPath(out, filePath, kind)) return unavailable;
     const candidate = await checkedJobEvidence(deps, run, out, computerId, pending.candidate);
     if (
       candidate?.revisionEvidence !== "validated" ||
       !candidate.solutionSha256 ||
+      ("baseline" in pending && pending.baseline !== candidate.solutionSha256) ||
       (expectedSolutionSha256 && candidate.solutionSha256 !== expectedSolutionSha256) ||
       (pending.claim.saved.deliveryResume &&
         pending.claim.saved.deliveryResume.solutionSha256 !== candidate.solutionSha256) ||
@@ -273,14 +284,19 @@ export async function attachOwnedRosterDraft(
       },
       async (tx, artifact) => {
         ctx.context.signal.throwIfAborted();
-        const current = await readRosterDelivery(tx, run, lease, id);
+        const current = await loadDelivery(tx);
         if (
           !current ||
           current.watch.binding !== proof.binding ||
-          current.claim.saved.intent.reviewDigest !== proof.reviewDigest
+          current.claim.saved.intent.reviewDigest !== proof.reviewDigest ||
+          ("sourceDigest" in pending &&
+            (!("sourceDigest" in current) ||
+              !("baseline" in current) ||
+              current.baseline !== proof.solutionSha256 ||
+              current.sourceDigest !== pending.sourceDigest))
         )
           throw new Error("Stale roster delivery.");
-        const existing = await existingRosterDraft(tx, run, current, kind);
+        const existing = id ? await existingRosterDraft(tx, run, current, kind) : undefined;
         if (existing) throw new RosterDraftAlreadyAttached(existing.artifactId);
         committed = await persistMessageInTransaction(
           tx,
@@ -292,13 +308,14 @@ export async function attachOwnedRosterDraft(
           false,
           lease,
         );
-        await recordDeliveredRosterDraft(tx, current.claim, {
-          kind,
-          artifactId: artifact.id,
-          messageId: committed.message.id,
-          solutionSha256: proof.solutionSha256,
-          sha256: proof.sha256,
-        });
+        if (id)
+          await recordDeliveredRosterDraft(tx, current.claim, {
+            kind,
+            artifactId: artifact.id,
+            messageId: committed.message.id,
+            solutionSha256: proof.solutionSha256,
+            sha256: proof.sha256,
+          });
       },
     );
     if (committed)
@@ -314,6 +331,39 @@ export async function attachOwnedRosterDraft(
     ctx.context.signal.throwIfAborted();
     return unavailable;
   }
+}
+
+export const rosterAttachmentRequired =
+  "No file was attached. This roster output needs Rost validation and saved-file readback.";
+
+export function requiresVerifiedRosterFile(
+  ctx: Pick<RunContext, "bot" | "run" | "deps">,
+  path: string,
+  bytes: Uint8Array,
+  name?: string,
+) {
+  // Managed output paths never degrade to ordinary downloads, even during drain.
+  if (path.replaceAll("\\", "/").split("/").includes("rost-reviewed-jobs")) return true;
+  const { bot, run, deps } = ctx;
+  if (
+    !bot.computerId ||
+    !deps.hasOwnedRosterBoundary?.({
+      spaceId: run.spaceId,
+      userId: run.userId,
+      botId: bot.id,
+      computerId: bot.computerId,
+    })
+  )
+    return false;
+  // The qualified roster workspace is a dedicated delivery lane. Office files and
+  // archives (including renamed OOXML) need provenance; ordinary text/media do not.
+  return (
+    /\.(?:xlsx?|xlsm|xlsb|docx?|docm|ods|odt|csv|tsv|zip|gz|tar|7z)$/iu.test(path) ||
+    /\.(?:xlsx?|xlsm|xlsb|docx?|docm|ods|odt|csv|tsv|zip|gz|tar|7z)$/iu.test(name ?? "") ||
+    (bytes[0] === 0x50 && bytes[1] === 0x4b) ||
+    (bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0) ||
+    (bytes[0] === 0x1f && bytes[1] === 0x8b)
+  );
 }
 
 /** Workspace files, attachments, plots and generated media. */
@@ -369,8 +419,10 @@ export const fileTools: ToolHandlers = {
     const { deps, run, bot } = ctx;
     const owned = await ownedRosterDeliveryId(deps.prisma, run);
     if (owned) return call.finish(await attachOwnedRosterDraft(ctx, call, owned));
-    if (isRosterDeliveryResume(run) || call.args.rosterOutput !== undefined)
+    if (isRosterDeliveryResume(run))
       return call.finish({ error: "There is no owned roster delivery for this turn." });
+    if (call.args.rosterOutput !== undefined)
+      return call.finish(await attachOwnedRosterDraft(ctx, call, undefined));
     const filePath = String(call.args.path ?? "");
     const fail = async (error: string) => {
       await recordComputerAction(ctx, call, "attach_file", filePath, { error });
@@ -384,6 +436,15 @@ export const fileTools: ToolHandlers = {
       return fail("Use the 64-character SHA-256 from the saved-file readback receipt.");
     const read = await readWorkspaceFile(ctx, call, filePath);
     if ("error" in read) return fail(read.error);
+    if (
+      requiresVerifiedRosterFile(
+        ctx,
+        filePath,
+        read.bytes,
+        typeof call.args.name === "string" ? call.args.name : undefined,
+      )
+    )
+      return fail(rosterAttachmentRequired);
     try {
       // Background runs post no message (publishMessage drops attachment blocks).
       const background = isBackgroundRunTrigger(run.trigger);

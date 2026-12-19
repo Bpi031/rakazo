@@ -1,6 +1,11 @@
+import { createHash } from "node:crypto";
 import { SandboxFileTooLargeError } from "@rakazo/adapter-kit";
 import { describe, expect, it, vi } from "vitest";
+import * as delivery from "../../policy/roster-delivery.js";
+import * as job from "../../policy/verified-job.js";
+import * as storage from "../../storage/thread-artifacts.js";
 import type { RunContext } from "../assembly/run-context.js";
+import * as messages from "../assembly/run-messages.js";
 import type { ToolCall } from "./run-tool-gate.js";
 import { fileTools, readWorkspaceFile } from "./run-tools-files.js";
 
@@ -43,12 +48,13 @@ function fixture(signal = new AbortController().signal) {
     finish: async (result: unknown) => result,
   } as ToolCall;
   return {
+    ctx,
     readFile,
     computer,
     put,
     read: (file = filePath) => readWorkspaceFile(ctx, call, file),
-    attach: (expectedSha256: string) =>
-      fileTools.attach_file!(ctx, { ...call, args: { path: filePath, expectedSha256 } }),
+    attach: (expectedSha256?: string, path = filePath, rosterOutput?: string) =>
+      fileTools.attach_file!(ctx, { ...call, args: { path, expectedSha256, rosterOutput } }),
   };
 }
 
@@ -87,5 +93,109 @@ describe("workspace attachment reads", () => {
     });
     expect(f.computer).not.toHaveBeenCalled();
     expect(f.put).not.toHaveBeenCalled();
+  });
+});
+
+describe("verified roster delivery", () => {
+  const out = `rost-reviewed-jobs/${"a".repeat(64)}`;
+  const baseline = "b".repeat(64);
+  const binding = "c".repeat(64);
+  const reviewDigest = "d".repeat(64);
+  const bytes = Buffer.from("saved fixture");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+
+  it.each([
+    ["call_list_draft", "draft-6.xlsx", new Uint8Array([0x50, 0x4b, 3, 4])],
+    ["roster_document", "draft-6.docx", new Uint8Array([0x50, 0x4b, 3, 4])],
+    ["call_list_draft", "draft-6.txt", new Uint8Array([0x50, 0x4b, 3, 4])],
+  ])("refuses unchecked %s bytes through a plain attachment (%s)", async (_, name, body) => {
+    const f = fixture();
+    Object.assign(f.ctx.run, { trigger: "user" });
+    Object.assign(f.ctx.bot, { computerId: "computer" });
+    Object.assign(f.ctx.deps, { hasOwnedRosterBoundary: () => true });
+    f.readFile.mockResolvedValue(body);
+    const hash = createHash("sha256").update(body).digest("hex");
+    await expect(f.attach(hash, `workspace/${name}`)).resolves.toMatchObject({
+      error: expect.stringContaining("saved-file readback"),
+    });
+    expect(f.put).not.toHaveBeenCalled();
+  });
+
+  it("cannot fall back when an owned job has no verifier", async () => {
+    const f = fixture();
+    vi.mocked(f.ctx.deps.prisma.agentWorkbenchRecord.findFirst).mockResolvedValueOnce({
+      id: "owned",
+    } as never);
+    await expect(
+      f.attach(undefined, `${out}/exports/draft-6.xlsx`, "call_list_draft"),
+    ).resolves.toHaveProperty("error");
+    expect(f.readFile).not.toHaveBeenCalled();
+    expect(f.put).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["call_list_draft", "xlsx"],
+    ["roster_document", "docx"],
+  ])("requires fresh validation and readback before posting %s", async (kind, extension) => {
+    const f = fixture();
+    Object.assign(f.ctx.run, { trigger: "user" });
+    const path = `${out}/exports/formatted.${extension}`;
+    const verify = vi.fn().mockResolvedValue({
+      schema: "rakazo/roster-draft-readback/v1",
+      kind,
+      binding,
+      reviewDigest,
+      sha256,
+      solutionSha256: baseline,
+    });
+    Object.assign(f.ctx.deps, {
+      runLease: { runId: f.ctx.run.id, owner: "worker", fence: 1 },
+      verifyRosterDraft: verify,
+      events: { notify: vi.fn().mockResolvedValue(undefined) },
+    });
+    const pending = {
+      watch: { out, binding, computerId: "computer" },
+      claim: { saved: { intent: { outputs: [kind], reviewDigest, caseMonth: "2027-01" } } },
+      baseline,
+      sourceDigest: "manager-request",
+    } as never;
+    const source = vi.spyOn(delivery, "readInteractiveRosterDraft").mockResolvedValue(pending);
+    const check = vi
+      .spyOn(job, "checkedJobEvidence")
+      .mockResolvedValue({ revisionEvidence: "validated", solutionSha256: baseline } as never);
+    const save = vi
+      .spyOn(storage, "attachWorkspaceFileToThread")
+      .mockImplementation(async ({ prisma }, { onAttached }) => {
+        await onAttached?.(prisma, {
+          id: "artifact",
+          name: "draft",
+          mimeType: "text/plain",
+          size: bytes.length,
+        } as never);
+        return { artifactId: "artifact", block: {} as never };
+      });
+    const post = vi.spyOn(messages, "persistMessageInTransaction").mockResolvedValue({
+      message: { id: "message" },
+      eventSeq: 5,
+    } as never);
+    try {
+      f.readFile.mockResolvedValue(bytes);
+      check.mockRejectedValueOnce(new Error("seven hard-rule violations"));
+      await expect(f.attach(undefined, path, kind)).resolves.toHaveProperty("error");
+      expect(verify).not.toHaveBeenCalled();
+      verify.mockResolvedValueOnce(undefined);
+      await expect(f.attach(undefined, path, kind)).resolves.toHaveProperty("error");
+      f.readFile.mockResolvedValueOnce(Buffer.from("changed after readback"));
+      await expect(f.attach(undefined, path, kind)).resolves.toHaveProperty("error");
+      expect(save).not.toHaveBeenCalled();
+      source.mockResolvedValueOnce(pending).mockResolvedValueOnce(undefined);
+      await expect(f.attach(undefined, path, kind)).resolves.toHaveProperty("error");
+      expect(post).not.toHaveBeenCalled();
+      await expect(f.attach(undefined, path, kind)).resolves.toMatchObject({ ok: true });
+      expect(save.mock.lastCall?.[1].expectedSha256).toBe(sha256);
+      expect(post).toHaveBeenCalledOnce();
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });

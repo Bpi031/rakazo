@@ -8,7 +8,8 @@ When the manager changes a scheduling rule, prepare a separate executable
 `.rost` revision even without a run request. A standing note alone is not a
 policy change. Check all requested differences and follow the review tool's
 advertised schema. A month-only exception never becomes a standing rule.
-Keep future-only notes, report layout changes and explanations separate.
+Track future rule changes as open policy work until the applicable `.rost`
+model is ready. Keep report layout changes and explanations separate.
 
 Use Python for extraction and export. Preserve workbooks, person IDs, source
 hashes and confirmed intent. Reconcile leave by person, not by post. Ask only

@@ -1,6 +1,5 @@
-import type { Run } from "@rakazo/db";
+import type { Prisma, Run } from "@rakazo/db";
 import { z } from "zod";
-import type { ExecutorDeps } from "../runs/executor/executor-deps.js";
 import { teamDigest } from "../teams/team-policy.js";
 import { reviewedRuleFingerprint } from "./rule-delta.js";
 
@@ -76,7 +75,9 @@ export function appliesTo(task: Pick<RuleTaskPayload, "from" | "through">, month
   return (!task.from || month >= task.from) && (!task.through || month <= task.through);
 }
 
-export async function readRuleTasks(prisma: ExecutorDeps["prisma"], run: TaskRun) {
+type RuleTaskStore = Pick<Prisma.TransactionClient, "agentWorkbenchRecord">;
+
+export async function readRuleTasks(prisma: RuleTaskStore, run: TaskRun) {
   const branch = ruleTaskBranch(run);
   const rows = await prisma.agentWorkbenchRecord.findMany({
     where: {
@@ -108,7 +109,11 @@ export async function readRuleTasks(prisma: ExecutorDeps["prisma"], run: TaskRun
 }
 
 export function hasMonthlyTasks(tasks: Awaited<ReturnType<typeof readRuleTasks>>) {
-  return tasks.incomplete || tasks.tasks.some(({ payload }) => payload.target === "monthly_roster");
+  return tasks.incomplete || tasks.tasks.some(({ payload }) => affectsMonthlyRoster(payload));
+}
+
+function affectsMonthlyRoster(task: Pick<RuleTaskPayload, "target">) {
+  return task.target !== "ward_allocation" && task.target !== "export";
 }
 
 export function taskEvidenceFor(task: RuleTaskPayload, month: string) {
@@ -120,7 +125,7 @@ export function taskEvidenceFor(task: RuleTaskPayload, month: string) {
 // Match a same-month receipt to the exact review or to unchanged executable
 // rules and context in a later independently checked revision.
 export async function ruleTasksBlockRun(
-  prisma: ExecutorDeps["prisma"],
+  prisma: RuleTaskStore,
   run: TaskRun,
   month: string,
   id: string,
@@ -130,7 +135,7 @@ export async function ruleTasksBlockRun(
   return (
     incomplete ||
     tasks.some(({ payload }) => {
-      if (payload.target !== "monthly_roster" || !appliesTo(payload, month)) return false;
+      if (!affectsMonthlyRoster(payload) || !appliesTo(payload, month)) return false;
       const proof = taskEvidenceFor(payload, month);
       return (
         !proof ||

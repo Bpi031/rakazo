@@ -37,7 +37,12 @@ import {
 } from "../lifecycle/user-progress.js";
 import type { ToolCall, ToolHandlers } from "./run-tool-gate.js";
 import type { AttachmentBlock } from "./run-tools-files.js";
-import { readWorkspaceFile, saveWorkspaceFile } from "./run-tools-files.js";
+import {
+  readWorkspaceFile,
+  requiresVerifiedRosterFile,
+  rosterAttachmentRequired,
+  saveWorkspaceFile,
+} from "./run-tools-files.js";
 
 const ZIP_HELPS = new Set(["file not found or unreadable", "unsupported attachment type"]);
 
@@ -111,6 +116,8 @@ async function savedCopies(
       const hint = ZIP_HELPS.has(file.error) ? "; zip it and send the zip" : "";
       return { error: `${path}: ${file.error}${hint}. Nothing was sent.` };
     }
+    if (requiresVerifiedRosterFile(ctx, path, file.bytes))
+      return { error: rosterAttachmentRequired };
     read.push({ path, bytes: file.bytes });
   }
   const files: AttachmentBlock[] = [];

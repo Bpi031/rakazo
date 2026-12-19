@@ -47,6 +47,7 @@ vi.mock("../../bots/group-post.js", () => ({
   postToGroup: mocks.postToGroup,
 }));
 vi.mock("./run-tools-files.js", () => ({
+  requiresVerifiedRosterFile: () => false,
   readWorkspaceFile: mocks.readWorkspaceFile,
   saveWorkspaceFile: mocks.saveWorkspaceFile,
 }));

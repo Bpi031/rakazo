@@ -411,6 +411,15 @@ already recorded decision.
    saying it can be downloaded. Label drafts honestly, with the modeled
    period, unmet preferences and proof status. A server path is not a download.
 
+On a computer enrolled for managed roster delivery, Office files and archives
+cannot fall back to an ordinary attachment. For a formatting-only follow-up
+on a delivered managed job, save the revised file inside that job's exports
+directory and attach it with the same `rosterOutput` kind. Rakazo rechecks the
+original assignments and the new saved file. A different assignment needs a
+separately checked candidate through the owned workflow. If the verifier or
+case profile is absent, report that no verified draft was delivered. Do not
+start another solve or change the file type to work around that result.
+
 ## Stop Only At A Real Boundary
 
 Ask concise business questions if intent is ambiguous. For proven infeasibility,

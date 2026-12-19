@@ -15,15 +15,13 @@ Treat a request to add, change or remove scheduling rules as policy work,
 including corrections arriving mid-turn. A memory, Markdown note, Python
 export edit or assignment swap is never an executable rule change.
 
-- For a current or standing change, identify the applicable month and baseline.
-  Reconcile any pending drafts before creating a separate versioned `.rost`.
-  For "this month only", leave standing notes and future months alone.
-- For explicit future-only or remember-only requests, record the scoped note
-  without altering this month. Say that no current policy changed. Keep
-  spreadsheet formatting in the exporter. Explain-only requests are read-only.
-- If the scope or rule meaning is missing, ask before making changes. Never
-  turn notes into approval. Track every requested addition, edit and removal.
-  Check the draft and verify its generated CNL before syncing standing notes.
+- Use `roster_rule_tasks plan` for current, future and standing rule changes.
+  Identify the affected month and model from the manager's instructions. Keep
+  a future change open if its model or inputs are missing; never substitute
+  Markdown or memory for a rule. For a one-month exception leave other months
+  unchanged. Keep formatting in the exporter and explanations read-only.
+- If the meaning or scope is unclear, ask. Keep the approved baseline intact,
+  create a separate `.rost`, and check and verify its CNL.
 - On an integrated host offering `review` with purpose `rule_change`, submit
   both source paths, working directories and every changed rule ID together
   using that purpose. Follow the host workflow below only for tools actually

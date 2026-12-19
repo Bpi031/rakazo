@@ -220,7 +220,7 @@ export const computerTools: ConnectorTool[] = [
   {
     name: "attach_file",
     description:
-      "Attach a workspace file from this bot's home to the chat thread as an image or common file. The user sees it. The file stays in place; users can open it from the message and from the Artifacts tab. For a Rost workbook, use the workbook_sha256 from the successful saved-file readback as expectedSha256. This binds the uploaded bytes to readback, not to policy approval. For a self-contained HTML page, document, or anything else meant to be viewed on its own — give it name and description: a title and a one-line summary. Skip them for an ordinary attachment like a log file or export. To UPDATE something you already made, call this again with the exact same name — it becomes a new version of that same artifact instead of a separate one; a different name always starts a new artifact.",
+      "Attach a saved workspace file to this chat. For a managed roster draft set rosterOutput; Rakazo checks the owned candidate and the saved file before posting it. A hash alone is not validation. Other saved-workbook readback hashes can be supplied as expectedSha256. Give standalone files a title and one-line description; the same name makes a new version.",
     inputSchema: {
       type: "object",
       properties: {
@@ -232,7 +232,7 @@ export const computerTools: ConnectorTool[] = [
           type: "string",
           enum: rosterDraftKind.options,
           description:
-            "For an owned roster completion only: the requested draft this file contains.",
+            "The draft kind for an owned completion or formatting the same verified assignments from a delivered managed job.",
         },
       },
       required: ["path"],

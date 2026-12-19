@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { RunContext } from "../runs/assembly/run-context.js";
 import type { ToolCall } from "../runs/tools/run-tool-gate.js";
-import { managedToolHandlers } from "../runs/tools/run-tools-managed.js";
+import { managedToolHandlers, managedTools } from "../runs/tools/run-tools-managed.js";
 import { PolicyWorkflow } from "./policy-workflow.js";
 import { reviewedRuleFingerprint } from "./rule-delta.js";
 import type { RuleTurn } from "./rule-intent.js";
@@ -92,6 +92,92 @@ it("leaves the work open when the agent writes only Markdown and memory", async 
     }),
   );
   expect(JSON.stringify(upsert.mock.calls)).not.toContain("weekend G");
+});
+it("lets the model plan a declarative senior-round change and link a later scope message", async () => {
+  const { ctx, upsert, findMany } = fixture();
+  await beginRuleTurn(
+    ctx,
+    "senior-rounds",
+    "For On call Senior, no Sunday/PH round should be assigned to them",
+  );
+  expect(ctx.state.ruleTurn?.intent).toBe("unknown");
+  const plan = {
+    operation: "plan",
+    target: "monthly_roster",
+    from: "2027-01",
+    waitingInputs: false,
+  };
+  const task = await handleRuleTask(ctx, plan);
+  expect(task).toMatchObject({ status: "open" });
+  const saved = upsert.mock.lastCall![0].create;
+  findMany.mockResolvedValue([saved]);
+  expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-01", "a".repeat(64))).toBe(true);
+
+  ctx.state.ruleTurn = undefined;
+  await beginRuleTurn(ctx, "scope", "This month only");
+  const update = vi.fn().mockResolvedValue({ count: 1 });
+  Object.assign(ctx.deps.prisma, {
+    $transaction: (callback: (tx: object) => unknown) =>
+      callback({ agentWorkbenchRecord: { updateMany: update } }),
+  });
+  await expect(
+    handleRuleTask(ctx, { ...plan, taskId: saved.id, through: "2027-01" }),
+  ).resolves.toMatchObject({ status: "open", taskId: saved.id });
+  expect(update.mock.calls[0]?.[0].data.payload).toMatchObject({
+    messageId: "senior-rounds",
+    revisions: ["scope"],
+    through: "2027-01",
+    review: null,
+  });
+  expect(await ruleTurnSummary(ctx)).not.toMatch(/applied|approved/i);
+});
+
+it("blocks an unresolved task even before the model has identified its executable target", async () => {
+  const { ctx, upsert, findMany } = fixture();
+  await beginRuleTurn(ctx, "new-rule", "Add a standby rule.");
+  findMany.mockResolvedValue([upsert.mock.lastCall![0].create]);
+  expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-01", "a".repeat(64))).toBe(true);
+  findMany.mockResolvedValue([]);
+  expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-01", "a".repeat(64))).toBe(false);
+});
+
+it.each([
+  ["Gemini via managed Codex", "codex"],
+  ["GPT via managed Codex", "codex"],
+  ["Claude Code via Pi", "pi"],
+])("replays a future TKO-style rule through the %s host tool surface", async (_, runtime) => {
+  const { ctx, upsert, findMany } = fixture();
+  Object.assign(ctx, { trust: { receivedOutsideMessage: async () => false } });
+  ctx.tools.offered = managedTools({
+    runtime,
+    direct: true,
+    roster: true,
+    privateRoster: true,
+    completion: false,
+  });
+  await beginRuleTurn(
+    ctx,
+    "feb-request",
+    "From February 2027, those on Senior should not cover Sunday or public holiday rounds.",
+  );
+  const planCall = {
+    name: "roster_rule_tasks",
+    args: { operation: "plan", target: "monthly_roster", from: "2027-02", waitingInputs: true },
+    finish: (value: unknown) => value,
+  } as unknown as ToolCall;
+  await expect(managedToolHandlers.roster_rule_tasks!(ctx, planCall)).resolves.toMatchObject({
+    status: "scheduled",
+  });
+  const saved = upsert.mock.lastCall![0].create;
+  findMany.mockResolvedValue([saved]);
+  expect(
+    blocksRuleStorage(ctx.state.ruleTurn, "write_file", {
+      path: "workspace/rules/standing_rules.md",
+    }),
+  ).toBe(true);
+  expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-02", "a".repeat(64))).toBe(true);
+  expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-01", "a".repeat(64))).toBe(false);
+  expect(await ruleTurnSummary(ctx)).toContain("No executable change has been verified");
 });
 it("resumes only one verified pending task on this checkpoint branch", async () => {
   const { ctx, findMany, upsert } = fixture();
@@ -259,7 +345,7 @@ it("reminds the agent of missing review after a draft, even when tools were repl
     .spyOn(PolicyWorkflow.prototype, "turnStatus")
     .mockImplementation(vi.fn().mockResolvedValue(checked));
   await trackRuleResult(ctx, edit, "policy_workflow", review, checked);
-  expect(await ruleTurnSummary(ctx)).toContain("checked and approved");
+  expect(await ruleTurnSummary(ctx)).toContain("has not been linked");
   expect(verify).toHaveBeenCalledOnce();
 });
 it("does not attribute another rule set's replay to this turn", async () => {
@@ -285,6 +371,15 @@ it("reports a matching job even during a rule edit, never a different review", a
   const { ctx } = fixture();
   await beginRuleTurn(ctx, "message", "Change the weekend B quota");
   await trackRuleResult(ctx, ctx.state.ruleTurn, "policy_workflow", review, checked);
+  ctx.state.ruleTurn!.task = {
+    target: "monthly_roster",
+    evidence: {
+      review: checked.id,
+      month: "2027-01",
+      ruleIds: checked.ruleIds,
+      fingerprint: "a".repeat(64),
+    },
+  };
   const verify = vi
     .spyOn(PolicyWorkflow.prototype, "turnStatus")
     .mockImplementation(vi.fn().mockResolvedValueOnce(checked).mockResolvedValueOnce(validated));

@@ -91,6 +91,7 @@ export function ruleIntent(text: string) {
 export interface RuleTurn {
   intent: ReturnType<typeof ruleIntent>;
   messageId: string;
+  readOnlyRequested?: boolean;
   recorded?: boolean;
   storageRefused?: boolean;
   draft?: boolean;

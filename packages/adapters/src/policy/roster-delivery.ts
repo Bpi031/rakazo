@@ -6,8 +6,9 @@ import { z } from "zod";
 import { RostJobOut, RostWatchIdentity } from "../rost-job-watch.js";
 import { teamDigest } from "../teams/team-policy.js";
 import { hex } from "./policy-workflow-input.js";
-import { readOwnedRosterWatch } from "./roster-launch.js";
+import { ownedRosterOutputId, readOwnedRosterWatch } from "./roster-launch.js";
 import { rosterLaunchKind } from "./roster-launch-slot.js";
+import { ruleTasksBlockRun } from "./rule-task-records.js";
 import { eligibleManager } from "./solve-memory.js";
 
 const ownedWatchTag = z.object({ ownedLaunchId: hex });
@@ -197,6 +198,91 @@ export function isOwnedDraftPath(out: string, filePath: string, kind: ReadbackRe
     filePath.startsWith(`${out}/exports/`) &&
     filePath.endsWith(kind === "roster_document" ? ".docx" : ".xlsx")
   );
+}
+
+export function ownedDraftOutput(path: string) {
+  const output = path.split("/exports/", 1)[0];
+  return ownedRosterOutputId(output) ? output : undefined;
+}
+
+/** A direct follow-up can format a delivered candidate, but cannot substitute one. */
+export async function readInteractiveRosterDraft(
+  tx: Prisma.TransactionClient,
+  run: Run,
+  lease: RunLease,
+  out: string,
+) {
+  const id = ownedRosterOutputId(out);
+  if (
+    !id ||
+    run.trigger !== "user" ||
+    !run.sourceMessageId ||
+    run.retryOfRunId ||
+    run.delegatedFromRunId ||
+    run.routineId
+  )
+    return;
+  const scope = {
+    spaceId: run.spaceId,
+    userId: run.userId,
+    botId: run.botId,
+    threadId: run.threadId,
+    branchId: run.branchId,
+    checkpointGeneration: run.checkpointGeneration,
+  };
+  const live = await tx.run.findFirst({
+    where: {
+      ...scope,
+      id: run.id,
+      sourceMessageId: run.sourceMessageId,
+      status: "running",
+      leaseOwner: lease.owner,
+      leaseFence: lease.fence,
+      leaseExpiresAt: { gt: new Date() },
+      thread: {
+        spaceId: run.spaceId,
+        botId: run.botId,
+        userId: run.userId,
+        activeBranchId: run.branchId,
+        checkpointGeneration: run.checkpointGeneration,
+        checkpointBlocked: false,
+        groupId: null,
+        externalConversationId: null,
+      },
+    },
+    select: { id: true },
+  });
+  if (!live || !(await eligibleManager(tx, scope))) return;
+  const latest = await latestRosterDeliveryMessage(tx, scope);
+  if (latest?.id !== run.sourceMessageId) return;
+  const launch = await tx.agentWorkbenchRecord.findFirst({
+    where: {
+      id,
+      spaceId: run.spaceId,
+      userId: run.userId,
+      botId: run.botId,
+      kind: rosterLaunchKind,
+      status: "delivered",
+    },
+    select: { payload: true },
+  });
+  const watchId = z.object({ watchId: z.string().min(1) }).safeParse(launch?.payload).data?.watchId;
+  if (!watchId) return;
+  const target = await readRosterDeliveryTarget(tx, scope, watchId, id);
+  if (target?.claim.compare.status !== "delivered" || target.watch.out !== out) return;
+  const { drafts, intent } = target.claim.saved;
+  const baseline = drafts?.[0]?.solutionSha256;
+  if (
+    !baseline ||
+    drafts?.some((draft) => draft.solutionSha256 !== baseline) ||
+    (await ruleTasksBlockRun(tx, scope, intent.caseMonth, intent.reviewId, target.candidate))
+  )
+    return;
+  return {
+    ...target,
+    baseline,
+    sourceDigest: latest.digest,
+  };
 }
 
 /** An owned completion never falls back to a regular attachment, even if its watch was lost. */

@@ -27,6 +27,7 @@ import {
   rosterLaunchKind,
   rosterLaunchSlotOccupied,
 } from "./roster-launch-slot.js";
+import { ruleTasksBlockRun } from "./rule-task-records.js";
 import {
   eligibleManager,
   latestApproval,
@@ -492,6 +493,17 @@ export async function readNativeRosterRequest(
       review.kind === "relaxation" ||
       (rowReview.expiresAt && rowReview.expiresAt <= new Date()) ||
       teamDigest(review) !== intent.reviewDigest
+    )
+      return;
+    if (
+      (phase === "attest" || phase === "start") &&
+      (await ruleTasksBlockRun(
+        tx,
+        scope,
+        intent.caseMonth,
+        intent.reviewId,
+        review.snapshot.candidate,
+      ))
     )
       return;
     return review.snapshot.candidate;
