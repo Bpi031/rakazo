@@ -6,6 +6,7 @@ import { groupId } from "../rpc/inputs.js";
 import { SpaceSettingSchema } from "../settings-scope.js";
 import { CreateGroupInput, GroupDetailSchema, GroupSchema, UpdateGroupInput } from "./groups.js";
 import {
+  DoctorPrimaryKeySchema,
   OrganizationInvitationPreviewSchema,
   OrganizationListSchema,
   OrganizationMembersSchema,
@@ -18,6 +19,7 @@ import {
   SpaceNavigationSchema,
   SpaceSchema,
 } from "./space.js";
+import { SaveWardDirectorySchema, WardDirectorySnapshotSchema } from "./ward-directory.js";
 
 const spaceName = z.string().trim().min(1).max(60);
 const organizationName = spaceName;
@@ -120,6 +122,9 @@ export const spacesRpc = {
   },
   /** Which account settings the bound Space overrides for the member. */
   spaceSettings: {
+    doctorPrimaryKey: oc.output(DoctorPrimaryKeySchema),
+    wardDirectory: oc.output(WardDirectorySnapshotSchema.nullable()),
+    saveWardDirectory: oc.input(SaveWardDirectorySchema).output(WardDirectorySnapshotSchema),
     overrides: oc.output(z.array(SpaceSettingSchema)),
     /** Customizing copies the account's settings into the Space; ending it drops the copy. */
     setOverride: oc

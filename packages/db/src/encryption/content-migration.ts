@@ -23,6 +23,7 @@ interface TableSpec {
     | "meetingSession"
     | "nativeCalendarRequest"
     | "pageReaderState"
+    | "wardDirectory"
     | "task";
   /** Scans return them in this order as `values`. */
   columns: string[];
@@ -65,6 +66,17 @@ const TABLES: TableSpec[] = [
       FROM page_reader_states WHERE id > ${cursor} ORDER BY id LIMIT ${limit}`,
     writePlaintext: (id, row) => Prisma.sql`
       UPDATE page_reader_states SET "values" = ${JSON.stringify(row.values)}::jsonb WHERE id = ${id}`,
+  },
+  {
+    model: "WardDirectory",
+    delegate: "wardDirectory",
+    columns: ["directoryData"],
+    json: true,
+    scan: (cursor, limit) => Prisma.sql`
+      SELECT id, jsonb_build_array(content) AS values, "spaceId", "userId" AS owner
+      FROM ward_directories WHERE id > ${cursor} ORDER BY id LIMIT ${limit}`,
+    writePlaintext: (id, row) => Prisma.sql`
+      UPDATE ward_directories SET content = ${JSON.stringify(row.directoryData)}::jsonb WHERE id = ${id}`,
   },
   {
     model: "MeetingSession",

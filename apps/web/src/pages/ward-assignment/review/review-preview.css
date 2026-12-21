@@ -1,0 +1,398 @@
+.ward-review-preview {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--background);
+}
+
+.ward-review-sheet-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: #fff;
+}
+
+.ward-review-sheet {
+  direction: ltr;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  background: #fff;
+  color: #161a1d;
+  font-family: Arial, sans-serif;
+  font-size: 13px;
+  line-height: 1.24;
+  isolation: isolate;
+}
+
+.ward-review-sheet th,
+.ward-review-sheet td {
+  box-sizing: border-box;
+  padding: 0;
+  border-right: 1px solid #dfe4e8;
+  border-bottom: 1px solid #dfe4e8;
+}
+
+.ward-review-sheet td {
+  position: relative;
+  background-color: #fff;
+}
+
+.ward-review-sheet .ward-review-spacer td {
+  border: 0;
+}
+
+.ward-review-sheet-scroll[data-no-gridlines] .ward-review-sheet td {
+  border-right-color: transparent;
+  border-bottom-color: transparent;
+}
+
+.ward-review-sheet th {
+  background-color: #f4f6f8;
+  color: #5a6773;
+  font:
+    500 11px Arial,
+    sans-serif;
+  text-align: center;
+}
+
+.ward-review-sheet thead th {
+  position: sticky;
+  z-index: 7;
+  top: 0;
+  height: 29px;
+  border-bottom-color: #cdd5dd;
+}
+
+.ward-review-sheet .ward-review-sheet-corner {
+  left: 0;
+  z-index: 9;
+}
+
+.ward-review-sheet .ward-review-row-number {
+  position: sticky;
+  left: 0;
+  z-index: 4;
+}
+
+.ward-review-sheet td[data-ward-spill] {
+  z-index: 1;
+}
+
+.ward-review-sheet :is(td, th)[data-frozen-column] {
+  position: sticky;
+  z-index: 3;
+}
+
+.ward-review-sheet td[data-frozen-column][data-ward-spill] {
+  z-index: 4;
+}
+
+.ward-review-sheet :is(td, th)[data-frozen-row] {
+  position: sticky;
+  z-index: 5;
+}
+
+.ward-review-sheet [data-frozen-row]:is([data-frozen-column], .ward-review-row-number) {
+  z-index: 6;
+}
+
+.ward-review-sheet thead [data-frozen-column] {
+  z-index: 8;
+}
+
+.ward-review-sheet th[data-focus-axis] {
+  background-color: #dcebf6;
+  color: #1d5277;
+}
+
+.ward-review-sheet :where(thead) button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  gap: 5px;
+  padding-inline: 5px;
+  cursor: context-menu;
+}
+
+.ward-review-sheet thead button > svg {
+  position: absolute;
+  inset-inline-end: 2px;
+  flex-shrink: 0;
+  display: none;
+  background-color: #f4f6f8;
+}
+
+.ward-review-sheet thead button:is(:focus-visible, :hover) > svg {
+  display: block;
+}
+
+.ward-review-sheet [data-region-tone="0"] {
+  --ward-region-accent: #256c9d;
+}
+
+.ward-review-sheet [data-region-tone="1"] {
+  --ward-region-accent: #41775d;
+}
+
+.ward-review-sheet [data-region-tone="2"] {
+  --ward-region-accent: #825aa6;
+}
+
+.ward-review-sheet [data-region-tone="3"] {
+  --ward-region-accent: #9e602b;
+}
+
+.ward-review-sheet [data-region-tone="4"] {
+  --ward-region-accent: #237882;
+}
+
+.ward-review-region-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 3px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--ward-region-accent) 11%, #fff);
+  color: var(--ward-region-accent);
+  white-space: nowrap;
+  font-size: 10px;
+}
+
+.ward-review-region-label[data-kind="attribute"] {
+  background: color-mix(in srgb, var(--ward-region-accent) 7%, #fff);
+}
+
+.ward-review-region-label > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ward-review-cell-line {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  padding-inline: 5px;
+  pointer-events: none;
+  text-align: inherit;
+}
+
+.ward-review-cell-line > span {
+  width: 100%;
+  white-space: pre;
+}
+
+.ward-review-cell-line[data-vertical-align="top"] {
+  align-items: flex-start;
+}
+
+.ward-review-cell-line[data-vertical-align="bottom"] {
+  align-items: flex-end;
+}
+
+.ward-review-cell-line[data-wrap] > span {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ward-review-sheet td[data-number] {
+  text-align: right;
+}
+
+.ward-review-sheet td[data-review-issue] .ward-review-cell-line {
+  padding-inline-end: 22px;
+}
+
+.ward-review-sheet td[data-review-region]::before {
+  position: absolute;
+  inset: 0;
+  border: 0 solid color-mix(in srgb, var(--ward-region-accent) 43%, transparent);
+  pointer-events: none;
+  content: "";
+}
+
+.ward-review-sheet td[data-review-region="attribute"]::before {
+  border-style: dashed;
+}
+
+.ward-review-sheet td[data-review-region][data-edge-top]::before {
+  border-top-width: 1px;
+}
+
+.ward-review-sheet td[data-review-region][data-edge-bottom]::before {
+  border-bottom-width: 1px;
+}
+
+.ward-review-sheet td[data-review-region][data-edge-left]::before {
+  border-left-width: 1px;
+}
+
+.ward-review-sheet td[data-review-region][data-edge-right]::before {
+  border-right-width: 1px;
+}
+
+.ward-review-preview[data-sweep] {
+  animation: ward-review-sweep-end 650ms linear;
+}
+
+.ward-review-preview[data-sweep] td[data-review-region]::before {
+  animation: ward-review-sweep 650ms ease-out;
+}
+
+@keyframes ward-review-sweep-end {
+  from,
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ward-review-sweep {
+  0% {
+    background: transparent;
+    clip-path: inset(0 100% 0 0);
+  }
+
+  45% {
+    background: color-mix(in srgb, var(--ward-region-accent) 13%, transparent);
+    clip-path: inset(0);
+  }
+
+  100% {
+    background: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ward-review-preview[data-sweep],
+  .ward-review-preview[data-sweep] td[data-review-region]::before {
+    animation: none;
+  }
+}
+
+.ward-review-sheet td[data-review-issue]::after,
+.ward-review-sheet td[data-review-changed]::after,
+.ward-review-sheet td[data-review-focus]::after {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  pointer-events: none;
+  content: "";
+}
+
+.ward-review-sheet td[data-review-issue]::after {
+  box-shadow: inset 0 0 0 1px #c97920;
+}
+
+.ward-review-sheet td[data-review-changed]:not([data-review-issue])::after {
+  box-shadow: inset 2px 0 #418068;
+}
+
+.ward-review-sheet td[data-review-focus]::after {
+  box-shadow: inset 0 0 0 2px #287db6;
+}
+
+.ward-review-cell-issue {
+  position: absolute;
+  z-index: 3;
+  top: 2px;
+  right: 2px;
+  display: grid;
+  width: 17px;
+  height: 17px;
+  place-items: center;
+  border-radius: 50%;
+  background: #fff1dd;
+  color: #925112;
+  cursor: pointer;
+}
+
+.ward-review-cell-issue:hover {
+  background: #ffe0b8;
+}
+
+.ward-review-cell-issue:focus-visible,
+.ward-review-sheet td[data-editable-name]:focus-visible,
+.ward-review-sheet :where(thead) button:focus-visible,
+.ward-review-tabs button:focus-visible {
+  outline: 2px solid #247bb5;
+  outline-offset: -2px;
+}
+
+.ward-review-sheet td[data-editable-name] {
+  cursor: text;
+}
+
+.ward-review-sheet td[data-name-editor-open] {
+  z-index: 6;
+}
+
+.ward-review-name-editor {
+  position: absolute;
+  z-index: 6;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  display: flex;
+  width: max(100%, 13rem);
+  gap: 0.25rem;
+  border: 1px solid var(--ring);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  color: var(--foreground);
+}
+
+.ward-review-name-error {
+  position: absolute;
+  inset: 100% 0 auto;
+  padding: 0.25rem;
+  background: var(--background);
+  color: var(--destructive);
+}
+
+.ward-review-tabs {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 1px;
+  overflow: auto;
+  border-top: 1px solid var(--border);
+  background: var(--muted);
+}
+
+.ward-review-tabs button {
+  flex: 0 0 auto;
+  padding: 7px 11px 5px;
+  border-bottom: 2px solid transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.ward-review-tabs button:is([aria-selected="true"], :hover) {
+  background: var(--background);
+  color: var(--foreground);
+}
+
+.ward-review-tabs button[aria-selected="true"] {
+  border-bottom-color: var(--primary);
+  font-weight: 600;
+}
+
+.ward-review-empty-sheet {
+  padding: 16px;
+  color: #536477;
+  font-size: 13px;
+}

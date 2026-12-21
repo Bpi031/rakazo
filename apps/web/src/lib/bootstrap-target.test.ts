@@ -14,6 +14,9 @@ describe("initial bootstrap target", () => {
       expect(initialBootstrapTarget(route, false)).toEqual({ botId: undefined });
     expect(initialBootstrapTarget("/app/planned-leave", false)).toEqual({ botId: undefined });
     expect(initialBootstrapTarget("/leave-management", false)).toBeNull();
+    expect(initialBootstrapTarget("/app/ward-assignment/roster?month=2026-11", false)).toEqual({
+      botId: undefined,
+    });
     expect(initialBootstrapTarget("/app/x/clients", false)).toEqual({ botId: undefined });
     expect(initialBootstrapTarget("/app", false)).toEqual({ botId: undefined });
     expect(initialBootstrapTarget("/app/research%20bot", false)).toEqual({

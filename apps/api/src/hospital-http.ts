@@ -11,6 +11,7 @@ import { accessFor, directoryAction, duplicatePairs, guard } from "./hospital-di
 import { leaveAction } from "./hospital-leave.js";
 import { approvedLeaveView } from "./hospital-planned.js";
 import { HospitalError, HospitalStore } from "./hospital-store.js";
+import { wardAction } from "./hospital-ward.js";
 import { requestClientIp } from "./http/client-ip.js";
 import type { WebOrigins } from "./web-origins.js";
 import { isAllowedWebOrigin } from "./web-origins.js";
@@ -74,13 +75,15 @@ export function mountHospital(
               plannedLeave: rights.canSchedule,
               canProxy: rights.canProxy,
               canReview: rights.canReview,
-              ward: false,
+              ward: rights.canPublish || rights.canDownload,
             };
           if (action === "plannedLeave") {
             guard(rights.canSchedule, "Roster manager access required");
             const { month } = hospitalActions.plannedLeave.parse(input);
             return approvedLeaveView(state, spaceId, month);
           }
+          if (["ward", "publish", "download"].includes(action))
+            return wardAction(store, state, actor.userId, rights, action, input);
           if (action === "proxyDoctors") {
             guard(rights.canProxy);
             return {

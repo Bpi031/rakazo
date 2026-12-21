@@ -2,6 +2,13 @@ import * as z from "zod";
 import { Id } from "../ids.js";
 import { PersonSchema } from "./person.js";
 
+export const DoctorPrimaryKeySchema = z.object({
+  field: z.literal("corpId"),
+  label: z.string().trim().min(1).max(60),
+});
+export type DoctorPrimaryKey = z.infer<typeof DoctorPrimaryKeySchema>;
+export const defaultDoctorPrimaryKey: DoctorPrimaryKey = { field: "corpId", label: "Corp ID" };
+
 /** The organization's one owner, admins who manage its members with them, and everyone else. */
 export const OrganizationRoleSchema = z.enum(["owner", "admin", "member"]);
 export type OrganizationRole = z.infer<typeof OrganizationRoleSchema>;

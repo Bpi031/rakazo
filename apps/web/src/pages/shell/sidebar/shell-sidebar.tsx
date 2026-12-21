@@ -11,7 +11,14 @@ import {
   Sidebar,
 } from "@rakazo/ui-web";
 import { useQuery } from "@tanstack/react-query";
-import { CalendarDays, ContactRound, ListChecks, Search, SlidersHorizontal } from "lucide-react";
+import {
+  CalendarDays,
+  ContactRound,
+  ListChecks,
+  Search,
+  SlidersHorizontal,
+  Table2,
+} from "lucide-react";
 import type { ReactNode, Ref, UIEvent } from "react";
 import { useState } from "react";
 import { PasskeyOffer } from "../../../components/account/PasskeyOffer";
@@ -333,6 +340,11 @@ export function ShellSidebar({
           <PasskeyOffer />
         </div>
         {[
+          {
+            open: access?.ward ? () => navigate("/app/ward-assignment") : undefined,
+            label: t`Ward Assignment Check`,
+            Icon: Table2,
+          },
           {
             open: access?.directory ? () => navigate("/app/doctor-directory") : undefined,
             label: t`Doctor Contact List`,

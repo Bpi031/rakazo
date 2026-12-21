@@ -97,6 +97,7 @@ export * from "./skills/taught-skills.js";
 export * from "./spaces/groups.js";
 export * from "./spaces/organization.js";
 export * from "./spaces/space.js";
+export * from "./spaces/ward-directory.js";
 export * from "./team-leadership.js";
 export * from "./team-workflows.js";
 export * from "./text/link-label.js";

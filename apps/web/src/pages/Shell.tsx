@@ -41,6 +41,7 @@ import { ChatComposerArea } from "./shell/composer/chat-composer-area";
 import { useComposerActions } from "./shell/composer/use-composer-actions";
 import { useComposerMentions } from "./shell/composer/use-composer-mentions";
 import { useComposerModelShortcuts } from "./shell/composer/use-composer-model-shortcuts";
+import { useDraftHandoff } from "./shell/composer/use-draft-handoff";
 import { useReportDraft } from "./shell/composer/use-report-draft";
 import { ComputerOverlay } from "./shell/computers/computer-overlay";
 import { ComputerPanel } from "./shell/computers/computer-panel";
@@ -497,6 +498,7 @@ function SpaceShell({ sidebarScrollRef, workspace }: RosterShellProps) {
     clearReadBoundary: read.clearReadBoundary,
     flushPendingBrowserNotifications,
   });
+  useDraftHandoff(userId, bootstrapMe?.spaceId, active?.id, composer.onAttachmentPick);
   const { sending, sendError, stopRun } = composer;
   const routineList = useRoutineList({
     rpc,

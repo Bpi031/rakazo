@@ -19,6 +19,7 @@ function botIdFromPath(pathname: string) {
     segments[2] === "doctor-directory" ||
     segments[2] === "leave" ||
     segments[2] === "planned-leave" ||
+    segments[2] === "ward-assignment" ||
     isReservedAppSegment(segments[2] ?? "")
   )
     return undefined;

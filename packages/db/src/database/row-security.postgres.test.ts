@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { readWardDirectory, saveWardDirectory } from "../spaces/ward-directory.js";
 import type { PrismaClient } from "./client.js";
 import { createDb } from "./client.js";
 import {
@@ -899,6 +900,60 @@ describePostgres("row-level security (PostgreSQL)", () => {
       }
     },
   );
+
+  it("keeps doctor contact lists private to a membership and atomically checks revisions", async () => {
+    const shared = { spaceId: a.spaceId, userId: b.userId };
+    const membership = await owner.prisma.spaceMember.create({
+      data: {
+        id: `ward-directory-member-${suffix}`,
+        ...shared,
+        organizationId,
+        role: "member",
+        createdAt: new Date(),
+      },
+    });
+    const initial = {
+      revision: 0,
+      doctors: [{ corpId: "TST-1", name: "Example Doctor" }],
+      attributes: [],
+      attributeValues: [],
+    };
+    try {
+      const initialize = () => runAsTenant(shared, () => saveWardDirectory(db, shared, initial));
+      const initialized = await Promise.all([initialize(), initialize()]);
+      expect(initialized.filter((snapshot) => snapshot === null)).toHaveLength(1);
+      expect(initialized.filter((snapshot) => snapshot !== null)).toEqual([
+        { ...initial, revision: 1 },
+      ]);
+      const edit = (name: string) =>
+        runAsTenant(shared, () =>
+          saveWardDirectory(db, shared, {
+            ...initial,
+            revision: 1,
+            doctors: [{ corpId: "TST-1", name }],
+          }),
+        );
+      const updated = await Promise.all([edit("First Example"), edit("Second Example")]);
+      expect(updated.filter((snapshot) => snapshot === null)).toHaveLength(1);
+      const winner = updated.find((snapshot) => snapshot !== null)!;
+      expect(winner.revision).toBe(2);
+      expect(await runAsTenant(shared, () => readWardDirectory(db, shared))).toEqual(winner);
+      expect(await runAsTenant(a, () => readWardDirectory(db, shared))).toBeNull();
+      expect(await runAsTenant(b, () => readWardDirectory(db, shared))).toBeNull();
+      if (app.contentKeys.encryptWrites) {
+        const { rows } = await owner.pool.query<{ content: unknown }>(
+          'SELECT content FROM ward_directories WHERE "spaceId" = $1 AND "userId" = $2',
+          [shared.spaceId, shared.userId],
+        );
+        expect(JSON.stringify(rows[0]?.content)).not.toContain(winner.doctors[0]?.name);
+      }
+
+      await owner.prisma.spaceMember.delete({ where: { id: membership.id } });
+      expect(await runAsTenant(shared, () => readWardDirectory(db, shared))).toBeNull();
+    } finally {
+      await owner.prisma.spaceMember.deleteMany({ where: { id: membership.id } });
+    }
+  });
 
   it("routes every bypass policy through the key check", async () => {
     const policies = await owner.prisma.$queryRaw<

@@ -42,6 +42,27 @@ export const monthlyDoctor = z.strictObject({
 });
 export type MonthlyDoctor = z.infer<typeof monthlyDoctor>;
 export type HospitalPlannedLeave = null | { date: string; part: "AM" | "PM" | "FULL" }[];
+export type HospitalWardDoctor = MonthlyDoctor &
+  Pick<HospitalDoctor, "corpId" | "name" | "aliases" | "position" | "specialty" | "senior"> & {
+    monthConfirmed?: boolean;
+  };
+export type HospitalWardBatch = {
+  batchId: string;
+  filename: string;
+  contactsFilename: string;
+  updatedAt: string;
+  publisher?: string;
+};
+export type HospitalWardView = {
+  publicationToken: string;
+  canPublish: boolean;
+  canDownload: boolean;
+  doctors: HospitalWardDoctor[];
+  handoff: null | (HospitalWardBatch & { stale: boolean });
+  history?: HospitalWardBatch[];
+  legacyHandoff?: boolean;
+  revision: number;
+};
 const storedEntry = z
   .strictObject({
     type: z.string().regex(/^L([1-9]|1[012])$/),
@@ -110,6 +131,7 @@ const change = {
   expectedVersion: z.number().int().positive().optional(),
   operationId: z.uuid(),
 };
+const file = z.string().min(4).max(11184812);
 export const hospitalActions = {
   sendCode: z.strictObject({ spaceId, email, corpId: corpId.optional() }),
   verifyCode: z.strictObject({ spaceId, email, code: z.string().regex(/^\d{6}$/) }),
@@ -152,6 +174,25 @@ export const hospitalActions = {
     settings: leaveSettingsSchema,
     rulesVersion: z.string().regex(/^[a-f0-9]{64}$/),
   }),
+  ward: z.strictObject({ month }),
+  publish: z.strictObject({
+    month,
+    revision,
+    publicationToken: z.string().regex(/^[a-f0-9]{64}$/),
+    reviewedFiles: z.strictObject({
+      workbookHash: z.string().regex(/^[a-f0-9]{64}$/),
+      contactsHash: z.string().regex(/^[a-f0-9]{64}$/),
+    }),
+    filename: z
+      .string()
+      .max(220)
+      .regex(/^[^\\/\p{Cc}]+\.xlsx$/iu),
+    workbook: file,
+    contacts: file,
+    acknowledgedUnconfirmed: z.array(corpId).max(10000).optional(),
+    unlocatedDoctors: z.array(corpId).max(10000).optional(),
+  }),
+  download: z.strictObject({ month, batchId: id, archive: z.boolean().optional() }),
   access: z.strictObject({
     revision,
     role: z.enum(["maintainer", "approver", "manager", "secretary", "roster", "none"]),
@@ -209,6 +250,13 @@ type Results = {
     holidays?: string[];
     doctors: HospitalLeaveCalendarDoctor[];
     entries: HospitalApprovedLeave[];
+  };
+  ward: HospitalWardView;
+  publish: { ok: true; batchId: string; revision: number };
+  download: HospitalWardBatch & {
+    workbook: string;
+    contacts: string;
+    archived: boolean;
   };
 };
 export type HospitalResult<K extends HospitalAction> = K extends keyof Results
