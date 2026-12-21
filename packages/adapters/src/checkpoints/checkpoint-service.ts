@@ -30,7 +30,6 @@ import {
 import { getLogger } from "@rakazo/logging";
 import { toComputerRef } from "../computers/screens/computer-support.js";
 import { PriorityService } from "../policy/policy-priorities.js";
-import type { CheckpointBusiness } from "../storage/checkpoint-state.js";
 import {
   checkpointAuditSource,
   checkpointBusiness,
@@ -38,6 +37,11 @@ import {
   checkpointPromptMetadata,
   checkpointTranscript,
 } from "../storage/checkpoint-state.js";
+import {
+  assertSavedAttachments,
+  savedAttachmentHashes,
+  unavailableAttachments,
+} from "./checkpoint-attachments.js";
 import { checkpointFileDiff, stateDigest } from "./checkpoint-digest.js";
 import type { CheckpointFileScope } from "./checkpoint-files.js";
 import {
@@ -74,49 +78,6 @@ function auditFileManifest(row: { id: string; fileManifest: unknown }) {
     },
     "reject",
   );
-}
-
-function unavailableAttachments() {
-  return new CheckpointConflictError("Saved checkpoint attachments are unavailable", "incomplete");
-}
-
-function savedAttachmentHashes(artifacts: CheckpointBusiness["artifacts"]) {
-  if (!Array.isArray(artifacts)) throw unavailableAttachments();
-  const expected = new Map<string, string | undefined>();
-  for (const row of artifacts) {
-    if (
-      !row ||
-      typeof row.id !== "string" ||
-      !row.id ||
-      expected.has(row.id) ||
-      (row.hash !== undefined && (typeof row.hash !== "string" || !row.hash))
-    )
-      throw unavailableAttachments();
-    expected.set(row.id, row.hash);
-  }
-  return expected;
-}
-
-async function assertSavedAttachments(
-  tx: Prisma.TransactionClient,
-  scope: { botId: string; groupId: null; spaceId: string; userId: string },
-  expected: Map<string, string | undefined>,
-) {
-  if (expected.size === 0) return;
-  const rows = await tx.artifact.findMany({
-    where: { ...scope, id: { in: [...expected.keys()] } },
-    select: { id: true, hash: true },
-  });
-  // A storage key may change during a storage migration; the pinned content digest may not.
-  if (
-    rows.length !== expected.size ||
-    rows.some(
-      (row) =>
-        !expected.has(row.id) ||
-        (expected.get(row.id) !== undefined && expected.get(row.id) !== row.hash),
-    )
-  )
-    throw unavailableAttachments();
 }
 
 function workspaceCheckpoints(
@@ -189,7 +150,11 @@ export class CheckpointService {
     botId: string,
     db: Pick<PrismaClient, "bot" | "thread"> = this.deps.prisma,
   ) {
-    const { computerRecord, workspaceOffline, ...owned } = await this.ownedMetadata(actor, botId, db);
+    const { computerRecord, workspaceOffline, ...owned } = await this.ownedMetadata(
+      actor,
+      botId,
+      db,
+    );
     if (workspaceOffline)
       throw new CheckpointConflictError("The checkpoint workspace is offline", "offline");
     return { ...owned, computer: toComputerRef(computerRecord) };

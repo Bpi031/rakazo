@@ -1,4 +1,9 @@
-import type { AgentRunRequest, AgentRuntimeEvent, RuntimeSession } from "@rakazo/adapter-kit";
+import type {
+  AgentInputImage,
+  AgentRunRequest,
+  AgentRuntimeEvent,
+  RuntimeSession,
+} from "@rakazo/adapter-kit";
 import { deferred } from "@rakazo/core/test-async";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -287,7 +292,7 @@ it.each([
       baseUrl: "http://inference.invalid",
       modalities: withImages ? { test: ["text", "image"] } : {},
     });
-    const image: NonNullable<AgentRunRequest["currentTurnImages"]>[number] = {
+    const image: AgentInputImage = {
       name: "fixture.png",
       mimeType: "image/png",
       data: Buffer.from(

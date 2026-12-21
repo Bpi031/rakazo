@@ -33,6 +33,7 @@ import { useQueryUserId } from "../../../lib/query/query";
 import { selectedSpaceId } from "../../../lib/query/rpc";
 import { switchOrganization, useOrganizations } from "../../../lib/spaces/organizations";
 import { hospitalApi } from "../../hospital/api";
+import { SupplementExport } from "../../hospital/SupplementExport";
 import { ActivityList } from "../../space/ActivityList";
 import { SpaceSearchResults } from "../../space/SpaceSearch";
 import { useAppRail } from "../app-rail";
@@ -378,6 +379,9 @@ export function ShellSidebar({
               {!mini && label}
             </Button>
           ) : null,
+        )}
+        {access?.directory && access?.plannedLeave && openCallRequests && (
+          <SupplementExport key={JSON.stringify([viewerId, spaceId])} mini={mini} />
         )}
         <ShellSidebarFooter
           mini={mini}

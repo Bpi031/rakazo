@@ -1669,6 +1669,35 @@ test("a new leave dialog dismisses safely, returns focus, and cannot abandon a p
   }
 });
 
+test("a clean import closes from its backdrop and a dirty import asks rather than discarding", async ({
+  page,
+}) => {
+  await signIn(page, "synthetic-import");
+  await page.goto("/app");
+  async function openImport() {
+    await page.getByTestId("create-menu-trigger").click();
+    await page.getByTestId("bot-create-picker").getByTestId("create-import-agent").click();
+    await expect(page.getByTestId("agent-import-dialog")).toBeVisible();
+  }
+  const panel = page.getByTestId("agent-import-dialog");
+  await openImport();
+  await hitBackdrop(page);
+  await expect(panel).toHaveCount(0);
+  await openImport();
+  await panel.getByRole("button", { name: "Another assistant", exact: true }).click();
+  const reply = panel.getByRole("textbox", { name: "Paste the reply" });
+  await reply.fill("Synthetic draft");
+  await hitBackdrop(page);
+  const confirm = page.getByRole("alertdialog", { name: "Discard this import draft?" });
+  await expect(confirm).toBeVisible();
+  await hitBackdrop(page);
+  await expect(confirm).toHaveCount(0);
+  await expect(reply).toHaveValue("Synthetic draft");
+  await hitBackdrop(page);
+  await confirm.getByRole("button", { name: "Discard import", exact: true }).click();
+  await expect(panel).toHaveCount(0);
+});
+
 async function verifyTimelineLabel(label: Locator, hasReason: boolean) {
   const name = label.locator("[data-leave-name]");
   const reason = label.locator("..").locator("[data-leave-annotation]");

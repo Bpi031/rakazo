@@ -23,7 +23,7 @@ import {
   timedRosterRequestFor,
 } from "./policy-workflow-input.js";
 import type { QualifiedRosterDraftVerifier, RosterDraftReview } from "./roster-delivery.js";
-import { rosterInstructions } from "./roster-edit.prompt.js";
+import { managerChatPolicy } from "./policy-workflow-tool.js";
 import { rosterLaunchSlotOccupied } from "./roster-launch-slot.js";
 import { changedRules, reviewedRuleFingerprint, sameRuleSet } from "./rule-delta.js";
 import type { RuleTurn } from "./rule-intent.js";
@@ -44,7 +44,11 @@ import {
 } from "./solve-memory.js";
 import { jobReport } from "./verified-job.js";
 
-export { policyWorkflowTools } from "./policy-workflow.tool-definition.js";
+export {
+  managerChatPolicy,
+  policyWorkflowInstruction,
+  policyWorkflowTools,
+} from "./policy-workflow-tool.js";
 
 import {
   amendmentDigest,
@@ -113,10 +117,6 @@ function storedPayload<T extends z.ZodType>(schema: T, row: { id: string; payloa
     { table: "agent_workbench_records", column: "payload", id: row.id },
     "reject",
   );
-}
-export const managerChatPolicy = () => process.env.ROST_POLICY_REVIEW_MODE === "manager_chat";
-export function policyWorkflowInstruction() {
-  return rosterInstructions(managerChatPolicy());
 }
 
 export class PolicyWorkflow {
