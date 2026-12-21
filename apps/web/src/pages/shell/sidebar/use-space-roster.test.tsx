@@ -118,17 +118,16 @@ const thread = {
 /** The shell's roster, first load and space switch, wired as the shell wires them. */
 function SpaceShell() {
   const groupId = useMatch("/app/g/:groupId")?.params.groupId;
+  const workspace = useMatch("/app/leave") !== null;
   const botId = useMatch("/app/:botId")?.params.botId;
   const [shellSpaceId] = useState(state.space);
   const [rpc] = useState(() => rpcOf(shellSpaceId));
   const { navigate, navigationRevision, overlayRevision, redirectKeepingOverlay } =
     useShellNavigation();
-  const roster = useSpaceRoster({
-    rpc,
-    seed: undefined,
-    navigate,
-    redirectKeepingOverlay,
-  });
+  const roster = useSpaceRoster(
+    { rpc, seed: undefined, navigate, redirectKeepingOverlay },
+    !workspace,
+  );
   const openSpaceChatRef = useRef<(spaceId: string, path: string) => void>(() => {});
   const signals = useSpaceBootstrap({
     roster,
@@ -535,6 +534,14 @@ describe("another page under /app whose code is still loading", () => {
     await artifacts.finish();
     expect(window.location.pathname).toBe("/app/artifacts");
     expect(pageShown).toBe("artifacts");
+  });
+
+  it("keeps Leave Management open when the roster returns chats", async () => {
+    await openApp("/app/leave");
+    expect(window.location.pathname).toBe("/app/leave");
+    server.personal!.bots = ["errands"];
+    await rosterSignal();
+    expect(window.location.pathname).toBe("/app/leave");
   });
 
   it("moves off a path the shell stands in for", async () => {

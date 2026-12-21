@@ -13,7 +13,11 @@ export function initialBootstrapTarget(path: string, desktop: boolean) {
 
 function botIdFromPath(pathname: string) {
   const segments = pathname.split("/");
-  if (isReservedAppSegment(segments[2] ?? "")) return undefined;
+  if (
+    segments[2] === "doctor-directory" ||
+    isReservedAppSegment(segments[2] ?? "")
+  )
+    return undefined;
   return decoded(segments[2]);
 }
 

@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { Button } from "@rakazo/ui-web";
+import { Menu } from "lucide-react";
 import type { ReactNode, RefObject } from "react";
 import { useRef, useState } from "react";
 import { CallReturnBar } from "../../../components/call/CallCard";
@@ -7,6 +10,8 @@ import "./chat-top-fade.css";
 
 /** The open chat's column beside the sidebar: its floating header, find bar, body and composer. */
 export function ChatColumn({
+  workspace,
+  onOpenNavigation,
   drawerOpen,
   covered,
   findOpen,
@@ -16,6 +21,8 @@ export function ChatColumn({
   children,
   composer,
 }: {
+  workspace?: ReactNode;
+  onOpenNavigation: () => void;
   /** The phone drawer is open over the chat. */
   drawerOpen: boolean;
   /** A side panel covers the chat. */
@@ -29,6 +36,29 @@ export function ChatColumn({
 }) {
   const chatColumnRef = useRef<HTMLDivElement>(null);
   const [dropZone, setDropZone] = useState<HTMLElement | null>(null);
+  const { t } = useLingui();
+  if (workspace)
+    return (
+      <div
+        data-space-switch="main"
+        aria-hidden={drawerOpen || undefined}
+        inert={drawerOpen || covered}
+        className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"
+      >
+        <CallReturnBar />
+        <Button
+          variant="ghost"
+          size="icon"
+          data-navigation-trigger=""
+          aria-label={t`Open navigation`}
+          onClick={onOpenNavigation}
+          className="ms-3 mt-2 md:hidden"
+        >
+          <Menu strokeWidth={1.75} />
+        </Button>
+        <div className="min-h-0 flex-1">{workspace}</div>
+      </div>
+    );
   return (
     // Keep the composer's z-index inside the chat so phone overlays like the side panel cover it.
     <main

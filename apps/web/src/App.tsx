@@ -77,6 +77,9 @@ const NotFoundPage = lazyComponent(() =>
 const ArtifactsPage = lazyComponent(() =>
   import("./pages/space/Artifacts").then((module) => module.ArtifactsPage),
 );
+const DoctorDirectory = lazyComponent(() =>
+  import("./pages/hospital/DoctorDirectory").then((m) => m.DoctorDirectory),
+);
 const BoardPage = lazyComponent(() =>
   import("./pages/space/Board").then((module) => module.BoardPage),
 );
@@ -401,6 +404,10 @@ function SessionApp() {
                 <Route element={<AppRailLayout enabled={boardEnabled} />}>
                   <Route path="/app" element={<ShellPage />} />
                   <Route path="/app/g/:groupId" element={<ShellPage />} />
+                  <Route
+                    path="/app/doctor-directory"
+                    element={<ShellPage key="doctor-directory" workspace={<DoctorDirectory />} />}
+                  />
                   <Route path="/app/:botId" element={<ShellPage />} />
                   {boardEnabled ? (
                     <Route element={<CallLayout />}>

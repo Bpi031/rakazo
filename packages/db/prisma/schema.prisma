@@ -887,6 +887,7 @@ model Space {
   /// so its rollback and handover touch only rows still carrying its own attempt id.
   deletionAttemptId           String?
   memberships                 SpaceMember[]
+  hospitalRecords             HospitalRecord[]
   invites                     SpaceInvite[]
   bots                        Bot[]
   botSections                 BotSection[]
@@ -959,6 +960,19 @@ model SpaceKey {
   @@unique([spaceId, version])
   @@index([masterKeyId])
   @@map("space_keys")
+}
+
+/// Encrypted directory, request history, ephemeral proofs and monthly workbook snapshots.
+model HospitalRecord {
+  spaceId String
+  key String
+  value Bytes
+  expiresAt DateTime?
+  space Space @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+
+  @@id([spaceId, key])
+  @@index([expiresAt])
+  @@map("hospital_records")
 }
 
 model SpaceMember {
