@@ -46,6 +46,13 @@ it("returns to a page open on its own, in its Space", () => {
     expect(signInNext(next)).toBeNull();
 });
 
+it("returns to the same workspace Leave Management page from current and legacy links", () => {
+  for (const next of ["/app/leave", "/leave-management", "/app/planned-leave"])
+    expect(signInNext(next)).toBe("/app/leave");
+  expect(signInNext("/leave-management/../app")).toBeNull();
+  expect(signInNext("//leave-management")).toBeNull();
+});
+
 it("returns to a bot's chat", () => {
   expect(signInNext("/app/bot_1-A")).toBe("/app/bot_1-A");
   expect(signInNext("/app/bot/../../admin")).toBeNull();

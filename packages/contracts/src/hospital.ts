@@ -66,6 +66,15 @@ const entry = storedEntry.safeExtend({
   additionalReasons: additionalLeaveReasonsSchema.optional(),
 });
 export type LeaveEntry = z.infer<typeof entry>;
+export type HospitalApprovedLeave = {
+  id: string;
+  doctorId: string;
+  period: Omit<LeaveEntry, "notes" | "additionalReasons">;
+};
+export type HospitalLeaveCalendarDoctor = Pick<
+  HospitalDoctor,
+  "id" | "corpId" | "name" | "active" | "position" | "senior"
+>;
 export type LeaveVersion = LeaveEntry & {
   version: number;
   status: "pending" | "approved" | "declined";
@@ -93,7 +102,26 @@ export const leaveRequestSchema = z.object({
     )
     .min(1),
 });
+const spaceId = id;
+const session = { spaceId };
+const change = {
+  entry,
+  requestId: id.optional(),
+  expectedVersion: z.number().int().positive().optional(),
+  operationId: z.uuid(),
+};
 export const hospitalActions = {
+  sendCode: z.strictObject({ spaceId, email, corpId: corpId.optional() }),
+  verifyCode: z.strictObject({ spaceId, email, code: z.string().regex(/^\d{6}$/) }),
+  register: z.strictObject({
+    spaceId,
+    corpId: corpId.optional(),
+    alias: text.min(1),
+    employee: z.boolean(),
+  }),
+  logout: z.strictObject(session),
+  mine: z.strictObject(session),
+  apply: z.strictObject({ ...session, ...change }),
   permissions: z.strictObject({}),
   directory: z.strictObject({ month }),
   saveDoctor: z.strictObject({
@@ -109,6 +137,21 @@ export const hospitalActions = {
     base: monthlyDoctor.nullable().optional(),
   }),
   resolve: z.strictObject({ revision, keep: id, other: id, merge: z.boolean() }),
+  leave: z.strictObject({ month }),
+  plannedLeave: z.strictObject({ month }),
+  proxy: z.strictObject({ corpId, ...change }),
+  proxyDoctors: z.strictObject({}),
+  review: z.strictObject({
+    id,
+    version: z.number().int().positive(),
+    decision: z.enum(["approved", "declined"]),
+    reason: z.string().max(1200),
+    reviewToken: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
+  settings: z.strictObject({
+    settings: leaveSettingsSchema,
+    rulesVersion: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
   access: z.strictObject({
     revision,
     role: z.enum(["maintainer", "approver", "manager", "secretary", "roster", "none"]),
@@ -136,6 +179,8 @@ export type DirectoryView = {
   members: { userId: string; name: string; role: HospitalAccess }[];
 };
 type Results = {
+  verifyCode: { ok: true; needsRegistration: boolean };
+  mine: { doctor: HospitalDoctor; requests: LeaveRequest[] };
   permissions: {
     directory: boolean;
     leave: boolean;
@@ -145,6 +190,26 @@ type Results = {
     canReview: boolean;
   };
   directory: DirectoryView;
+  proxyDoctors: { doctors: Pick<HospitalDoctor, "id" | "corpId" | "name">[] };
+  leave: {
+    rulesVersion: string;
+    checks: Record<string, string[]>;
+    proposalChecks: Record<string, string[]>;
+    reviewTokens: Record<string, string>;
+    duplicateCount: number;
+    canEdit: boolean;
+    doctors: HospitalDoctor[];
+    requests: LeaveRequest[];
+    settings: z.infer<typeof leaveSettingsSchema>;
+    spaceId: string;
+  };
+  plannedLeave: {
+    spaceId: string;
+    /** Only dates in the requested month, not the private approval settings. */
+    holidays?: string[];
+    doctors: HospitalLeaveCalendarDoctor[];
+    entries: HospitalApprovedLeave[];
+  };
 };
 export type HospitalResult<K extends HospitalAction> = K extends keyof Results
   ? Results[K]

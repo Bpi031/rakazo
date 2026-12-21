@@ -11,7 +11,7 @@ import {
   Sidebar,
 } from "@rakazo/ui-web";
 import { useQuery } from "@tanstack/react-query";
-import { ContactRound, Search, SlidersHorizontal } from "lucide-react";
+import { CalendarDays, ContactRound, Search, SlidersHorizontal } from "lucide-react";
 import type { ReactNode, Ref, UIEvent } from "react";
 import { useState } from "react";
 import { PasskeyOffer } from "../../../components/account/PasskeyOffer";
@@ -20,6 +20,7 @@ import { useBilling } from "../../../components/billing/SubscriptionGate";
 import { CreateOrganizationDialog } from "../../../components/spaces/CreateOrganizationDialog";
 import { InviteDialog } from "../../../components/spaces/InviteDialog";
 import { useSignOut } from "../../../lib/auth/sign-out";
+import { leaveManagementPath } from "../../../lib/hospital-routes";
 import type { BotsSidebarDensity } from "../../../lib/preferences/bots-sidebar-density-pref";
 import { useQueryUserId } from "../../../lib/query/query";
 import { selectedSpaceId } from "../../../lib/query/rpc";
@@ -334,6 +335,14 @@ export function ShellSidebar({
             open: access?.directory ? () => navigate("/app/doctor-directory") : undefined,
             label: t`Doctor Contact List`,
             Icon: ContactRound,
+          },
+          {
+            open:
+              access?.plannedLeave || access?.leave
+                ? () => navigate(leaveManagementPath)
+                : undefined,
+            label: t`Leave Management`,
+            Icon: CalendarDays,
           },
         ].map(({ open, label, Icon }) =>
           open ? (

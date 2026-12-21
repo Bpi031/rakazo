@@ -1,11 +1,17 @@
+import type { TransactionalEmailProvider } from "@rakazo/adapter-kit";
 import type { Actor, HospitalAction } from "@rakazo/contracts";
 import { hospitalActions } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { ZodError } from "zod";
-import { accessFor, directoryAction, guard } from "./hospital-directory.js";
+import type { LoginEffects } from "./hospital-auth.js";
+import { doctorAction } from "./hospital-auth.js";
+import { accessFor, directoryAction, duplicatePairs, guard } from "./hospital-directory.js";
+import { leaveAction } from "./hospital-leave.js";
+import { approvedLeaveView } from "./hospital-planned.js";
 import { HospitalError, HospitalStore } from "./hospital-store.js";
+import { requestClientIp } from "./http/client-ip.js";
 import type { WebOrigins } from "./web-origins.js";
 import { isAllowedWebOrigin } from "./web-origins.js";
 
@@ -14,6 +20,8 @@ export function mountHospital(
   deps: {
     prisma: PrismaClient;
     actor: (req: Request) => Promise<Actor | null>;
+    email?: TransactionalEmailProvider;
+    domain?: string;
     secret: string;
   },
   origins: WebOrigins,
@@ -30,9 +38,11 @@ export function mountHospital(
     const action = name as HospitalAction;
     try {
       const input = hospitalActions[action].parse(await c.req.json());
-      const actor = await deps.actor(c.req.raw);
-      if (!actor) return c.json({ error: "Sign in required" }, 401);
-      const { spaceId } = actor;
+      const actor = "spaceId" in input ? null : await deps.actor(c.req.raw);
+      const spaceId = "spaceId" in input ? input.spaceId : actor?.spaceId;
+      if (!spaceId) return c.json({ error: "Sign in required" }, 401);
+      const token = /^Bearer ([a-f0-9]{64})$/.exec(c.req.header("authorization") ?? "")?.[1] ?? "";
+      const effects: LoginEffects = {};
       const result = await deps.prisma.$transaction(
         async (tx) => {
           const store = new HospitalStore(tx, spaceId, deps.secret);
@@ -45,21 +55,75 @@ export function mountHospital(
             "Workspace unavailable",
             404,
           );
+          if (!actor)
+            return doctorAction(
+              store,
+              action,
+              input,
+              deps,
+              token,
+              requestClientIp(c) ?? "shared",
+              effects,
+            );
           const state = await store.read();
           const rights = await accessFor(store, state, actor);
           if (action === "permissions")
             return {
               directory: rights.canEdit || rights.canSchedule,
-              leave: false,
-              plannedLeave: false,
-              canProxy: false,
-              canReview: false,
+              leave: rights.canReview || rights.canProxy,
+              plannedLeave: rights.canSchedule,
+              canProxy: rights.canProxy,
+              canReview: rights.canReview,
               ward: false,
             };
+          if (action === "plannedLeave") {
+            guard(rights.canSchedule, "Roster manager access required");
+            const { month } = hospitalActions.plannedLeave.parse(input);
+            return approvedLeaveView(state, spaceId, month);
+          }
+          if (action === "proxyDoctors") {
+            guard(rights.canProxy);
+            return {
+              doctors: state.doctors
+                .filter((d) => d.verified && d.active)
+                .map(({ id, corpId, name }) => ({ id, corpId, name })),
+            };
+          }
+          if (["leave", "review", "settings", "proxy"].includes(action)) {
+            if (action === "proxy") {
+              guard(rights.canProxy);
+              if (!rights.canReview) {
+                const data = hospitalActions.proxy.parse(input);
+                guard(
+                  !data.requestId && !data.expectedVersion,
+                  "Only an approver can amend another person's request.",
+                );
+              }
+            } else guard(rights.canReview, "Leave approver access required");
+            const result = await leaveAction(store, state, actor.userId, action, input);
+            if ("doctors" in result)
+              return {
+                ...result,
+                canEdit: rights.canEdit,
+                duplicateCount: duplicatePairs(state).length,
+                doctors: rights.canEdit
+                  ? state.doctors
+                  : state.doctors.map((d) => ({ ...d, email: "" })),
+              };
+            return result;
+          }
           return directoryAction(store, state, actor, rights, action, input);
         },
         { timeout: 20000 },
       );
+      if (effects.failed) throw effects.failed;
+      if (effects.send)
+        try {
+          await effects.send();
+        } catch {
+          throw new HospitalError("Email delivery failed. Try again in one minute.", 503);
+        }
+      if (effects.token) c.header("x-leave-session", effects.token);
       return c.json(result);
     } catch (error) {
       if (error instanceof HospitalError) return c.json({ error: error.message }, error.status);

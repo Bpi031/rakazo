@@ -28,6 +28,7 @@ import { fetchAuthCapabilities } from "../../lib/auth/auth-capabilities";
 import { newAccountDestination, signInNext } from "../../lib/auth/sign-in-next";
 import { holdSsoAutoStart, ssoAutoStartAllowed } from "../../lib/auth/sso-auto-start";
 import { runSsoFlow } from "../../lib/auth/sso-flow";
+import { leaveManagementPath, leaveManagementSignInPath } from "../../lib/hospital-routes";
 import { desktopBridge } from "../../lib/platform/desktop";
 import { clearSpaceSelection } from "../../lib/query/rpc";
 import { authErrorText, credentialIssueText } from "../../lib/query/user-error";
@@ -178,9 +179,12 @@ export function AuthPage({
           setError(t`Password recovery is not configured for this server`);
           return;
         }
+        const redirectTo =
+          next === leaveManagementPath ? new URL(reset.resetUrl, window.location.href) : null;
+        if (next) redirectTo?.searchParams.set("next", next);
         const result = await authClient.requestPasswordReset({
           email: email.trim(),
-          redirectTo: reset.resetUrl,
+          redirectTo: redirectTo?.href ?? reset.resetUrl,
         });
         if (result.error) {
           setError(authErrorText(result.error, t`Could not send reset email`));
@@ -295,7 +299,13 @@ export function AuthPage({
             provider,
             newUserCallbackURL: callbackURL(newAccountDestination(next)),
             callbackURL: callbackURL(next ?? "/app"),
-            errorCallbackURL: callbackURL(at ? `${at}${nextQuery}` : "/sign-in"),
+            errorCallbackURL: callbackURL(
+              at
+                ? `${at}${nextQuery}`
+                : next === leaveManagementPath
+                  ? leaveManagementSignInPath
+                  : "/sign-in",
+            ),
           }),
         ["/app", "/onboarding", "/integrations/setup", "/sign-in", ...(next ? [next] : [])],
       );
@@ -633,6 +643,8 @@ export function AuthPage({
 export function PasswordResetPage() {
   const { t } = useLingui();
   const [params] = useSearchParams();
+  const signInPath =
+    signInNext(params.get("next")) === leaveManagementPath ? leaveManagementSignInPath : "/sign-in";
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [pending, setPending] = useState(false);
@@ -672,7 +684,7 @@ export function PasswordResetPage() {
           <p className="text-heading3">
             <Trans>Password updated</Trans>
           </p>
-          <Link to="/sign-in" className="mt-6 inline-block font-medium">
+          <Link to={signInPath} className="mt-6 inline-block font-medium">
             <Trans>Sign in</Trans>
           </Link>
         </div>
@@ -704,7 +716,7 @@ export function PasswordResetPage() {
           >
             {pending ? <Trans>Working…</Trans> : <Trans>Reset password</Trans>}
           </Button>
-          <Link to="/sign-in" className="mt-6 font-medium">
+          <Link to={signInPath} className="mt-6 font-medium">
             <Trans>Back to sign in</Trans>
           </Link>
         </>

@@ -1,4 +1,5 @@
 import { isBotChatRouteId } from "@rakazo/core";
+import { leaveManagementPath, legacyLeaveManagementPaths } from "../hospital-routes";
 
 export const MCP_OAUTH_CALLBACK_PATH = "/mcp/oauth/callback";
 export const SLACK_INSTALL_CALLBACK_PATH = "/messaging/slack/callback";
@@ -20,11 +21,13 @@ const BOT_CHAT_PREFIX = "/app/";
 /** The page sign-in or sign-up may return to; anything else is ignored, so `next` can't redirect off the app. */
 export function signInNext(next: string | null): string | null {
   if (!next) return null;
+  if (legacyLeaveManagementPaths.some((path) => next === path)) return leaveManagementPath;
   // A connector sign-in started on another device lands here signed out; finish it after sign-in.
   if (
     next === "/integrations/setup" ||
     next === "/admin/plugins" ||
     next === "/admin/access" ||
+    next === leaveManagementPath ||
     // The model-connection email opens the connect step.
     next === "/onboarding/model" ||
     // The agent-import email opens the import.

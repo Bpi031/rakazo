@@ -15,6 +15,8 @@ function botIdFromPath(pathname: string) {
   const segments = pathname.split("/");
   if (
     segments[2] === "doctor-directory" ||
+    segments[2] === "leave" ||
+    segments[2] === "planned-leave" ||
     isReservedAppSegment(segments[2] ?? "")
   )
     return undefined;

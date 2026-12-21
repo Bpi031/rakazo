@@ -13,7 +13,8 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Ellipsis, Plus } from "lucide-react";
 import { useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
+import { leaveManagementPath } from "../../lib/hospital-routes";
 import { useQueryUserId } from "../../lib/query/query";
 import { selectedSpaceId } from "../../lib/query/rpc";
 import { useManagedOperation } from "../../lib/query/use-managed-operation";
@@ -197,6 +198,8 @@ export function DoctorDirectory() {
 function DirectoryPage() {
   const { t } = useLingui();
   const labels = useDirectoryFieldLabels();
+  const { state } = useLocation();
+  const fromLeave = state?.returnTo === leaveManagementPath;
   const [month, setMonth] = useState(() =>
     new Date(Date.now() + 28800000).toISOString().slice(0, 7),
   );
@@ -346,7 +349,10 @@ function DirectoryPage() {
     <main className="h-full overflow-auto bg-background text-foreground">
       <div className="mx-auto max-w-6xl space-y-6 p-5 sm:p-9">
         <div className="flex flex-wrap items-center gap-3">
-          <Link aria-label="Back" to="/app">
+          <Link
+            aria-label={fromLeave ? "Back to Leave Management" : "Back"}
+            to={fromLeave ? leaveManagementPath : "/app"}
+          >
             <ArrowLeft size={18} />
           </Link>
           <h1 className="mr-auto text-xl font-semibold">

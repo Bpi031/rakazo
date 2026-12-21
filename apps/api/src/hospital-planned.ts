@@ -1,6 +1,37 @@
-import type { HospitalPlannedLeave } from "@rakazo/contracts";
-import { latestLeave, leaveDateRange, leaveDayPart } from "@rakazo/contracts";
+import type {
+  HospitalApprovedLeave,
+  HospitalPlannedLeave,
+  HospitalResult,
+} from "@rakazo/contracts";
+import { latestLeave, leaveDateRange, leaveDayPart, leaveMonthDates } from "@rakazo/contracts";
 import type { HospitalState } from "./hospital-store.js";
+
+/** The roster needs effective absence dates, not the approvals workflow or private notes. */
+export function approvedLeaveView(
+  state: HospitalState,
+  spaceId: string,
+  month: string,
+): HospitalResult<"plannedLeave"> {
+  const dates = leaveMonthDates(month);
+  const directory = new Map(state.doctors.map((doctor) => [doctor.id, doctor]));
+  const doctors = new Map<string, HospitalResult<"plannedLeave">["doctors"][number]>();
+  const entries: HospitalApprovedLeave[] = [];
+  for (const request of state.requests) {
+    const doctor = directory.get(request.doctorId);
+    const effective = latestLeave(request, true);
+    if (!doctor || !effective || !dates.some((date) => leaveDayPart(effective, date))) continue;
+    const { id, corpId, name, position, active, senior } = doctor;
+    doctors.set(id, { id, corpId, name, position, active, senior });
+    const { type, start, end, startHalf, endHalf, excludedDates } = effective;
+    entries.push({
+      id: request.id,
+      doctorId: id,
+      period: { type, start, end, startHalf, endHalf, ...(excludedDates && { excludedDates }) },
+    });
+  }
+  const holidays = state.settings.holidays.filter((date) => date.startsWith(month + "-"));
+  return { spaceId, doctors: [...doctors.values()], entries, ...(holidays.length && { holidays }) };
+}
 
 export function plannedLeave(
   state: HospitalState,
