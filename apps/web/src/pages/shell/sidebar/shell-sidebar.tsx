@@ -11,7 +11,7 @@ import {
   Sidebar,
 } from "@rakazo/ui-web";
 import { useQuery } from "@tanstack/react-query";
-import { CalendarDays, ContactRound, Search, SlidersHorizontal } from "lucide-react";
+import { CalendarDays, ContactRound, ListChecks, Search, SlidersHorizontal } from "lucide-react";
 import type { ReactNode, Ref, UIEvent } from "react";
 import { useState } from "react";
 import { PasskeyOffer } from "../../../components/account/PasskeyOffer";
@@ -91,6 +91,7 @@ export function ShellSidebar({
   boardEnabled,
   navLinks,
   openSettings,
+  openCallRequests,
   openIntegrations,
   openSkills,
   openSpaceChat,
@@ -124,6 +125,7 @@ export function ShellSidebar({
   boardEnabled: boolean;
   navLinks: NavLink[];
   openSettings: (section: SettingsSection) => void;
+  openCallRequests?: () => void;
   openIntegrations: () => void;
   openSkills: () => void;
   openSpaceChat: (spaceId: string, path: string) => void;
@@ -336,6 +338,7 @@ export function ShellSidebar({
             label: t`Doctor Contact List`,
             Icon: ContactRound,
           },
+          { open: openCallRequests, label: t`Duty Requests`, Icon: ListChecks },
           {
             open:
               access?.plannedLeave || access?.leave

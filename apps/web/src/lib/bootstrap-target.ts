@@ -1,5 +1,6 @@
 import type { AppBootstrap } from "@rakazo/contracts";
 import { isReservedAppSegment } from "@rakazo/core";
+import { isDutyRequestsPath } from "./hospital-routes";
 
 export function initialBootstrapTarget(path: string, desktop: boolean) {
   const pathname = path.split(/[?#]/)[0] ?? "";
@@ -14,6 +15,7 @@ export function initialBootstrapTarget(path: string, desktop: boolean) {
 function botIdFromPath(pathname: string) {
   const segments = pathname.split("/");
   if (
+    isDutyRequestsPath(pathname) ||
     segments[2] === "doctor-directory" ||
     segments[2] === "leave" ||
     segments[2] === "planned-leave" ||

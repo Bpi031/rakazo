@@ -53,6 +53,12 @@ it("returns to the same workspace Leave Management page from current and legacy 
   expect(signInNext("//leave-management")).toBeNull();
 });
 
+it("returns to the Duty Requests workspace after manager sign-in", () => {
+  for (const next of ["/app/duty-requests", "/app/duty-requests/"])
+    expect(signInNext(next)).toBe("/app/duty-requests");
+  expect(signInNext("/duty-requests/doctor-portal")).toBeNull();
+});
+
 it("returns to a bot's chat", () => {
   expect(signInNext("/app/bot_1-A")).toBe("/app/bot_1-A");
   expect(signInNext("/app/bot/../../admin")).toBeNull();

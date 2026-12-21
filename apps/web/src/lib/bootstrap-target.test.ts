@@ -10,6 +10,8 @@ describe("initial bootstrap target", () => {
 
   it("primes browser app routes and decodes their selected bot", () => {
     expect(initialBootstrapTarget("/app/board", false)).toEqual({ botId: undefined });
+    for (const route of ["/app/duty-requests", "/app/duty-requests/?test=1"])
+      expect(initialBootstrapTarget(route, false)).toEqual({ botId: undefined });
     expect(initialBootstrapTarget("/app/planned-leave", false)).toEqual({ botId: undefined });
     expect(initialBootstrapTarget("/leave-management", false)).toBeNull();
     expect(initialBootstrapTarget("/app/x/clients", false)).toEqual({ botId: undefined });

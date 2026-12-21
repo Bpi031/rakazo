@@ -52,7 +52,9 @@ import { getLabs, subscribeLabs } from "./lib/bootstrap";
 import { syncWebLogoAvatarIdentity } from "./lib/bots/logo-avatar-activity";
 import { syncCallIdentity } from "./lib/calls/call-session";
 import {
+  dutyRequestsPath,
   leaveManagementPath,
+  dutyRequestsPortalPattern,
   legacyLeaveManagementPaths,
 } from "./lib/hospital-routes";
 import { analyticsSurface } from "./lib/platform/desktop";
@@ -88,6 +90,12 @@ const NotFoundPage = lazyComponent(() =>
 );
 const ArtifactsPage = lazyComponent(() =>
   import("./pages/space/Artifacts").then((module) => module.ArtifactsPage),
+);
+const DoctorCallRequestsPage = lazyComponent(() =>
+  import("./pages/CallRequests").then((module) => module.DoctorCallRequestsPage),
+);
+const ManagerCallRequestsPage = lazyComponent(() =>
+  import("./pages/CallRequests").then((module) => module.ManagerCallRequestsPage),
 );
 const DoctorDirectory = lazyComponent(() =>
   import("./pages/hospital/DoctorDirectory").then((m) => m.DoctorDirectory),
@@ -154,6 +162,7 @@ function pageAppSignIn(pathname: string, search: string): string {
 
 export function App() {
   const loadRemoteImages = remoteImagesPreference.use();
+  const callRequestPortal = useMatch(dutyRequestsPortalPattern)?.params.portalId;
   const leaveSpace = useMatch("/leave/:spaceId")?.params.spaceId;
   return (
     <RemoteImagesContext.Provider value={loadRemoteImages}>
@@ -162,6 +171,10 @@ export function App() {
           {leaveSpace ? (
             <Suspense fallback={<PageLoading />}>
               <LeaveDoctorPage key={leaveSpace} spaceId={leaveSpace} />
+            </Suspense>
+          ) : callRequestPortal ? (
+            <Suspense fallback={<PageLoading />}>
+              <DoctorCallRequestsPage key={callRequestPortal} portalId={callRequestPortal} />
             </Suspense>
           ) : window.location.pathname === SSO_CALLBACK_PATH ? (
             <SsoCallbackPage />
@@ -448,6 +461,12 @@ function SessionApp() {
                   <Route
                     path="/app/doctor-directory"
                     element={<ShellPage key="doctor-directory" workspace={<DoctorDirectory />} />}
+                  />
+                  <Route
+                    path={dutyRequestsPath}
+                    element={
+                      <ShellPage key="duty-requests" workspace={<ManagerCallRequestsPage />} />
+                    }
                   />
                   <Route path="/app/:botId" element={<ShellPage />} />
                   {boardEnabled ? (

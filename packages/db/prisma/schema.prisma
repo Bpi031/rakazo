@@ -22,6 +22,7 @@ model AiDataConsent {
 }
 
 model User {
+  callRequestPortal CallRequestPortal?
   meetingSessions MeetingSession[]
   nativeCalendarRequests NativeCalendarRequest[]
   aiDataConsents AiDataConsent[]
@@ -887,6 +888,9 @@ model Space {
   /// so its rollback and handover touch only rows still carrying its own attempt id.
   deletionAttemptId           String?
   memberships                 SpaceMember[]
+  callDoctors                 CallDoctor[]
+  callRequestPortals          CallRequestPortal[]
+  callRequests                CallRequest[]
   hospitalRecords             HospitalRecord[]
   invites                     SpaceInvite[]
   bots                        Bot[]
@@ -960,6 +964,68 @@ model SpaceKey {
   @@unique([spaceId, version])
   @@index([masterKeyId])
   @@map("space_keys")
+}
+
+/// Historical roster retained for deployments that used the original email sign-in flow.
+model CallDoctor {
+  id        String        @id @default(cuid())
+  spaceId   String
+  space     Space         @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  code      String
+  name      String
+  email     String
+  active    Boolean       @default(true)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+  requests  CallRequest[]
+
+  @@unique([spaceId, code])
+  @@unique([spaceId, email])
+  @@unique([id, spaceId])
+  @@map("call_doctors")
+}
+
+model CallRequestPortal {
+  id                 String        @id
+  ownerUserId        String        @unique
+  owner              User          @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
+  spaceId            String
+  space              Space         @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  username           String
+  passwordCiphertext String
+  requests           CallRequest[]
+
+  @@index([spaceId])
+  @@map("call_request_portals")
+}
+
+model CallRequest {
+  id                  String      @id @default(cuid())
+  spaceId             String
+  space               Space       @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  doctorId            String?
+  doctor              CallDoctor? @relation(fields: [doctorId, spaceId], references: [id, spaceId], onDelete: Cascade)
+  portalId            String?
+  portal              CallRequestPortal? @relation(fields: [portalId], references: [id], onDelete: SetNull)
+  name                String
+  nameKey             String
+  corpId              String?
+  date                String
+  type                String
+  shift               String      @default("")
+  text                String      @default("")
+  withdrawalTokenHash String?
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
+  deletedAt           DateTime?
+  deletedByUserId     String?
+
+  @@index([spaceId, date, deletedAt])
+  @@index([doctorId, date, deletedAt])
+  @@index([spaceId, nameKey, date, deletedAt])
+  @@index([spaceId, corpId, date, deletedAt])
+  @@index([portalId, deletedAt, createdAt, id])
+  @@map("call_requests")
 }
 
 /// Encrypted directory, request history, ephemeral proofs and monthly workbook snapshots.
