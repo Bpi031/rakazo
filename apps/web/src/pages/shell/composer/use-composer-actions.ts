@@ -348,7 +348,7 @@ export function useComposerActions({
     [t],
   );
   const onAttachmentPick = useCallback(
-    (files: FileList | readonly File[] | null) => {
+    (files: FileList | readonly File[] | null, requireAll = false) => {
       const threadKey = activeGroupId.current ?? activeBotId.current;
       if (!threadKey || !files?.length) return false;
       const ATTACHMENT_MAX_COUNT = attachmentMaxCount(bootstrapMe);
@@ -380,6 +380,13 @@ export function useComposerActions({
           // Only types a browser shows inline get a preview; a HEIC photo would be a broken image.
           previewUrl: isAttachmentImageMimeType(mimeType) ? URL.createObjectURL(file) : undefined,
         });
+      }
+      if (requireAll && skipped.length) {
+        revokePendingAttachmentPreviews(next);
+        setAttachmentNotice(
+          t`Could not attach the complete set of files. Check the attachment limits.`,
+        );
+        return false;
       }
       if (next.length) setPendingAttachments((current) => [...current, ...next]);
       setAttachmentNotice(skipped.length ? t`Skipped ${skipped.join(", ")}` : null);

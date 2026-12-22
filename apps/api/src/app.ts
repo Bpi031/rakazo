@@ -1,28 +1,19 @@
 import { createHmac } from "node:crypto";
 import type {
-  AgentContextStrategy,
   AgentRuntime,
   BillingProvider,
-  BrowserProvider,
-  ConnectorProvider,
   JobPublisher,
   ManagedConnectorProvider,
   MessagingSurface,
   NotificationProvider,
-  RealtimeFanout,
   SandboxProvider,
   TransactionalEmailProvider,
-  WebProvider,
 } from "@rakazo/adapter-kit";
 import type {
   ComposioProvider,
   ConnectorRegistry,
   createRunExecutor,
-  PluginRepoFetcher,
-  PluginTextReader,
-  RemoteConnectorDependencies,
   RunRuntimeEnv,
-  UserDeviceGateway,
 } from "@rakazo/adapters";
 import {
   BillingEmulator,
@@ -86,7 +77,6 @@ import {
   parsePositiveInteger,
   runAsSystem,
 } from "@rakazo/db";
-import type { Logger } from "@rakazo/logging";
 import {
   bestEffort,
   createServiceLogger,
@@ -112,6 +102,8 @@ import { mountUserDeviceRoutes } from "./auth/user-devices.js";
 import { createBillingService } from "./billing/billing.js";
 import { mountBillingRoutes } from "./billing/billing-webhook.js";
 import { mountBotAccess } from "./bot-access/public-api-routes.js";
+import { CallRequestService } from "./call-requests.js";
+import { mountCallRequestHttp } from "./call-requests-http.js";
 import { createSpeechSummarizer } from "./calls/speech-summary.js";
 import { mountVoiceHttpRoutes } from "./calls/voice.js";
 import { homeRetentionSweep } from "./computers/home-retention.js";
@@ -125,10 +117,11 @@ import { mountEmailInboundRoute } from "./email/email-inbound.js";
 import { lifecycleEmailScheduler } from "./email/lifecycle-email.js";
 import { marketingEmailRoutes, sendWelcomeEmail } from "./email/marketing-email.js";
 import { sendReferralEmails } from "./email/referral-email.js";
-import type { AppEnv } from "./env.js";
 import { loadEnv, withEnvOverrides } from "./env.js";
+import { mountHospital } from "./hospital-http.js";
 import { mountAppAssociation } from "./http/app-association.js";
 import type { AppLifecycle } from "./http/app-lifecycle.js";
+import type { AppOverrides } from "./http/app-overrides.js";
 import {
   clientIpMiddleware,
   createClientIpResolver,
@@ -182,38 +175,14 @@ export interface AppHandles extends AppLifecycle {
 // Startup and everything it schedules (pollers, team chat, the in-memory job
 // queue, retries) runs across tenants. Requests start without a context and get
 // one per route: tenant for signed-in procedures, system for auth and webhooks.
+type CreateAppOverrides = AppOverrides & {
+  composio?: ComposioProvider;
+  pipedream?: ManagedConnectorProvider;
+};
+
 export function createApp(overrides: CreateAppOverrides = {}): Promise<AppHandles> {
   return runAsSystem("api startup and background work", () => buildApp(overrides));
 }
-
-type CreateAppOverrides = Partial<AppEnv> & {
-  prisma?: PrismaClient;
-  realtime?: RealtimeFanout;
-  sandbox?: SandboxProvider;
-  composio?: ComposioProvider;
-  /** Test-only connector providers registered beside the configured ones. */
-  connectors?: ConnectorProvider[];
-  pipedream?: ManagedConnectorProvider;
-  messaging?: MessagingSurface;
-  email?: TransactionalEmailProvider;
-  notifications?: NotificationProvider;
-  billing?: BillingProvider;
-  remoteConnectors?: RemoteConnectorDependencies;
-  pluginRepoFetcher?: PluginRepoFetcher;
-  pluginMarketplaceRead?: PluginTextReader;
-  modelConnectionFetch?: typeof fetch;
-  logger?: Logger;
-  runtime?: AgentRuntime;
-  contextStrategy?: AgentContextStrategy;
-  /** Test-only stand-in for desktops connected to this server. */
-  userDevices?: UserDeviceGateway;
-  /** Test-only present moment the agent is told. */
-  now?: () => Date;
-  /** Test-only web search and fetch. */
-  web?: WebProvider;
-  /** Test-only page browser. */
-  browser?: BrowserProvider;
-};
 
 async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   const {
@@ -679,7 +648,11 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       enabled: (spaceId) => meetings.enabled(spaceId),
     });
 
+  const callRequests = env.hospitalWorkflowsEnabled
+    ? new CallRequestService(prisma, env)
+    : undefined;
   const routerDeps: RouterDeps = {
+    callRequests,
     organizationLoginBrowser: await organizationLoginBrowser(env.encryptionKey),
     // Only computers people paired: nothing clears a routine's "Use my computer" when this
     // server's own screen is turned off and on again.
@@ -872,6 +845,20 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       (await auth.api.verifyPassword({ body: { password }, headers: request.headers })).status ===
       true,
   });
+  if (callRequests) {
+    mountCallRequestHttp(app, { service: callRequests, actor: sessionActor }, env);
+    mountHospital(
+      app,
+      {
+        prisma,
+        actor: sessionActor,
+        email,
+        secret: env.encryptionKey,
+        domain: env.hospitalEmailDomain,
+      },
+      env,
+    );
+  }
   mountRpcRoute(app, router, requestSession, env);
   mountBotAccess(app, { prisma, auth, router, jobs, encryptionKey: env.encryptionKey });
   mountAccountExportRoute(app, { prisma, auth, artifacts, home });

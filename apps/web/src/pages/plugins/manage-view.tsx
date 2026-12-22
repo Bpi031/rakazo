@@ -3,6 +3,7 @@ import type { CapabilityInstall, ConnectionCatalogItem, McpServer } from "@rakaz
 import { mcpServerNeedsSignIn } from "@rakazo/contracts";
 import { catalogItemKey } from "@rakazo/core";
 import { Button } from "@rakazo/ui-web";
+import type { ReactNode } from "react";
 import { useId } from "react";
 import type { PluginSelection } from "../../components/integrations/plugin-marketplace";
 import {
@@ -22,6 +23,7 @@ import type { PluginConnections } from "./use-plugin-connections";
 /** "Your apps": connected apps, installed plugins, MCP servers, and custom tool sources. */
 export function ManageView({
   state,
+  builtInApp,
   tileContext,
   connectedItems,
   connectorInstalls,
@@ -37,6 +39,7 @@ export function ManageView({
   onBack,
 }: {
   state: PluginConnections;
+  builtInApp?: ReactNode;
   tileContext: TileContext;
   connectedItems: ConnectionCatalogItem[];
   connectorInstalls: CapabilityInstall[];
@@ -54,7 +57,7 @@ export function ManageView({
 }) {
   const { mcpError, mcpQuery, sources, pending, refresh } = state;
   const appPlugins = connectorInstalls;
-  const hasApps = appCount > 0 || Boolean(mcpError);
+  const hasApps = appCount > 0 || Boolean(mcpError || builtInApp);
   return (
     <div data-testid="integrations-manage" className="space-y-8">
       <ViewTitle title={<Trans>Your apps</Trans>} onBack={onBack} />
@@ -85,6 +88,7 @@ export function ManageView({
             </p>
           ) : null}
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {builtInApp}
             {connectedItems.map((item) => (
               <CatalogTile
                 key={catalogItemKey(item)}

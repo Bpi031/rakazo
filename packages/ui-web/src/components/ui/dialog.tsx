@@ -28,9 +28,11 @@ function DialogClose({ ...props }: DialogPrimitive.Close.Props) {
 
 // The backdrop stays faded out once its exit ends: a dialog that takes longer to leave would
 // otherwise show it again at full strength until the dialog is gone.
+// A nested popup needs its own overlay above the parent's to catch backdrop clicks.
 function DialogOverlay({ className, ...props }: DialogPrimitive.Backdrop.Props) {
   return (
     <DialogPrimitive.Backdrop
+      forceRender
       data-slot="dialog-overlay"
       className={cn(
         "fixed inset-0 isolate z-50 bg-overlay duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 data-closed:fill-mode-forwards",

@@ -1,6 +1,7 @@
 import { ORPCError } from "@orpc/server";
 import { spaceInvitationEmail } from "@rakazo/auth";
 import type { Actor, SpaceNavigation } from "@rakazo/contracts";
+import { DoctorPrimaryKeySchema, defaultDoctorPrimaryKey } from "@rakazo/contracts";
 import type { createGroupRepos, createRepos, PrismaClient } from "@rakazo/db";
 import {
   acceptSpaceInvite,
@@ -18,6 +19,7 @@ import {
   leaveSpace,
   listSpaceMembers,
   previewSpaceInvite,
+  readWardDirectory,
   recordAuditEvent,
   removeSpaceMember,
   renameSpaceForMember,
@@ -25,6 +27,7 @@ import {
   runAsTenant,
   SPACE_DELETION_CLAIM_TIMEOUT_MS,
   SpaceNotFoundError,
+  saveWardDirectory,
   setSpaceSettingOverride,
   spaceSettingOverrides,
 } from "@rakazo/db";
@@ -62,6 +65,44 @@ export function spacesRoutes(ctx: RouterContext) {
   const { deps, repos, groupRepos, authed } = ctx;
   return {
     spaceSettings: {
+      doctorPrimaryKey: authed.spaceSettings.doctorPrimaryKey.handler(async ({ context }) => {
+        const space = await deps.prisma.space.findUnique({
+          where: { id: context.actor.spaceId },
+          select: { organization: { select: { metadata: true } } },
+        });
+        const raw = space?.organization.metadata;
+        if (!raw) return defaultDoctorPrimaryKey;
+        try {
+          const metadata: { wardAssignment?: { doctorPrimaryKey?: unknown } } | null =
+            JSON.parse(raw);
+          const configured = DoctorPrimaryKeySchema.safeParse(
+            metadata?.wardAssignment?.doctorPrimaryKey,
+          );
+          return configured.success ? configured.data : defaultDoctorPrimaryKey;
+        } catch (reason) {
+          if (!(reason instanceof SyntaxError)) throw reason;
+          return defaultDoctorPrimaryKey;
+        }
+      }),
+      wardDirectory: authed.spaceSettings.wardDirectory.handler(({ context }) =>
+        readWardDirectory(deps.prisma, context.actor),
+      ),
+      saveWardDirectory: authed.spaceSettings.saveWardDirectory.handler(
+        async ({ context, input }) => {
+          const saved = await saveWardDirectory(deps.prisma, context.actor, input);
+          if (!saved) {
+            throw new ORPCError("CONFLICT", {
+              message:
+                "The contact list changed in another session. Review its latest version before saving.",
+            });
+          }
+          await deps.events?.publishSpaceChange?.(
+            accountPreferencesChangesScope(context.actor.userId),
+            "preferences",
+          );
+          return saved;
+        },
+      ),
       overrides: authed.spaceSettings.overrides.handler(({ context }) =>
         spaceSettingOverrides(deps.prisma, context.actor),
       ),

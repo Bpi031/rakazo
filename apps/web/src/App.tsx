@@ -13,7 +13,15 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Navigate, Outlet, Route, Routes, useLocation, useSearchParams } from "react-router-dom";
+import {
+  Navigate,
+  Outlet,
+  Route,
+  Routes,
+  useLocation,
+  useMatch,
+  useSearchParams,
+} from "react-router-dom";
 import { LoadingState } from "./components/ai/primitives";
 import { SubscriptionGate } from "./components/billing/SubscriptionGate";
 import { AiDataConsentPrompt } from "./components/call/AiDataConsentPrompt";
@@ -43,6 +51,12 @@ import { completeSsoCallback, SSO_CALLBACK_PATH } from "./lib/auth/sso-flow";
 import { getLabs, subscribeLabs } from "./lib/bootstrap";
 import { syncWebLogoAvatarIdentity } from "./lib/bots/logo-avatar-activity";
 import { syncCallIdentity } from "./lib/calls/call-session";
+import {
+  dutyRequestsPath,
+  leaveManagementPath,
+  dutyRequestsPortalPattern,
+  legacyLeaveManagementPaths,
+} from "./lib/hospital-routes";
 import { analyticsSurface } from "./lib/platform/desktop";
 import { identifyMonitoringUser } from "./lib/platform/monitoring";
 import { markAfterPaint, markOnce } from "./lib/platform/performance";
@@ -76,6 +90,26 @@ const NotFoundPage = lazyComponent(() =>
 );
 const ArtifactsPage = lazyComponent(() =>
   import("./pages/space/Artifacts").then((module) => module.ArtifactsPage),
+);
+const DoctorCallRequestsPage = lazyComponent(() =>
+  import("./pages/CallRequests").then((module) => module.DoctorCallRequestsPage),
+);
+const ManagerCallRequestsPage = lazyComponent(() =>
+  import("./pages/CallRequests").then((module) => module.ManagerCallRequestsPage),
+);
+const DoctorDirectory = lazyComponent(() =>
+  import("./pages/hospital/DoctorDirectory").then((m) => m.DoctorDirectory),
+);
+const LeaveDoctorPage = lazyComponent(() =>
+  import("./pages/hospital/leave").then((m) => m.LeaveDoctorPage),
+);
+const LeaveManagerPage = lazyComponent(() =>
+  import("./pages/hospital/leave").then((m) => m.LeaveManagerPage),
+);
+const WardAssignmentReviewPage = lazyComponent(() =>
+  import("./pages/ward-assignment/review/WardAssignmentReviewPage").then(
+    (module) => module.WardAssignmentReviewPage,
+  ),
 );
 const BoardPage = lazyComponent(() =>
   import("./pages/space/Board").then((module) => module.BoardPage),
@@ -133,11 +167,21 @@ function pageAppSignIn(pathname: string, search: string): string {
 
 export function App() {
   const loadRemoteImages = remoteImagesPreference.use();
+  const callRequestPortal = useMatch(dutyRequestsPortalPattern)?.params.portalId;
+  const leaveSpace = useMatch("/leave/:spaceId")?.params.spaceId;
   return (
     <RemoteImagesContext.Provider value={loadRemoteImages}>
       <LinkFaviconsContext.Provider value={linkFavicons}>
         <ErrorBoundary fallback={<AppFailed />}>
-          {window.location.pathname === SSO_CALLBACK_PATH ? (
+          {leaveSpace ? (
+            <Suspense fallback={<PageLoading />}>
+              <LeaveDoctorPage key={leaveSpace} spaceId={leaveSpace} />
+            </Suspense>
+          ) : callRequestPortal ? (
+            <Suspense fallback={<PageLoading />}>
+              <DoctorCallRequestsPage key={callRequestPortal} portalId={callRequestPortal} />
+            </Suspense>
+          ) : window.location.pathname === SSO_CALLBACK_PATH ? (
             <SsoCallbackPage />
           ) : window.location.pathname === "/integrations/callback" ? (
             <IntegrationCallbackPage />
@@ -262,7 +306,14 @@ function SessionApp() {
               <Route
                 path="/forgot-password"
                 element={
-                  user ? <Navigate to="/app" replace /> : <AuthPage key="forgot" mode="forgot" />
+                  user ? (
+                    <Navigate
+                      to={next === leaveManagementPath ? leaveManagementPath : "/app"}
+                      replace
+                    />
+                  ) : (
+                    <AuthPage key="forgot" mode="forgot" />
+                  )
                 }
               />
               <Route path="/reset-password" element={<PasswordResetPage />} />
@@ -387,6 +438,13 @@ function SessionApp() {
                   user ? <AdminAccessPage /> : <Navigate to="/sign-in?next=/admin/access" replace />
                 }
               />
+              {legacyLeaveManagementPaths.map((path) => (
+                <Route
+                  key={path}
+                  path={path}
+                  element={<Navigate to={leaveManagementPath} replace />}
+                />
+              ))}
               <Route
                 element={
                   user ? (
@@ -401,6 +459,26 @@ function SessionApp() {
                 <Route element={<AppRailLayout enabled={boardEnabled} />}>
                   <Route path="/app" element={<ShellPage />} />
                   <Route path="/app/g/:groupId" element={<ShellPage />} />
+                  <Route
+                    path={leaveManagementPath}
+                    element={<ShellPage key="leave" workspace={<LeaveManagerPage />} />}
+                  />
+                  <Route
+                    path="/app/ward-assignment/*"
+                    element={
+                      <ShellPage key="ward-assignment" workspace={<WardAssignmentReviewPage />} />
+                    }
+                  />
+                  <Route
+                    path="/app/doctor-directory"
+                    element={<ShellPage key="doctor-directory" workspace={<DoctorDirectory />} />}
+                  />
+                  <Route
+                    path={dutyRequestsPath}
+                    element={
+                      <ShellPage key="duty-requests" workspace={<ManagerCallRequestsPage />} />
+                    }
+                  />
                   <Route path="/app/:botId" element={<ShellPage />} />
                   {boardEnabled ? (
                     <Route element={<CallLayout />}>

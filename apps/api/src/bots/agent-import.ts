@@ -56,12 +56,10 @@ import {
   availableInSpace,
   createThreadMessageInTransaction,
   isUniqueViolation,
-  JsonColumnMismatchError,
-  readJsonColumn,
-  reportJsonColumnOnce,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
-import { z } from "zod";
+import type { ImportRecord } from "./agent-import-checklist.js";
+import { importedServerChecklist } from "./agent-import-checklist.js";
 
 type Reader = Pick<Prisma.TransactionClient, "memoryDocument" | "agentSkill" | "mcpServer">;
 type Stored = Awaited<ReturnType<SecretStore["put"]>> | null;
@@ -135,23 +133,6 @@ export type AgentImportServices<PreparedKey = unknown> = {
   ) => Promise<void>;
   notifyThread: (threadId: string, seq: number) => Promise<void>;
 };
-
-/** What the setup checklist checks for each imported MCP server. */
-const ImportRecordSchema = z.object({
-  /**
-   * `credentials`/`env`: names that need values before the server works (its checklist);
-   * `unverifiable`: it also needs a program or local paths, which cannot be checked.
-   */
-  mcpServers: z.array(
-    z.object({
-      id: z.string(),
-      credentials: z.array(z.string()).optional(),
-      env: z.array(z.string()).optional(),
-      unverifiable: z.boolean().optional(),
-    }),
-  ),
-});
-type ImportRecord = z.infer<typeof ImportRecordSchema>;
 
 const BLOCKING: ReadonlySet<AgentImportWarning> = new Set(["unsupported_command"]);
 
@@ -876,27 +857,7 @@ export async function agentImportSetupState(
       select: { id: true, created: true },
     }),
   ]);
-  const needed = new Map(
-    imports.flatMap((row) => {
-      // Setup is judged against this checklist, so a record in another shape is rejected. Only
-      // that import is left out: its servers read as not set up, and the others are judged.
-      try {
-        return readJsonColumn(
-          ImportRecordSchema,
-          row.created,
-          { table: "agent_imports", column: "created", id: row.id },
-          "reject",
-        ).mcpServers.map((server) => [server.id, server] as const);
-      } catch (error) {
-        if (!(error instanceof JsonColumnMismatchError)) throw error;
-        reportJsonColumnOnce(
-          "An import's checklist cannot be read; its setup is not judged",
-          error.row,
-        );
-        return [];
-      }
-    }),
-  );
+  const needed = importedServerChecklist(imports);
   const given = new Set(assigned.map((row) => row.serverId));
   const nonBlank = (value: string | undefined) => typeof value === "string" && value.trim() !== "";
   // Approval alone is not setup: every value the server was shown to need must be stored.

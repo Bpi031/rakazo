@@ -70,17 +70,20 @@ export function useSpaceRosterSeed(
 }
 
 /** The space's bots, groups, sections and spaces, refreshed while the shell is open. */
-export function useSpaceRoster({
-  rpc,
-  seed,
-  navigate,
-  redirectKeepingOverlay,
-}: {
-  rpc: ReturnType<typeof createSpaceRpc>;
-  seed: AppBootstrap | undefined;
-  navigate: Navigation["navigate"];
-  redirectKeepingOverlay: Navigation["redirectKeepingOverlay"];
-}) {
+export function useSpaceRoster(
+  {
+    rpc,
+    seed,
+    navigate,
+    redirectKeepingOverlay,
+  }: {
+    rpc: ReturnType<typeof createSpaceRpc>;
+    seed: AppBootstrap | undefined;
+    navigate: Navigation["navigate"];
+    redirectKeepingOverlay: Navigation["redirectKeepingOverlay"];
+  },
+  repairChatRoute = true,
+) {
   const [groups, setGroups] = useState<Group[]>(seed?.groups ?? []);
   const groupsRef = useRef(groups);
   groupsRef.current = groups;
@@ -132,12 +135,13 @@ export function useSpaceRoster({
 
   /** The chat the URL names now, not at the shell's last render; null on another page's URL. */
   const liveRoute = useCallback((): ChatRoute | null => {
+    if (!repairChatRoute) return null;
     const { pathname } = window.location;
     const route = initialBootstrapTarget(pathname, false);
     if (!route || route.botId || route.groupId) return route;
     // Only the router knows which chatless paths under /app are the shell's: those it rendered.
     return pathname === renderedPath.current ? route : null;
-  }, []);
+  }, [repairChatRoute]);
 
   const refreshBots = useCallback(
     async (includeArchived = false, replaceBotOrder = false) => {

@@ -1,3 +1,4 @@
+export { Combobox } from "@base-ui/react/combobox";
 export { AppMarkStack } from "./app-mark-stack.js";
 export {
   BOT_COLORS,

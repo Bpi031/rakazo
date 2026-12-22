@@ -20,6 +20,7 @@ import {
 import { Button, SectionHeading, Spinner } from "@rakazo/ui-web";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight } from "lucide-react";
+import type { ReactNode } from "react";
 import type { PluginSelection } from "../../components/integrations/plugin-marketplace";
 import { PluginRow, pluginSelection } from "../../components/integrations/plugin-marketplace";
 import { useSpaceQueries } from "../../lib/query/query";
@@ -35,6 +36,7 @@ const SECTION_SIZE = 6;
 export function PluginBrowse({
   browse,
   state,
+  pinnedApp,
   tileContext,
   onOpenPlugin,
   publicTerm,
@@ -44,6 +46,7 @@ export function PluginBrowse({
 }: {
   browse: CatalogBrowse;
   state: PluginConnections;
+  pinnedApp?: ReactNode;
   tileContext: TileContext;
   onOpenPlugin: (selection: PluginSelection) => void;
   publicTerm: string;
@@ -100,6 +103,7 @@ export function PluginBrowse({
           excludedNames: [...managedNames, ...presets.map(({ name }) => name)],
         })
       : [];
+  const firstApp = presets.length ? null : pinnedApp;
   const addedEndpoints = addedMcpEndpoints(state.sources, state.mcpServers);
   const waitingForPublic = searchingPublic && publicCatalog.isFetching;
 
@@ -238,6 +242,7 @@ export function PluginBrowse({
     <>
       {presets.length ? (
         <div className="my-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {pinnedApp}
           {presets.map((preset) => (
             <PluginRow
               key={preset.id}
@@ -249,50 +254,52 @@ export function PluginBrowse({
           ))}
         </div>
       ) : null}
-      {catalogLoaded && showFeatured && !category ? (
+      {(catalogLoaded || firstApp) && showFeatured && !category ? (
         <div className="mb-6" data-testid="featured-connectors">
-          {catalog.length === 0 ? (
-            !catalogsReady || plugins.length ? null : (
+          {catalog.length === 0 && !firstApp ? (
+            !catalogsReady || plugins.length || pinnedApp ? null : (
               <p className="text-body leading-6 text-muted-foreground/80">
                 <Trans>Managed apps haven’t been enabled on this server.</Trans>
               </p>
             )
           ) : (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {featuredTiles.map((tile) => {
-                const item = tile.item;
-                const key = item ? catalogItemKey(item) : tile.id;
-                if (!item && presets.some(({ name }) => name === tile.label)) return null;
-                const disabled = tile.missing || !item;
-                if (item && !tile.missing) {
-                  // Featured is the stable hit target for connection-tile-* in E2E.
-                  return catalogTile(item, tile.label, item.logo, {
-                    tileTestId: true,
-                  });
-                }
-                return (
-                  <div
-                    key={key}
-                    className={`flex min-w-0 items-center gap-3 rounded-xl px-2.5 py-2 ${
-                      disabled ? "opacity-70" : ""
-                    }`}
-                  >
-                    <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent text-body font-semibold text-foreground">
-                      {tile.label[0]}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-body-lg font-medium text-foreground">
-                        {tile.label}
+              {firstApp}
+              {catalog.length > 0 &&
+                featuredTiles.map((tile) => {
+                  const item = tile.item;
+                  const key = item ? catalogItemKey(item) : tile.id;
+                  if (!item && presets.some(({ name }) => name === tile.label)) return null;
+                  const disabled = tile.missing || !item;
+                  if (item && !tile.missing) {
+                    // Featured is the stable hit target for connection-tile-* in E2E.
+                    return catalogTile(item, tile.label, item.logo, {
+                      tileTestId: true,
+                    });
+                  }
+                  return (
+                    <div
+                      key={key}
+                      className={`flex min-w-0 items-center gap-3 rounded-xl px-2.5 py-2 ${
+                        disabled ? "opacity-70" : ""
+                      }`}
+                    >
+                      <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent text-body font-semibold text-foreground">
+                        {tile.label[0]}
                       </div>
-                      {disabled ? (
-                        <div className="truncate text-body-sm text-muted-foreground">
-                          <Trans>Not in the plugin catalog</Trans>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-body-lg font-medium text-foreground">
+                          {tile.label}
                         </div>
-                      ) : null}
+                        {disabled ? (
+                          <div className="truncate text-body-sm text-muted-foreground">
+                            <Trans>Not in the plugin catalog</Trans>
+                          </div>
+                        ) : null}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
             </div>
           )}
         </div>
@@ -306,6 +313,7 @@ export function PluginBrowse({
       {catalogsReady &&
       !waitingForPublic &&
       !(searchingPublic && publicCatalog.isError) &&
+      !pinnedApp &&
       !presets.length &&
       !remoteMatches.length &&
       visible.length === 0 &&
@@ -353,8 +361,9 @@ export function PluginBrowse({
         </>
       ) : (
         <>
-          {strongMatches.length > 0 && !category ? (
+          {(strongMatches.length > 0 || firstApp) && !category ? (
             <div className="mb-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {firstApp}
               {strongMatches.map((item) =>
                 catalogTile(item, item.name, item.logo, { tileTestId: true }),
               )}

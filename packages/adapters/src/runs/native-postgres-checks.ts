@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
-import { runContinueJob } from "@rakazo/adapter-kit";
 import type { Actor } from "@rakazo/contracts";
 import { deferred } from "@rakazo/core/test-async";
 import type { PrismaClient } from "@rakazo/db";
 import { answerRunInput, createThreadMessage, pauseRunForInput } from "@rakazo/db";
-import { NativeAttemptLostError, NativeControl } from "./native-control.js";
-import { InMemoryRealtimeFanout } from "./notifications/realtime.js";
-import { claimRunAttempt } from "./runs/lifecycle/run-attempt.js";
-import { claimRun, requeueInterruptedRun } from "./runs/lifecycle/run-lifecycle.js";
-import { RunJobPublisher, RunStarter } from "./runs/wakeups/run-wakeup.js";
+import { NativeAttemptLostError, NativeControl } from "../native-control.js";
+import { InMemoryRealtimeFanout } from "../notifications/realtime.js";
+import { claimRunAttempt } from "./lifecycle/run-attempt.js";
+import { claimRun, requeueInterruptedRun } from "./lifecycle/run-lifecycle.js";
+import { RunJobPublisher, RunStarter } from "./wakeups/run-wakeup.js";
+import { wakeRun } from "./wakeups/wake-run.js";
 
 export async function nativeChecks(db: PrismaClient, actor: Actor, other: Actor, botId: string) {
   process.env.ROST_AGENT_NATIVE = "1";
@@ -268,7 +268,7 @@ export async function nativeChecks(db: PrismaClient, actor: Actor, other: Actor,
     new RunStarter(new InMemoryRealtimeFanout()),
   );
   const assertIgnoresWake = async (runId: string) => {
-    await publisher.enqueue(runContinueJob(runId));
+    assert.equal(await wakeRun(publisher, runId), true);
     const waiting = await db.run.findUniqueOrThrow({ where: { id: runId } });
     assert.equal(await claimRun(scheduler, waiting, "old-wake"), undefined);
     assert.deepEqual(
@@ -431,7 +431,7 @@ export async function nativeChecks(db: PrismaClient, actor: Actor, other: Actor,
       answer: "Keep the plan",
     }),
   );
-  await publisher.enqueue(runContinueJob(question.id));
+  assert.equal(await wakeRun(publisher, question.id), true);
   const queuedWake = await db.run.findUniqueOrThrow({ where: { id: question.id } });
   assert.ok(queuedWake.wakeAt);
   assert.equal(await claimRun(scheduler, staleQuestion, "late-old-wake"), undefined);
@@ -450,7 +450,7 @@ export async function nativeChecks(db: PrismaClient, actor: Actor, other: Actor,
     where: { id: generic.id },
     data: { status: "waiting_input", leaseOwner: null },
   });
-  await publisher.enqueue(runContinueJob(waiting.id));
+  assert.equal(await wakeRun(publisher, waiting.id), true);
   ok(await claimRun(scheduler, waiting, "generic-wake"));
   await db.run.update({ where: { id: generic.id }, data: { status: "cancelled" } });
   return checks;

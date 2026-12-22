@@ -37,6 +37,8 @@ const EVENT_PAYLOAD_PLAIN_KEYS = new Set([
 const NO_PLAINTEXT_KEYS = new Set<string>();
 
 interface FieldSpec {
+  /** Preserve the encryption context when a Prisma field maps to an existing SQL column. */
+  storedColumn?: string;
   /** Present for JSON columns: the scalar keys kept queryable beside the sealed copy. */
   plainKeys?: ReadonlySet<string>;
   /**
@@ -117,6 +119,12 @@ export const ENCRYPTED_MODELS: Record<string, ModelSpec> = {
     fields: { values: { plainKeys: NO_PLAINTEXT_KEYS } },
     space: { column: "spaceId" },
     ownerRelation: "user",
+  },
+  WardDirectory: {
+    table: "ward_directories",
+    fields: { directoryData: { storedColumn: "content", plainKeys: NO_PLAINTEXT_KEYS } },
+    space: { column: "spaceId" },
+    ownerRelation: "spaceMember",
   },
   /** A bot's inbox. Recipients and file names stay plaintext; `key` and `messageId` are lookups. */
   BotEmailMessage: {
@@ -384,7 +392,12 @@ export function withContentEncryption(prisma: PrismaClient, ring: ContentKeyRing
       const spaceId = await rowSpace(spec, row, owner);
       for (const [field, fieldSpec] of Object.entries(spec.fields)) {
         if (!(field in row)) continue;
-        const location: ContentLocation = { table: spec.table, column: field, rowId, owner };
+        const location: ContentLocation = {
+          table: spec.table,
+          column: fieldSpec.storedColumn ?? field,
+          rowId,
+          owner,
+        };
         const decrypt = (ciphertext: string) => {
           const key = keys.get(ciphertextKeyId(ciphertext)!)!;
           if (key.spaceId !== spaceId)
@@ -412,7 +425,7 @@ export function withContentEncryption(prisma: PrismaClient, ring: ContentKeyRing
     for (const field of fields) {
       const location: ContentLocation = {
         table: spec.table,
-        column: field,
+        column: spec.fields[field]!.storedColumn ?? field,
         rowId,
         owner: context.owner,
       };

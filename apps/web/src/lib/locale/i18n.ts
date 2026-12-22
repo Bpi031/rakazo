@@ -45,7 +45,7 @@ export function getActiveUiLocale(): UiLocale {
   return activeLocale ?? resolveUiLocale();
 }
 
-async function loadCatalog(locale: UiLocale): Promise<CatalogMessages> {
+export async function loadUiCatalog(locale: UiLocale): Promise<CatalogMessages> {
   const { messages } = await importChunk(catalogLoaders[locale]);
   return messages;
 }
@@ -74,14 +74,14 @@ export async function activateUiLocale(locale: UiLocale): Promise<UiLocale> {
   if (activeLocale === locale && i18n.locale === locale) return locale;
 
   try {
-    const messages = await loadCatalog(locale);
+    const messages = await loadUiCatalog(locale);
     if (!isCurrent()) return getActiveUiLocale();
     return activateLoaded(locale, messages);
   } catch {
     if (!isCurrent()) return getActiveUiLocale();
     if (locale !== "en") {
       try {
-        const messages = await loadCatalog("en");
+        const messages = await loadUiCatalog("en");
         if (!isCurrent()) return getActiveUiLocale();
         return activateLoaded("en", messages);
       } catch {

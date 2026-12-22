@@ -11,7 +11,7 @@ import {
 import { Button, CopyTextFallback, Spinner, Textarea, useCopyText } from "@rakazo/ui-web";
 import { ArrowLeft, Check, Copy, MessagesSquare, X } from "lucide-react";
 import type { ReactNode } from "react";
-import { useCallback, useId, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useState } from "react";
 import { rpc } from "../../../lib/query/rpc";
 import { useEventListener } from "../../../lib/use-event-listener";
 import { AgentImportPlanReview } from "./agent-import-plan";
@@ -197,12 +197,14 @@ export function AgentImportForm({
   defaultComputerMode = "team",
   onCreated,
   onCreatingChange,
+  onDismissStatus,
 }: {
   onClose: () => void;
   defaultComputerMode?: ComputerMode;
   onCreated: (bot: Bot) => void;
   /** Told while the bot is being created, when leaving would lose track of it. */
   onCreatingChange?: (creating: boolean) => void;
+  onDismissStatus?: (status: { reading: boolean; hasDraft: boolean }) => void;
 }) {
   const { t } = useLingui();
   const ids = useId();
@@ -252,6 +254,10 @@ export function AgentImportForm({
   const [grokReply, setGrokReply] = useState("");
   const [creating, setCreatingState] = useState(false);
   const [computerMode, setComputerMode] = useState<ComputerMode>();
+  const hasDraft = !!(plan || files.length || grokBots.length || reply.trim() || grokReply.trim());
+  useLayoutEffect(() => {
+    onDismissStatus?.({ reading: busy, hasDraft });
+  }, [busy, hasDraft, onDismissStatus]);
   function setCreating(next: boolean) {
     setCreatingState(next);
     onCreatingChange?.(next);

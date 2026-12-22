@@ -5,7 +5,7 @@ import { RunTriggerSchema } from "@rakazo/contracts";
 import { createDb, createRepos, readJsonColumn, sendUserMessage } from "@rakazo/db";
 import { z } from "zod";
 import { workbenchChecks } from "../agent-workbench-postgres-checks.js";
-import { nativeChecks } from "../native-postgres-checks.js";
+import { nativeChecks } from "../runs/native-postgres-checks.js";
 import { TeamLeadershipService } from "./team-leadership.js";
 import { TeamWorkflowService } from "./team-workflows.js";
 

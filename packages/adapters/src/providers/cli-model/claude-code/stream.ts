@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,15 +7,11 @@ import type {
   Api,
   AssistantMessage,
   AssistantMessageEventStream,
-  ImageContent,
   Model,
   SimpleStreamOptions,
-  TextContent,
   ToolCall,
-  ToolResultMessage,
   TranscriptContext,
   Usage,
-  UserMessage,
 } from "@earendil-works/pi-ai";
 import {
   createAssistantMessageEventStream,
@@ -23,10 +19,6 @@ import {
   getCurrentTools,
   parseStreamingJson,
 } from "@earendil-works/pi-ai";
-import {
-  splitErrorToolResultImages,
-  transformMessages,
-} from "@earendil-works/pi-ai/api/transform-messages";
 import { MODEL_CONTEXT_TOO_SMALL_ERROR, MODEL_OUTPUT_CUT_ERROR } from "@rakazo/core";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import { visit } from "jsonc-parser";
@@ -50,9 +42,17 @@ import {
   transcriptHashes,
   workingFolder,
 } from "./sessions.js";
+import {
+  CLAUDE_TOOL_SETUP_ERROR,
+  checkInit,
+  INVENTORY_SERVER,
+  TOOL_PREFIX,
+  TOOL_SERVER,
+} from "./tool-inventory.js";
+import { assistantBlocks, claudeCodeFrames } from "./transcript.js";
 
-/** The CLI lists each MCP tool as `mcp__<server>__<tool>`. */
-const TOOL_SERVER = "rakazo";
+export { claudeCodeFrames };
+
 const MESSAGE_STREAM_EVENTS = new Set([
   "message_start",
   "content_block_start",
@@ -61,163 +61,6 @@ const MESSAGE_STREAM_EVENTS = new Set([
   "message_delta",
   "message_stop",
 ]);
-const TOOL_PREFIX = `mcp__${TOOL_SERVER}__`;
-
-/**
- * A stdio MCP server that only lists Rakazo's tools to the CLI. It never runs one: the CLI runs
- * in `dontAsk` mode with nothing allowed and stops after one turn, so a tool call comes back to
- * Rakazo, which runs it with its own approvals.
- */
-const INVENTORY_SERVER = `import { readFileSync } from "node:fs";
-import { createInterface } from "node:readline";
-const tools = JSON.parse(readFileSync(process.argv[2], "utf8"));
-const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
-for await (const line of createInterface({ input: process.stdin })) {
-  let request;
-  try { request = JSON.parse(line); } catch { continue; }
-  if (request === null || typeof request !== "object" || request.id === undefined) continue;
-  const { id, method, params } = request;
-  if (method === "initialize") {
-    send({ id, result: {
-      protocolVersion: params?.protocolVersion ?? "2025-06-18",
-      capabilities: { tools: {} },
-      serverInfo: { name: "${TOOL_SERVER}", version: "1" },
-    } });
-  } else if (method === "tools/list") {
-    send({ id, result: { tools } });
-  } else if (method === "tools/call") {
-    send({ id, result: { isError: true, content: [{ type: "text", text: "Rakazo runs its tools itself." }] } });
-  } else if (method === "ping") {
-    send({ id, result: {} });
-  } else {
-    send({ id, error: { code: -32601, message: "Method not found" } });
-  }
-}
-`;
-
-type Block = Record<string, unknown>;
-interface Frame {
-  type: "user" | "assistant";
-  message: { role: "user" | "assistant"; content: Block[] };
-  shouldQuery?: false;
-  client_composed?: true;
-}
-
-/** Anthropic tool-use ids allow letters, digits, `_` and `-`, up to 64 characters. */
-function normalizeToolCallId(id: string): string {
-  return createHash("sha256").update(id).digest("hex");
-}
-
-function imageBlock(image: ImageContent): Block {
-  return {
-    type: "image",
-    source: { type: "base64", media_type: image.mimeType, data: image.data },
-  };
-}
-
-function contentBlocks(content: string | (TextContent | ImageContent)[]): Block[] {
-  if (typeof content === "string") return content.trim() ? [{ type: "text", text: content }] : [];
-  return content.flatMap((block) =>
-    block.type === "image"
-      ? [imageBlock(block)]
-      : block.text.trim()
-        ? [{ type: "text", text: block.text }]
-        : [],
-  );
-}
-
-function assistantBlocks(message: AssistantMessage): Block[] {
-  return message.content.flatMap((block): Block[] => {
-    if (block.type === "text") return block.text.trim() ? [{ type: "text", text: block.text }] : [];
-    if (block.type === "thinking") {
-      // Only signed thinking from this same model can go back; transformMessages drops the rest.
-      if (!block.thinkingSignature) return [];
-      return block.redacted
-        ? [{ type: "redacted_thinking", data: block.thinkingSignature }]
-        : [{ type: "thinking", thinking: block.thinking, signature: block.thinkingSignature }];
-    }
-    return [
-      {
-        type: "tool_use",
-        id: block.id,
-        name: `${TOOL_PREFIX}${block.name}`,
-        input: block.arguments,
-      },
-    ];
-  });
-}
-
-function toolResultBlocks(message: ToolResultMessage): { result: Block; after: Block[] } {
-  // Anthropic rejects images in an error result; they follow the turn's results instead.
-  const split = message.isError ? splitErrorToolResultImages(message) : undefined;
-  const content = contentBlocks(split?.content ?? message.content);
-  return {
-    result: {
-      type: "tool_result",
-      tool_use_id: message.toolCallId,
-      ...(content.length ? { content } : {}),
-      ...(message.isError ? { is_error: true } : {}),
-    },
-    after: split ? [{ type: "text", text: split.caption }, ...split.images.map(imageBlock)] : [],
-  };
-}
-
-/** The transcript as stream-json input frames; the CLI answers the last one. */
-export function claudeCodeFrames(context: TranscriptContext, model: Model<Api>): Frame[] {
-  const frames: Frame[] = [];
-  const pendingToolIds = new Set<string>();
-  let after: Block[] = [];
-  let mergeNextUser = false;
-  const addUser = (blocks: Block[], merge = true) => {
-    if (!blocks.length) return;
-    const last = frames.at(-1);
-    if (merge && last?.type === "user") last.message.content.push(...blocks);
-    else {
-      // Rakazo owns attachments and tool results; the CLI must not expand host file mentions.
-      frames.push({
-        type: "user",
-        client_composed: true,
-        message: { role: "user", content: blocks },
-      });
-    }
-  };
-  const flushAfter = () => {
-    addUser(after);
-    after = [];
-  };
-  for (const message of transformMessages(context.messages, model, normalizeToolCallId)) {
-    if (message.role === "toolResult") {
-      // Pi can drop an interrupted assistant reply but leave its results in the transcript.
-      if (!pendingToolIds.delete(message.toolCallId)) continue;
-      const blocks = toolResultBlocks(message);
-      addUser([blocks.result]);
-      after.push(...blocks.after);
-      mergeNextUser = true;
-      continue;
-    }
-    flushAfter();
-    pendingToolIds.clear();
-    if (message.role === "user") {
-      addUser(contentBlocks((message as UserMessage).content), mergeNextUser);
-    } else if (message.role === "assistant") {
-      const content = assistantBlocks(message);
-      for (const block of content) {
-        if (block.type === "tool_use" && typeof block.id === "string") pendingToolIds.add(block.id);
-      }
-      if (content.length)
-        frames.push({ type: "assistant", message: { role: "assistant", content } });
-    }
-    mergeNextUser = false;
-  }
-  flushAfter();
-  if (frames.at(-1)?.type !== "user") {
-    throw new Error("Claude Code can only answer a conversation that ends with a user message.");
-  }
-  // Every earlier user turn is history: the CLI records it without asking the model.
-  return frames.map((frame, index) =>
-    frame.type === "user" && index < frames.length - 1 ? { ...frame, shouldQuery: false } : frame,
-  );
-}
 
 const EFFORT: Record<NonNullable<SimpleStreamOptions["reasoning"]>, string> = {
   minimal: "low",
@@ -518,45 +361,6 @@ async function exitError(child: ClaudeCodeProcess, during: string): Promise<Erro
   const stderr = sanitizeSensitiveText(child.stderrTail()).slice(-500);
   return new Error(
     `Claude Code exited ${during} (exit code ${code ?? "unknown"}).${stderr ? ` ${stderr}` : ""}`,
-  );
-}
-
-/** Read-only helpers the CLI adds for any MCP server; Rakazo's server offers no resources. */
-const MCP_RESOURCE_TOOLS = new Set(["ListMcpResourcesTool", "ReadMcpResourceTool"]);
-const CLAUDE_TOOL_SETUP_ERROR =
-  "ROST_CLAUDE_TOOL_SETUP: Claude Code could not load Rakazo's tools.";
-
-/**
- * An init can precede a refreshed inventory. Reject unexpected capabilities immediately but
- * allow an incomplete inventory to become ready before inference starts.
- */
-function checkInit(event: Record<string, unknown>, offeredTools: ReadonlySet<string>): boolean {
-  if (!Array.isArray(event.tools) || !Array.isArray(event.mcp_servers)) return false;
-  const tools = event.tools;
-  if (
-    tools.some(
-      (name) =>
-        typeof name === "string" && !name.startsWith(TOOL_PREFIX) && !MCP_RESOURCE_TOOLS.has(name),
-    )
-  ) {
-    throw new Error("ROST_CLAUDE_TOOL_SETUP: Claude Code started with its own tools enabled.");
-  }
-  if (
-    tools.some(
-      (name) => typeof name === "string" && name.startsWith(TOOL_PREFIX) && !offeredTools.has(name),
-    )
-  )
-    throw new Error("ROST_CLAUDE_TOOL_SETUP: Claude Code advertised an unexpected Rakazo tool.");
-  const servers = event.mcp_servers;
-  if (servers.some((entry) => entry?.name !== TOOL_SERVER))
-    throw new Error("ROST_CLAUDE_TOOL_SETUP: Claude Code advertised an unexpected MCP server.");
-  if (tools.some((name) => typeof name !== "string")) return false;
-  if (offeredTools.size === 0) return servers.length === 0;
-  const advertised = new Set(tools);
-  return (
-    servers.length === 1 &&
-    servers[0]?.status === "connected" &&
-    [...offeredTools].every((name) => advertised.has(name))
   );
 }
 
@@ -1004,7 +808,7 @@ export function streamClaudeCode(
               }
               // The pinned CLI emits a finalized assistant block for each tool, even for parallel calls.
               if (Array.isArray(message.content)) {
-                for (const block of message.content as (Block | null)[]) {
+                for (const block of message.content as (Record<string, unknown> | null)[]) {
                   if (block?.type === "text") {
                     if (message.role !== "assistant" || typeof block.text !== "string") {
                       throw mismatchedText();
