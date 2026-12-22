@@ -3,7 +3,7 @@ import { i18n } from "@lingui/core";
 import { deferred, flush } from "@rakazo/core/test-async";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement, ReactNode } from "react";
-import { act, cloneElement } from "react";
+import { act, cloneElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PluginsOverlay } from "./PluginsOverlay";
@@ -192,6 +192,62 @@ function publicSearches() {
     .map(([input]) => input as { usePublicCatalog?: boolean })
     .filter((input) => input.usePublicCatalog);
 }
+
+it("pins the TKO app in the app grid and preserves search, install and management", async () => {
+  api.connections.catalog.mockResolvedValue([
+    {
+      connectorId: "gmail",
+      slug: "gmail",
+      name: "Gmail",
+      logo: null,
+      connected: false,
+      noAuth: false,
+    },
+  ]);
+  const change = vi.fn();
+  function Harness() {
+    const [installed, setInstalled] = useState(false);
+    return (
+      <PluginsOverlay
+        onClose={() => {}}
+        hospitalApp={{
+          installed,
+          change: async (value) => {
+            change(value);
+            setInstalled(value);
+          },
+        }}
+      />
+    );
+  }
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={client}>
+        <Harness />
+      </QueryClientProvider>,
+    ),
+  );
+  await vi.waitFor(() => expect(searchBox().disabled).toBe(false));
+  const row = () => host.querySelector('[data-testid="tko-app"]');
+  const action = (label: string) =>
+    [...row()!.querySelectorAll("button")].find((button) => button.textContent === label)!;
+  expect(row()?.parentElement?.firstElementChild).toBe(row());
+  expect(row()?.parentElement?.textContent).toContain("Gmail");
+  expect(host.textContent).not.toContain("Install apps");
+  await type(searchBox(), "tko");
+  expect(row()?.textContent).toContain("TKO app");
+  expect(host.textContent).not.toContain("No apps match");
+  await type(searchBox(), "gmail");
+  expect(row()).toBeNull();
+  await type(searchBox(), "");
+  await act(async () => action("Install").click());
+  expect(change).toHaveBeenLastCalledWith(true);
+  await act(async () => action("Manage").click());
+  expect(row()?.closest('[data-testid="connected-apps"]')).not.toBeNull();
+  await act(async () => action("Uninstall").click());
+  await act(async () => action("Confirm uninstall").click());
+  expect(change).toHaveBeenLastCalledWith(false);
+});
 
 it("shows public catalog results inline and sends nothing there until asked", async () => {
   await act(async () =>

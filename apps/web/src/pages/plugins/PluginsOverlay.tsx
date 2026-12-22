@@ -83,6 +83,7 @@ export function PluginsOverlay({
   activeBotId?: string;
 }) {
   const { t } = useLingui();
+  const hospitalAppName = t`TKO app`;
   const [confirmingSource, setConfirmingSource] = useState<string | null>(null);
   const boundSpaceId = useBoundSpaceId();
   const { organizations, activeOrganizationId } = useOrganizations();
@@ -501,16 +502,6 @@ export function PluginsOverlay({
           </DialogClose>
         </DialogHeader>
 
-        {hospitalApp?.installed && view === "manage" ? (
-          <HospitalAppRow key="manage-hospital" {...hospitalApp} />
-        ) : browsing &&
-          hospitalApp &&
-          !hospitalApp.installed &&
-          !category &&
-          t`Hospital Workflows`.toLowerCase().includes(query.trim().toLowerCase()) ? (
-          <HospitalAppRow key="install-hospital" {...hospitalApp} />
-        ) : null}
-
         {browsing ? (
           <div className="space-y-4 px-8 pt-4">
             <Input
@@ -632,6 +623,11 @@ export function PluginsOverlay({
           ) : view === "manage" ? (
             <ManageView
               state={state}
+              builtInApp={
+                hospitalApp?.installed ? (
+                  <HospitalAppRow name={hospitalAppName} {...hospitalApp} />
+                ) : null
+              }
               tileContext={tileContext}
               connectedItems={connectedItems}
               connectorInstalls={connectorInstalls}
@@ -687,6 +683,17 @@ export function PluginsOverlay({
             <PluginBrowse
               browse={browse}
               state={state}
+              pinnedApp={
+                hospitalApp &&
+                !category &&
+                hospitalAppName.toLowerCase().includes(query.trim().toLowerCase()) ? (
+                  <HospitalAppRow
+                    name={hospitalAppName}
+                    {...hospitalApp}
+                    onManage={() => openAddView("manage")}
+                  />
+                ) : null
+              }
               tileContext={tileContext}
               onOpenPlugin={openPlugin}
               publicTerm={publicTerm}
