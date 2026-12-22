@@ -51,6 +51,7 @@ import { AddMenu } from "./add-menu";
 import { ConnectorDetail } from "./connector-detail";
 import { DomainSearch, useDomainSearch } from "./domain-search";
 import { GithubImport } from "./github-import";
+import { HospitalAppRow } from "./HospitalAppRow";
 import { ManageView } from "./manage-view";
 import type { TileContext } from "./parts";
 import { ViewTitle } from "./parts";
@@ -65,6 +66,7 @@ type OverlayView = "browse" | "manage" | "github" | "source" | "browseMcp" | "do
 const CHIP_COUNT = 6;
 
 export function PluginsOverlay({
+  hospitalApp,
   onConnectedAppsChange,
   onClose,
   onOpenMcp,
@@ -72,6 +74,7 @@ export function PluginsOverlay({
   onOpenMessaging,
   activeBotId,
 }: {
+  hospitalApp?: { installed: boolean; change: (installed: boolean) => Promise<void> };
   onConnectedAppsChange?: (apps: ReturnType<typeof connectedAppMarks>) => void;
   onClose: () => void;
   onOpenMcp?: () => void;
@@ -430,7 +433,7 @@ export function PluginsOverlay({
           </DialogClose>
           {browsing || view === "manage" ? (
             <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-              {browsing && appCount > 0 ? (
+              {browsing && (appCount > 0 || hospitalApp?.installed) ? (
                 <Button
                   variant="ghost"
                   size="lg"
@@ -454,7 +457,11 @@ export function PluginsOverlay({
                       </span>
                     ))}
                   </span>
-                  <Plural value={connectedCount} one="# connected" other="# connected" />
+                  {hospitalApp?.installed && connectedCount === 0 ? (
+                    <Trans>Manage apps</Trans>
+                  ) : (
+                    <Plural value={connectedCount} one="# connected" other="# connected" />
+                  )}
                   <ChevronRight />
                 </Button>
               ) : null}
@@ -493,6 +500,16 @@ export function PluginsOverlay({
             <X />
           </DialogClose>
         </DialogHeader>
+
+        {hospitalApp?.installed && view === "manage" ? (
+          <HospitalAppRow key="manage-hospital" {...hospitalApp} />
+        ) : browsing &&
+          hospitalApp &&
+          !hospitalApp.installed &&
+          !category &&
+          t`Hospital Workflows`.toLowerCase().includes(query.trim().toLowerCase()) ? (
+          <HospitalAppRow key="install-hospital" {...hospitalApp} />
+        ) : null}
 
         {browsing ? (
           <div className="space-y-4 px-8 pt-4">

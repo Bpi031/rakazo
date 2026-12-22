@@ -99,6 +99,7 @@ export function ShellSidebar({
   boardEnabled,
   navLinks,
   openSettings,
+  hospitalInstalled,
   openCallRequests,
   openIntegrations,
   openSkills,
@@ -133,6 +134,7 @@ export function ShellSidebar({
   boardEnabled: boolean;
   navLinks: NavLink[];
   openSettings: (section: SettingsSection) => void;
+  hospitalInstalled?: boolean;
   openCallRequests?: () => void;
   openIntegrations: () => void;
   openSkills: () => void;
@@ -142,13 +144,14 @@ export function ShellSidebar({
   const rail = useAppRail();
   const viewerId = useQueryUserId();
   const spaceId = selectedSpaceId();
-  const access = useQuery({
+  const permissions = useQuery({
     queryKey: ["hospital-permissions", viewerId, spaceId],
     queryFn: () => hospitalApi("permissions", {}, { spaceId }),
-    enabled: !!viewerId,
+    enabled: !!viewerId && hospitalInstalled === true,
     retry: false,
     staleTime: 60000,
-  }).data;
+  });
+  const access = hospitalInstalled && !permissions.isError ? permissions.data : undefined;
   const {
     query,
     setQuery,

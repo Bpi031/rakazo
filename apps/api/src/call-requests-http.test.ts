@@ -31,9 +31,11 @@ function fixture(signedIn = true) {
     changePortalPassword: vi.fn(async (_actor: Actor, _body: unknown) => ({
       password: "portal-test-updated",
     })),
-    signInPortal: vi.fn(async (_portalId: string, _body: unknown, _ip?: string) => ({
-      sessionToken,
-    })),
+    signInPortal: vi.fn(
+      async (_portalId: string, _body: unknown, _ip?: string, _browser?: string) => ({
+        sessionToken,
+      }),
+    ),
     list: vi.fn(async (_portalId: string, _session?: string) => ({
       spaceId: actor.spaceId,
       requests: [item],
@@ -106,9 +108,14 @@ describe("call request HTTP boundary", () => {
     const credentials = { username: "Doctors", password: "portal-test-password" };
     const signedIn = await post(`${portal.id}/sign-in`, credentials);
     expect(await signedIn.json()).toEqual({ sessionToken });
-    expect(service.signInPortal).toHaveBeenCalledWith(portal.id, credentials, undefined);
+    expect(service.signInPortal).toHaveBeenCalledWith(
+      portal.id,
+      credentials,
+      undefined,
+      expect.stringMatching(/^[a-f0-9]{32}$/),
+    );
     expect(signedIn.headers.get("cache-control")).toBe("no-store");
-    expect(signedIn.headers.get("set-cookie")).toBeNull();
+    expect(signedIn.headers.get("set-cookie")).toContain("rakazo-duty-browser=");
     const saved = await post(`${portal.id}/requests`, input, headers);
     expect(saved.status).toBe(201);
     expect(await saved.json()).toEqual({ request: entry, withdrawalToken });
@@ -126,6 +133,30 @@ describe("call request HTTP boundary", () => {
     expect(session).not.toHaveBeenCalled();
     expect(service.list).toHaveBeenCalledWith(portal.id, sessionToken);
     expect(service.submit).toHaveBeenCalledWith(portal.id, sessionToken, input);
+  });
+
+  it("scopes the non-authentication browser cookie to the password check", async () => {
+    const { post, service } = fixture(false);
+    const endpoint = `${portal.id}/sign-in`;
+    const wrong = { username: "Doctors", password: "incorrect" };
+    service.signInPortal.mockRejectedValueOnce(new CallRequestError(401, "Incorrect credentials"));
+    const failed = await post(endpoint, wrong);
+    expect(failed.status).toBe(401);
+    const cookie = failed.headers.get("set-cookie")!;
+    expect(cookie).toContain(`Path=/api/call-requests/${portal.id}/sign-in`);
+    expect(cookie).toContain("HttpOnly");
+    expect(cookie).toContain("Secure");
+    expect(cookie).toContain("SameSite=Strict");
+    const browser = cookie.match(/^rakazo-duty-browser=([a-f0-9]{32});/)?.[1];
+    expect(browser).toBeTruthy();
+    service.signInPortal.mockRejectedValueOnce(new CallRequestError(429, "Too many attempts", 45));
+    const blocked = await post(endpoint, wrong, { cookie: `rakazo-duty-browser=${browser}` });
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers.get("retry-after")).toBe("45");
+    expect(service.signInPortal).toHaveBeenLastCalledWith(portal.id, wrong, undefined, browser);
+    expect(
+      (await post(`${portal.id}/doctor`, {}, { cookie: `rakazo-duty-browser=${browser}` })).status,
+    ).toBe(401);
   });
 
   it("protects manager operations and passes the scope from the signed-in actor", async () => {

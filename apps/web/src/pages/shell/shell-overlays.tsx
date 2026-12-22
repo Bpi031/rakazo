@@ -52,6 +52,7 @@ export function AppOverlays({
   defaultComputerMode,
   stdioEnabled,
   messagingEnabled,
+  hospitalApp,
   onConnectedAppsChange,
   onOpenBot,
 }: {
@@ -62,6 +63,7 @@ export function AppOverlays({
   stdioEnabled: boolean;
   /** Messaging settings can be opened; a link there is shown only then. */
   messagingEnabled: boolean;
+  hospitalApp?: { installed: boolean; change: (installed: boolean) => Promise<void> };
   onConnectedAppsChange: (apps: ReturnType<typeof connectedAppMarks>) => void;
   onOpenBot: (bot: Bot) => void;
 }) {
@@ -70,6 +72,7 @@ export function AppOverlays({
     <>
       {overlay?.kind === "integrations" ? (
         <PluginsOverlay
+          hospitalApp={hospitalApp}
           onConnectedAppsChange={onConnectedAppsChange}
           activeBotId={activeBotId}
           onClose={() => setOverlay(null)}

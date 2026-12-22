@@ -15,7 +15,6 @@ import { PageViewHost } from "../components/pages/PageViewHost";
 import { authClient } from "../lib/auth/auth";
 import { toolActivityPreference } from "../lib/chat/tool-activity-preference";
 import { composerEnterToSendPreference } from "../lib/composer/composer-enter-to-send-pref";
-import { dutyRequestsPath } from "../lib/hospital-routes";
 import { usePagesForChat } from "../lib/pages/pages";
 import { desktopBridge } from "../lib/platform/desktop";
 import { usePreloadRecoveryState } from "../lib/platform/preload-recovery";
@@ -75,6 +74,7 @@ import {
 import { useActiveChat } from "./shell/use-active-chat";
 import { useBotCall } from "./shell/use-bot-call";
 import { useBrowserNotifications } from "./shell/use-browser-notifications";
+import { useHospitalWorkspace } from "./shell/use-hospital-workspace";
 import { useManagedChat } from "./shell/use-managed-chat";
 import { usePaletteActions } from "./shell/use-palette-actions";
 import { useReportedUiLocale } from "./shell/use-reported-ui-locale";
@@ -150,6 +150,7 @@ function SpaceShell({ sidebarScrollRef, workspace }: RosterShellProps) {
     ...chatPreferencesQuery(queries, userId),
     placeholderData: bootstrapMe && bootstrapMe.userId === userId ? bootstrapMe : undefined,
   });
+  const hospital = useHospitalWorkspace(userId, shellSpaceId, bootstrapMe, workspace, navigate);
   const chatPreferences = useChatPreferences(me?.chatPreferences);
   const enterToSend = composerEnterToSendPreference.use();
   const showToolActivity = toolActivityPreference.use();
@@ -709,16 +710,14 @@ function SpaceShell({ sidebarScrollRef, workspace }: RosterShellProps) {
         boardEnabled={hasLab(bootstrapMe?.labs, "board")}
         navLinks={desktopBridge() ? [] : (bootstrapMe?.navLinks ?? [])}
         openSettings={openSettings}
-        openCallRequests={
-          bootstrapMe?.canManageCallRequests ? () => navigate(dutyRequestsPath) : undefined
-        }
+        {...hospital.sidebar}
         openIntegrations={() => setOverlay({ kind: "integrations" })}
         openSkills={() => setOverlay({ kind: "skills" })}
         openAgentImport={() => setOverlay({ kind: "import" })}
         openSpaceChat={openSpaceChat}
       />
       <ChatColumn
-        workspace={workspace}
+        workspace={hospital.workspace}
         onOpenNavigation={() => setMobileSidebarOpen(true)}
         drawerOpen={mobileSidebarOpen}
         covered={panelCoversChat}
@@ -919,6 +918,7 @@ function SpaceShell({ sidebarScrollRef, workspace }: RosterShellProps) {
           defaultComputerMode={bootstrapMe?.computerDefaultMode}
           stdioEnabled={bootstrapMe?.mcpStdioEnabled === true}
           messagingEnabled={messagingSurfaceEnabled}
+          hospitalApp={hospital.app}
           onConnectedAppsChange={setFooterLogos}
           onOpenBot={(bot) => {
             openCreatedBot(bot);

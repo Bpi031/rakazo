@@ -26,6 +26,7 @@ import {
 import { openAesGcm, sealAesGcm } from "@rakazo/core/node/aes-gcm";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 
+import { hospitalGeneration } from "./hospital-installation.js";
 import { HospitalStore } from "./hospital-store.js";
 
 type Tx = Prisma.TransactionClient;
@@ -34,6 +35,7 @@ const PORTAL_SESSION_MS = 12 * 60 * 60 * 1000;
 const PORTAL_LOGIN_WINDOW_MS = 10 * 60 * 1000;
 const PORTAL_LOGIN_FAILURES = 120;
 const PORTAL_LOGIN_FAILURES_PER_IP = 20;
+const PORTAL_LOGIN_FAILURES_PER_BROWSER = 5;
 const PORTAL_ID_PATTERN = /^[a-f0-9]{48}$/;
 const PORTAL_SESSION_PATTERN = /^(\d{13})\.([a-f0-9]{32})\.([a-f0-9]{64})$/;
 type StoredPortal = CallRequestPortal & { ownerUserId: string; passwordCiphertext: string };
@@ -123,13 +125,14 @@ export class CallRequestService {
     return plaintext.toString("utf8");
   }
 
-  private signSession(portal: StoredPortal, claims: string) {
+  private signSession(portal: StoredPortal, generation: number, claims: string) {
     return createHmac("sha256", this.sessionSecret)
       .update(
         JSON.stringify([
           "call-requests/portal-session/v1",
           portal.id,
           portal.passwordCiphertext,
+          generation,
           claims,
         ]),
       )
@@ -142,8 +145,10 @@ export class CallRequestService {
   ): Promise<boolean> {
     try {
       const scope = await memberScope(prisma as PrismaClient, actor.userId, actor.spaceId);
+      const store = new HospitalStore(prisma as Tx, actor.spaceId, this.directoryKey);
+      if (!(await hospitalGeneration(store))) return false;
       if (managerRole(scope.role)) return true;
-      const state = await new HospitalStore(prisma as Tx, actor.spaceId, this.directoryKey).read();
+      const state = await store.read();
       return state.roles[actor.userId] === "roster";
     } catch (error) {
       if (error instanceof TeamMembershipError) return false;
@@ -261,6 +266,7 @@ export class CallRequestService {
     portalId: string,
     raw: unknown,
     ip?: string,
+    browserId?: string,
   ): Promise<CallRequestPortalSignIn> {
     if (!PORTAL_ID_PATTERN.test(portalId)) throw credentialsError();
     const { username, password } = callRequestPortalSignInInput.parse(raw);
@@ -271,7 +277,8 @@ export class CallRequestService {
         SELECT "id", "ownerUserId", "spaceId", "username", "passwordCiphertext"
         FROM "call_request_portals" WHERE "id" = ${portalId} FOR UPDATE
       `;
-        if (!portal || !(await this.portalOwnerActive(tx, portal))) return null;
+        const generation = portal ? await this.portalGeneration(tx, portal) : null;
+        if (!portal || generation === null) return null;
 
         const prefix = portalLoginPrefix(portalId);
         const keys = [{ key: `${prefix}all`, limit: PORTAL_LOGIN_FAILURES }];
@@ -280,6 +287,15 @@ export class CallRequestService {
             .update(`${prefix}${ip}`)
             .digest("hex");
           keys.push({ key: `${prefix}${clientKey}`, limit: PORTAL_LOGIN_FAILURES_PER_IP });
+        }
+        if (browserId && /^[a-f0-9]{32}$/.test(browserId)) {
+          const browserKey = createHmac("sha256", this.sessionSecret)
+            .update(`${prefix}browser:${browserId}`)
+            .digest("hex");
+          keys.push({
+            key: `${prefix}browser:${browserKey}`,
+            limit: PORTAL_LOGIN_FAILURES_PER_BROWSER,
+          });
         }
         const now = Date.now();
         const cutoff = BigInt(now - PORTAL_LOGIN_WINDOW_MS);
@@ -311,7 +327,7 @@ export class CallRequestService {
           return null;
         }
         const claims = `${now + PORTAL_SESSION_MS}.${randomBytes(16).toString("hex")}`;
-        return { sessionToken: `${claims}.${this.signSession(portal, claims)}` };
+        return { sessionToken: `${claims}.${this.signSession(portal, generation, claims)}` };
       },
       { isolationLevel: "ReadCommitted" },
     );
@@ -339,13 +355,20 @@ export class CallRequestService {
       SELECT "id", "ownerUserId", "spaceId", "username", "passwordCiphertext"
       FROM "call_request_portals" WHERE "id" = ${portalId} FOR SHARE
     `;
+    const generation = portal ? await this.portalGeneration(tx, portal) : null;
     if (
       !portal ||
-      !matches(signature, this.signSession(portal, `${expiry}.${nonce}`)) ||
-      !(await this.portalOwnerActive(tx, portal))
+      generation === null ||
+      !matches(signature, this.signSession(portal, generation, `${expiry}.${nonce}`))
     )
       throw missingPortalSession();
     return portal;
+  }
+
+  private async portalGeneration(tx: Tx, portal: StoredPortal) {
+    const store = new HospitalStore(tx, portal.spaceId, this.directoryKey);
+    await store.lock();
+    return (await this.portalOwnerActive(tx, portal)) ? hospitalGeneration(store) : null;
   }
 
   async list(portalId: string, sessionToken: string | undefined): Promise<CallRequestPublicView> {

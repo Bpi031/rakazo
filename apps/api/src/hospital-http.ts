@@ -8,6 +8,7 @@ import { ZodError } from "zod";
 import type { LoginEffects } from "./hospital-auth.js";
 import { doctorAction } from "./hospital-auth.js";
 import { accessFor, directoryAction, duplicatePairs, guard } from "./hospital-directory.js";
+import { hospitalGeneration, hospitalInstallation } from "./hospital-installation.js";
 import { leaveAction } from "./hospital-leave.js";
 import { approvedLeaveView } from "./hospital-planned.js";
 import { HospitalError, HospitalStore } from "./hospital-store.js";
@@ -56,6 +57,11 @@ export function mountHospital(
             "Workspace unavailable",
             404,
           );
+          if (action === "appStatus" || action === "installApp" || action === "uninstallApp") {
+            if (!actor) throw new HospitalError("Sign in required", 401);
+            return hospitalInstallation(store, actor, action);
+          }
+          guard(await hospitalGeneration(store), "Hospital Workflows is unavailable", 404);
           if (!actor)
             return doctorAction(
               store,

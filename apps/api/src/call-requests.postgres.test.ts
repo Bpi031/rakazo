@@ -8,6 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { CallRequestService } from "./call-requests.js";
 import { mountCallRequestHttp } from "./call-requests-http.js";
 import { seedHospitalDoctors } from "./hospital-fixture.js";
+import { hospitalInstallation } from "./hospital-installation.js";
 import type { HospitalState } from "./hospital-store.js";
 import { HospitalStore } from "./hospital-store.js";
 
@@ -136,9 +137,18 @@ describePostgres("call requests (PostgreSQL)", () => {
     }
   });
 
+  const changeApp = (actor: Actor, action: "installApp" | "uninstallApp") =>
+    prisma.$transaction(async (tx) => {
+      const store = new HospitalStore(tx, actor.spaceId, secrets.encryptionKey);
+      await store.lock();
+      return hospitalInstallation(store, actor, action);
+    });
+
   beforeEach(async () => {
     await prisma.callRequest.deleteMany({ where: { spaceId: { in: [spaceId, otherSpaceId] } } });
     await prisma.teamMemberControl.deleteMany({ where: { organizationId } });
+    await changeApp(owner, "installApp");
+    await changeApp(otherOwner, "installApp");
     await cleanPortals();
     const page = await createPage(owner);
     portalId = page.portal.id;
@@ -152,6 +162,37 @@ describePostgres("call requests (PostgreSQL)", () => {
     await prisma.user.deleteMany({ where: { id: { in: allUserIds } } });
     await prisma.$disconnect();
     await db.pool.end();
+  });
+
+  it("blocks repeated failed passwords in one browser and preserves the original portal session flow", async () => {
+    const { password } = await service.portalPassword(owner);
+    const browser = "a".repeat(32);
+    const username = (await service.portal(owner)).portal!.username;
+    for (let i = 0; i < 5; i++)
+      await expect(
+        service.signInPortal(
+          portalId,
+          { username, password: "wrong-password" },
+          undefined,
+          browser,
+        ),
+      ).rejects.toMatchObject({ status: 401 });
+    await expect(
+      service.signInPortal(portalId, { username, password }, undefined, browser),
+    ).rejects.toMatchObject({ status: 429 });
+    await expect(service.list(portalId, sessionToken)).resolves.toMatchObject({ spaceId });
+  });
+
+  it("revokes duty sessions when the app is uninstalled, without reviving them on reinstall", async () => {
+    const { password } = await service.portalPassword(owner);
+    const username = (await service.portal(owner)).portal!.username;
+    await changeApp(owner, "uninstallApp");
+    await expect(service.list(portalId, sessionToken)).rejects.toMatchObject({ status: 401 });
+    await expect(service.manage(owner, "2026-12")).rejects.toMatchObject({ status: 403 });
+    await changeApp(owner, "installApp");
+    await expect(service.list(portalId, sessionToken)).rejects.toMatchObject({ status: 401 });
+    const fresh = await service.signInPortal(portalId, { username, password });
+    await expect(service.list(portalId, fresh.sessionToken)).resolves.toMatchObject({ spaceId });
   });
 
   it("binds exactly one permanent page to the account across two Spaces and never stores plain passwords", async () => {

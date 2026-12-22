@@ -26,9 +26,12 @@ export async function callRequestApi<T>(
     options.body === undefined ? {} : { "content-type": "application/json" },
   );
   if (options.sessionToken) headers.set("authorization", `Bearer ${options.sessionToken}`);
+  // Only the public password check uses the first-party browser throttle cookie.
+  const portalSignIn =
+    options.body !== undefined && /^\/[A-Za-z0-9_-]{1,160}\/sign-in$/.test(route);
   const response = await fetch(`/api/call-requests${route}`, {
     method: options.body === undefined ? "GET" : "POST",
-    credentials: options.manager ? "include" : "omit",
+    credentials: options.manager ? "include" : portalSignIn ? "same-origin" : "omit",
     cache: "no-store",
     headers: options.manager ? withSpaceHeaders(headers, options.spaceId) : headers,
     signal: options.signal,

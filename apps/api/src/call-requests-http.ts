@@ -1,11 +1,16 @@
+import { randomBytes } from "node:crypto";
 import type { Actor } from "@rakazo/contracts";
 import { getLogger } from "@rakazo/logging";
 import type { Context, Hono } from "hono";
+import { getCookie, setCookie } from "hono/cookie";
 import type { CallRequestService } from "./call-requests.js";
 import { CallRequestError } from "./call-requests.js";
 import { requestClientIp } from "./http/client-ip.js";
 import type { WebOrigins } from "./web-origins.js";
 import { isAllowedWebOrigin } from "./web-origins.js";
+
+const LOGIN_BROWSER_COOKIE = "rakazo-duty-browser";
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]", "localhost"]);
 
 type Service = Pick<
   CallRequestService,
@@ -92,10 +97,35 @@ export function mountCallRequestHttp(
       }
 
       const signIn = /^([A-Za-z0-9_-]{1,160})\/sign-in$/.exec(route);
-      if (method === "POST" && signIn?.[1])
-        return c.json(
-          await deps.service.signInPortal(signIn[1], await jsonBody(c), requestClientIp(c)),
-        );
+      if (method === "POST" && signIn?.[1]) {
+        const body = await jsonBody(c);
+        const portalId = signIn[1];
+        const ip = requestClientIp(c);
+        if (!/^[a-f0-9]{48}$/.test(portalId))
+          return c.json(await deps.service.signInPortal(portalId, body, ip));
+
+        const prior = getCookie(c, LOGIN_BROWSER_COOKIE);
+        const browserId =
+          prior && /^[a-f0-9]{32}$/.test(prior) ? prior : randomBytes(16).toString("hex");
+        // This marker is for throttling only, not a portal session or device fingerprint.
+        const origin = new URL(c.req.header("origin")!);
+        const markBrowser = () =>
+          setCookie(c, LOGIN_BROWSER_COOKIE, browserId, {
+            path: `/api/call-requests/${portalId}/sign-in`,
+            secure: origin.protocol !== "http:" || !LOOPBACK_HOSTS.has(origin.hostname),
+            httpOnly: true,
+            sameSite: "Strict",
+            maxAge: 30 * 60,
+          });
+        try {
+          const session = await deps.service.signInPortal(portalId, body, ip, browserId);
+          if (prior !== browserId) markBrowser();
+          return c.json(session);
+        } catch (error) {
+          if (error instanceof CallRequestError && error.status === 401) markBrowser();
+          throw error;
+        }
+      }
 
       const identify = /^([A-Za-z0-9_-]{1,160})\/doctor$/.exec(route);
       if (method === "POST" && identify?.[1]) {

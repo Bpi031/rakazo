@@ -111,6 +111,10 @@ suite("hospital workflow with distinct accounts", () => {
       },
       { webOrigin: origin },
     );
+    expect((await call("directory", { month })).status).toBe(404);
+    expect((await call("installApp", {}, viewer)).status).toBe(403);
+    expect(await ok("appStatus", {})).toMatchObject({ installed: false, canManage: true });
+    expect(await ok("installApp", {})).toMatchObject({ installed: true });
     await seedHospitalDoctors(
       prisma,
       spaceId,
@@ -139,7 +143,7 @@ suite("hospital workflow with distinct accounts", () => {
     const cookie = verified.headers.get("x-leave-session") ?? "";
     expect(cookie).toHaveLength(64);
     expect((await call("verifyCode", { spaceId, email, code })).status).toBe(401);
-    expect((await call("mine", { spaceId: other }, "", cookie)).status).toBe(401);
+    expect((await call("mine", { spaceId: other }, "", cookie)).status).toBe(404);
     await ok("register", { spaceId, alias: "A Lee", employee: true }, "", cookie);
     const additionalReasons = ["AIM interim", "Training"];
     const submission = {

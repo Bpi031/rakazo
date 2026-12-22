@@ -71,6 +71,7 @@ export async function meDto(deps: RouterDeps, actor: Actor): Promise<Me> {
     ticketBoardEnabled: labs.includes("board"),
     meetingsEnabled,
     canManageCallRequests,
+    hospitalWorkflowsAvailable: deps.callRequests ? true : undefined,
     inboundOrigin: deps.env.publishedInboundOrigin,
     phoneCallsEnabled: deps.env.phoneCallsEnabled === true,
     navLinks: deps.env.navLinks ?? [],

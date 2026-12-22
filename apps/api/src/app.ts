@@ -648,7 +648,9 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       enabled: (spaceId) => meetings.enabled(spaceId),
     });
 
-  const callRequests = new CallRequestService(prisma, env);
+  const callRequests = env.hospitalWorkflowsEnabled
+    ? new CallRequestService(prisma, env)
+    : undefined;
   const routerDeps: RouterDeps = {
     callRequests,
     organizationLoginBrowser: await organizationLoginBrowser(env.encryptionKey),
@@ -843,18 +845,20 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       (await auth.api.verifyPassword({ body: { password }, headers: request.headers })).status ===
       true,
   });
-  mountCallRequestHttp(app, { service: callRequests, actor: sessionActor }, env);
-  mountHospital(
-    app,
-    {
-      prisma,
-      actor: sessionActor,
-      email,
-      secret: env.encryptionKey,
-      domain: env.hospitalEmailDomain,
-    },
-    env,
-  );
+  if (callRequests) {
+    mountCallRequestHttp(app, { service: callRequests, actor: sessionActor }, env);
+    mountHospital(
+      app,
+      {
+        prisma,
+        actor: sessionActor,
+        email,
+        secret: env.encryptionKey,
+        domain: env.hospitalEmailDomain,
+      },
+      env,
+    );
+  }
   mountRpcRoute(app, router, requestSession, env);
   mountBotAccess(app, { prisma, auth, router, jobs, encryptionKey: env.encryptionKey });
   mountAccountExportRoute(app, { prisma, auth, artifacts, home });

@@ -133,6 +133,9 @@ const change = {
 };
 const file = z.string().min(4).max(11184812);
 export const hospitalActions = {
+  appStatus: z.strictObject({}),
+  installApp: z.strictObject({}),
+  uninstallApp: z.strictObject({}),
   sendCode: z.strictObject({ spaceId, email, corpId: corpId.optional() }),
   verifyCode: z.strictObject({ spaceId, email, code: z.string().regex(/^\d{6}$/) }),
   register: z.strictObject({
@@ -219,7 +222,15 @@ export type DirectoryView = {
   canSchedule: boolean;
   members: { userId: string; name: string; role: HospitalAccess }[];
 };
+export type HospitalAppStatus = {
+  installed: boolean;
+  canManage: boolean;
+  canManageDutyRequests: boolean;
+};
 type Results = {
+  appStatus: HospitalAppStatus;
+  installApp: HospitalAppStatus;
+  uninstallApp: HospitalAppStatus;
   verifyCode: { ok: true; needsRegistration: boolean };
   mine: { doctor: HospitalDoctor; requests: LeaveRequest[] };
   permissions: {
