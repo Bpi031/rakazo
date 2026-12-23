@@ -145,6 +145,7 @@ describe("ComposerModelPicker", () => {
       modelProvider: "acme",
       modelId: "smart",
       thinkingLevel: null,
+      rememberModelChoice: true,
     });
   });
 
@@ -206,7 +207,11 @@ describe("ComposerModelPicker", () => {
     });
     expect(stepped).toBe(true);
     await vi.waitFor(() =>
-      expect(rpc.bots.update).toHaveBeenLastCalledWith({ botId: "bot-1", thinkingLevel: "low" }),
+      expect(rpc.bots.update).toHaveBeenLastCalledWith({
+        botId: "bot-1",
+        thinkingLevel: "low",
+        rememberModelChoice: true,
+      }),
     );
   });
 
@@ -260,7 +265,11 @@ describe("ComposerModelPicker", () => {
     });
     expect(stepped).toBe(true);
     await vi.waitFor(() =>
-      expect(rpc.bots.update).toHaveBeenLastCalledWith({ botId: "bot-1", thinkingLevel: null }),
+      expect(rpc.bots.update).toHaveBeenLastCalledWith({
+        botId: "bot-1",
+        thinkingLevel: null,
+        rememberModelChoice: true,
+      }),
     );
   });
 
@@ -321,7 +330,11 @@ describe("ComposerModelPicker", () => {
     act(() => low.click());
 
     await vi.waitFor(() => expect(onSaved).toHaveBeenCalledWith(updated, "low"));
-    expect(rpc.bots.update).toHaveBeenLastCalledWith({ botId: "bot-1", thinkingLevel: "low" });
+    expect(rpc.bots.update).toHaveBeenLastCalledWith({
+      botId: "bot-1",
+      thinkingLevel: "low",
+      rememberModelChoice: true,
+    });
   });
 
   it("still shows with nothing connected, and offers to connect a model", async () => {

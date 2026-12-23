@@ -51,14 +51,15 @@ export function ComposerModelPicker({
   const me = useQuery(queries.me.queryOptions()).data;
   const onFailed = (error: Error) => toast.error(errorText(error, t`Could not change the model`));
   const saveModel = useSave({
-    save: (key: string, client) => client.bots.update({ botId: bot.id, ...botModelPick(key) }),
+    save: (key: string, client) =>
+      client.bots.update({ botId: bot.id, ...botModelPick(key), rememberModelChoice: true }),
     stale: [queries.bots.list.key()],
     onSaved,
     onFailed,
   });
   const saveThinking = useSave({
     save: (level: ThinkingLevel | null, client) =>
-      client.bots.update({ botId: bot.id, thinkingLevel: level }),
+      client.bots.update({ botId: bot.id, thinkingLevel: level, rememberModelChoice: true }),
     stale: [queries.bots.list.key()],
     onSaved,
     onFailed,
@@ -159,7 +160,8 @@ export function ComposerModelPicker({
       }
       onChange={(key) => {
         const saved = savedModelKey(key);
-        if (saved !== selectedModelKey) saveModel.run(saved);
+        if (saved === selectedModelKey) saveThinking.run(thinking);
+        else saveModel.run(saved);
       }}
       // A model with thinking levels keeps the panel open, so its level can be set next.
       // With no provider connected there is nothing to switch to, so the list offers a connection.

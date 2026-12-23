@@ -1053,6 +1053,9 @@ model SpaceMember {
   organizationModelConnectionId String?
   organizationModelProvider String?
   organizationModelId String?
+  lastChatModelProvider String?
+  lastChatModelId String?
+  lastChatModelThinkingLevel String?
   modelPreferences SpaceModelPreference[]
   voicePreferences SpaceVoicePreference[]
   aiDataConsents AiDataConsent[]

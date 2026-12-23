@@ -5,6 +5,12 @@ import { appendEventInTransaction, THREAD_LOCK_TRANSACTION_OPTIONS } from "../th
 import { writeBotInstructions } from "./bot-instructions.js";
 
 type AppendEvent = typeof appendEventInTransaction;
+type RememberedModelChoice = {
+  userId: string;
+  modelProvider: string | null;
+  modelId: string | null;
+  thinkingLevel: string | null;
+};
 
 /**
  * When profile labels or instructions change, write `bot.updated` in the same
@@ -20,6 +26,7 @@ export async function commitBotUpdate(
     botId: string;
     data: Omit<Prisma.BotUncheckedUpdateInput, "instructions"> & { instructions?: string };
     emitBotUpdated: boolean;
+    rememberModelChoice?: RememberedModelChoice;
     expectedInstructions?: string;
     /** Write only while these settings hold; otherwise Prisma throws P2025. */
     expectedSettings?: Partial<
@@ -51,10 +58,16 @@ export async function commitBotUpdate(
     options.data.instructions === undefined &&
     !options.instructionRestore
   ) {
-    return options.prisma.bot.update({
-      where: { id: options.botId, ...options.expectedSettings },
-      data: options.data,
-      select: { id: true, name: true, description: true },
+    const save = (tx: Prisma.TransactionClient) =>
+      tx.bot.update({
+        where: { id: options.botId, ...options.expectedSettings },
+        data: options.data,
+        select: { id: true, name: true, description: true },
+      });
+    if (!options.rememberModelChoice) return save(options.prisma);
+    return options.prisma.$transaction(async (tx) => {
+      await rememberModelChoice(tx, options.spaceId, options.rememberModelChoice);
+      return save(tx);
     });
   }
 
@@ -68,6 +81,7 @@ export async function commitBotUpdate(
         SELECT "botAvatarSet" FROM "user" WHERE id = ${options.expectedUserAvatarSet.userId} FOR SHARE`;
       if (owner?.botAvatarSet !== options.expectedUserAvatarSet.botAvatarSet) return null;
     }
+    await rememberModelChoice(tx, options.spaceId, options.rememberModelChoice);
     // Event appends also lock the thread; all writers take it before the bot row.
     await tx.$queryRaw`SELECT id FROM threads WHERE id = ${options.threadId} FOR UPDATE`;
     if (typeof instructions === "string" || options.instructionRestore) {
@@ -103,6 +117,23 @@ export async function commitBotUpdate(
     getLogger().error("bot.updated realtime notification", error);
   });
   return committed.updated;
+}
+
+async function rememberModelChoice(
+  tx: Prisma.TransactionClient,
+  spaceId: string,
+  choice?: RememberedModelChoice,
+) {
+  if (!choice) return;
+  await tx.spaceMember.update({
+    where: { spaceId_userId: { spaceId, userId: choice.userId } },
+    data: {
+      lastChatModelProvider: choice.modelProvider,
+      lastChatModelId: choice.modelId,
+      lastChatModelThinkingLevel: choice.thinkingLevel,
+    },
+    select: { id: true },
+  });
 }
 
 export function botProfileLabelsChanged(input: {

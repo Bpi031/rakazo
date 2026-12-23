@@ -44,6 +44,7 @@ import {
   botInboundUrl,
   noneSkipped,
   resolveBotAvatarSet,
+  ThinkingLevelSchema,
   VaultPolicy,
   vaultImportLogin,
   vaultImportOrigin,
@@ -339,6 +340,39 @@ export async function enqueueBotIntroRun(deps: RouterDeps, actor: Actor, bot: Bo
 export function botsRoutes(ctx: RouterContext) {
   const { deps, repos, botModelValidation, removeBot, agentImportServices, groupRepos, authed } =
     ctx;
+
+  async function newBotModel(actor: Actor) {
+    const choice = await deps.prisma.spaceMember.findUnique({
+      where: { spaceId_userId: { spaceId: actor.spaceId, userId: actor.userId } },
+      select: {
+        lastChatModelProvider: true,
+        lastChatModelId: true,
+        lastChatModelThinkingLevel: true,
+      },
+    });
+    if (!choice) return {};
+    const { lastChatModelProvider: modelProvider, lastChatModelId: modelId } = choice;
+    if (Boolean(modelProvider) !== Boolean(modelId)) return {};
+    const effort = ThinkingLevelSchema.safeParse(choice.lastChatModelThinkingLevel).data ?? null;
+    if (!modelId && !effort) return {};
+    const allowed = async (thinkingLevel: typeof effort) =>
+      deps.env.agentRuntime === "codex"
+        ? managedChoiceAllowed(modelProvider, modelId, thinkingLevel)
+        : (
+            await validateBotModelChange(botModelValidation(actor), {
+              userId: actor.userId,
+              spaceId: actor.spaceId,
+              provider: modelProvider,
+              model: modelId,
+              thinkingLevel,
+            })
+          ).ok;
+    if (await allowed(effort)) return { modelProvider, modelId, thinkingLevel: effort };
+    // Retain a valid model when only its saved effort has been retired.
+    if (modelId && effort && (await allowed(null))) return { modelProvider, modelId };
+    return {};
+  }
+
   return {
     bots: {
       list: authed.bots.list.handler(async ({ context }) => repos.listBots(context.actor)),
@@ -358,7 +392,10 @@ export function botsRoutes(ctx: RouterContext) {
           throw new ORPCError("FORBIDDEN", { message: "Roster Bot creation is not available." });
         // Older apps always send Original, which would pin every new bot to it.
         const { avatarSet: _ignored, ...request } = input;
-        const bot = await repos.createBot(context.actor, request);
+        const bot = await repos.createBot(context.actor, {
+          ...request,
+          ...(await newBotModel(context.actor)),
+        });
         if (bot.profile !== "roster") {
           await enqueueBotIntroRun(deps, context.actor, bot).catch((error) => {
             getLogger().error("bot intro run enqueue", error);
@@ -442,6 +479,32 @@ export function botsRoutes(ctx: RouterContext) {
       }),
       update: authed.bots.update.handler(async ({ context, input }) => {
         const existing = await repos.getBot(context.actor, input.botId);
+        const modelProvider =
+          input.modelProvider === undefined ? existing.modelProvider : input.modelProvider;
+        const modelId = input.modelId === undefined ? existing.modelId : input.modelId;
+        const editsModel = input.modelProvider !== undefined || input.thinkingLevel !== undefined;
+        const remember = input.rememberModelChoice && input.thinkingLevel !== undefined;
+        const effort =
+          input.thinkingLevel === undefined ? existing.thinkingLevel : input.thinkingLevel;
+        // Keep the validated model fixed until an effort-only update commits.
+        if (
+          remember &&
+          input.modelProvider === undefined &&
+          ((input.expectedSettings?.modelProvider !== undefined &&
+            input.expectedSettings.modelProvider !== existing.modelProvider) ||
+            (input.expectedSettings?.modelId !== undefined &&
+              input.expectedSettings.modelId !== existing.modelId))
+        ) {
+          throw new ClientError("CONFLICT", "Settings changed; review the current settings first.");
+        }
+        const expectedSettings =
+          remember && input.modelProvider === undefined
+            ? {
+                ...input.expectedSettings,
+                modelProvider: existing.modelProvider,
+                modelId: existing.modelId,
+              }
+            : input.expectedSettings;
         if (input.sectionId) {
           const section = await deps.prisma.botSection.findFirst({
             where: {
@@ -455,27 +518,14 @@ export function botsRoutes(ctx: RouterContext) {
         const modelChange =
           deps.env.agentRuntime === "codex"
             ? {
-                ok:
-                  ![input.modelProvider, input.modelId, input.thinkingLevel].some(
-                    (value) => value !== undefined,
-                  ) ||
-                  managedChoiceAllowed(
-                    input.modelProvider === undefined
-                      ? existing.modelProvider
-                      : input.modelProvider,
-                    input.modelId === undefined ? existing.modelId : input.modelId,
-                    input.thinkingLevel === undefined
-                      ? existing.thinkingLevel
-                      : input.thinkingLevel,
-                  ),
+                ok: !editsModel || managedChoiceAllowed(modelProvider, modelId, effort),
                 error: "Choose an operator-provided model",
               }
             : await validateBotModelChange(botModelValidation(context.actor), {
                 userId: context.actor.userId,
                 spaceId: context.actor.spaceId,
-                provider:
-                  input.modelProvider !== undefined ? input.modelProvider : existing.modelProvider,
-                model: input.modelId !== undefined ? input.modelId : existing.modelId,
+                provider: modelProvider,
+                model: modelId,
                 thinkingLevel: input.thinkingLevel,
                 current: { provider: existing.modelProvider, model: existing.modelId },
               });
@@ -504,7 +554,10 @@ export function botsRoutes(ctx: RouterContext) {
             input.dailyCheckIns !== undefined ||
             input.replyMode !== undefined,
           expectedInstructions: input.expectedInstructions,
-          expectedSettings: input.expectedSettings,
+          expectedSettings,
+          rememberModelChoice: remember
+            ? { userId: context.actor.userId, modelProvider, modelId, thinkingLevel: effort }
+            : undefined,
           data: {
             name: input.name,
             description: input.description,
@@ -539,7 +592,7 @@ export function botsRoutes(ctx: RouterContext) {
               : {}),
           },
         }).catch((error) => {
-          if (input.expectedSettings && isRecordNotFound(error))
+          if (expectedSettings && isRecordNotFound(error))
             throw new ClientError(
               "CONFLICT",
               "Settings changed; review the current settings first.",
