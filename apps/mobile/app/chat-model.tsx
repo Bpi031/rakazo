@@ -27,6 +27,7 @@ export default function ChatModelScreen() {
     save: (patch: { modelKey?: string; thinkingLevel: ThinkingLevel | null }, send) =>
       send("bots/update", {
         botId,
+        rememberModelChoice: true,
         ...(patch.modelKey === undefined
           ? { thinkingLevel: patch.thinkingLevel }
           : botModelPick(patch.modelKey)),
@@ -67,7 +68,11 @@ export default function ChatModelScreen() {
       error={failure && !choices ? errorText(failure, t`Could not load model settings`) : null}
       onSelect={(choice) => {
         const modelKey = state?.savedModelKey(choice.key);
-        if (!state || modelKey === state.selectedModelKey) return;
+        if (!state || !bot.data) return;
+        if (modelKey === state.selectedModelKey) {
+          save.run({ thinkingLevel: bot.data.thinkingLevel });
+          return;
+        }
         // A new model starts on its own default thinking, as it does from the bot's settings.
         save.run({ modelKey, thinkingLevel: null });
       }}

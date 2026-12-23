@@ -46,6 +46,7 @@ it("offers only approved models, updates this bot and never starts a run", async
       modelProvider: "codex-foundry",
       modelId: "approved",
       thinkingLevel: null,
+      rememberModelChoice: true,
     });
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ id: "b" }));
     expect(el.querySelector('[role="dialog"]')).toBeNull();
@@ -92,6 +93,7 @@ it("shows only the current model's configured efforts and saves them for the nex
       modelProvider: "codex-foundry",
       modelId: "flash",
       thinkingLevel: "max",
+      rememberModelChoice: true,
     });
     expect(el.querySelector('[role="dialog"]')).not.toBeNull();
   } finally {
@@ -146,6 +148,7 @@ it("uses route-specific GPT efforts without borrowing DeepSeek Max or inventing 
       modelProvider: "codex-foundry",
       modelId: "sol",
       thinkingLevel: "xhigh",
+      rememberModelChoice: true,
     });
   } finally {
     await act(async () => root.unmount());

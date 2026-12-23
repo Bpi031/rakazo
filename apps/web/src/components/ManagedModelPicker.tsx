@@ -37,6 +37,7 @@ export function ManagedModelPicker({
         modelProvider: input.modelId ? "codex-foundry" : null,
         modelId: input.modelId,
         thinkingLevel: input.effort,
+        rememberModelChoice: true,
       }),
     onSaved: (updated, input) => {
       if (updated.id !== bot.id) return;
@@ -163,7 +164,7 @@ export function ManagedModelPicker({
                 className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-body hover:bg-accent"
                 disabled={busy}
                 aria-pressed={!bot.modelId}
-                onClick={() => void choose(null)}
+                onClick={() => void choose(null, bot.modelId === null ? bot.thinkingLevel : null)}
               >
                 <span className="grid size-5 place-items-center">
                   {!bot.modelId && <Check size={16} />}
@@ -180,7 +181,9 @@ export function ManagedModelPicker({
                   disabled={busy}
                   aria-pressed={bot.modelId === model.id}
                   className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-body hover:bg-accent disabled:opacity-50"
-                  onClick={() => void choose(model.id)}
+                  onClick={() =>
+                    void choose(model.id, bot.modelId === model.id ? bot.thinkingLevel : null)
+                  }
                 >
                   <span className="grid size-5 shrink-0 place-items-center">
                     {bot.modelId === model.id && <Check size={16} />}
