@@ -51,6 +51,64 @@ type PeerBot = ComponentProps<typeof MessageView>["peerBot"];
 const missingBot: PeerBot = () => undefined;
 const existingBot: PeerBot = () => ({ color: "orange" });
 
+it("keeps roster explanations readable and reveals the exact source on request", () => {
+  const path = "workspace/jan2027/revisions/month.rost:909";
+  const text = `**Minimum**: \`>= 1\` \`Cardiac\` doctor on \`Round\` (\`${path}\`).`;
+  const blocks = [{ kind: "text" as const, text }];
+  renderView("bot", blocks);
+  expect(container.querySelector("strong")?.textContent).toBe("Minimum");
+  expect(container.querySelector("code")).toBeNull();
+  expect(container.textContent).toContain(">= 1 Cardiac doctor on Round (month.rost).");
+  const source = container.querySelector<HTMLButtonElement>("button[aria-expanded][title]");
+  expect(source?.title).toBe(path);
+  act(() => source?.click());
+  expect(source?.textContent).toBe(path);
+  act(() => source?.click());
+  expect(source?.textContent).toBe("month.rost");
+
+  renderView("bot", blocks, { peerBot: () => ({ color: "orange", profile: "general" }) });
+  expect(container.querySelectorAll("code")).toHaveLength(4);
+  expect(container.textContent).toContain(path);
+});
+
+it("renders a roster bot's ordinary reply and progress as prose but preserves commands and links", () => {
+  const props = { peerBot: () => ({ color: "orange", profile: "roster" as const }) };
+  renderView("bot", [{ kind: "progress", text: "Checking `AC1`" }], props);
+  expect(container.textContent).toContain("Checking AC1");
+  expect(container.querySelector("code")).toBeNull();
+  const text = [
+    "- `AC1` on `9am-1pm`",
+    "- `/home/rakazo/workspace/reports/January roster.xlsx`",
+    "- [`workspace/report.xlsx`](https://example.org)",
+    "",
+    "```sh",
+    "rost check workspace/month.rost",
+    "```",
+  ].join("\n");
+  renderView("bot", [{ kind: "text", text }], props);
+  expect(container.querySelector("li")?.textContent).toBe("AC1 on 9am-1pm");
+  expect(container.textContent).toContain("January roster.xlsx");
+  expect(container.textContent).not.toContain("/home/rakazo");
+  expect(container.querySelector("pre code")?.textContent?.trim()).toBe(
+    "rost check workspace/month.rost",
+  );
+  expect(container.querySelector("a button")).toBeNull();
+  expect(container.textContent).toContain("workspace/report.xlsx");
+});
+
+it("does not hide a comparison, a command, or a user-supplied source path", () => {
+  const compare = "workspace/old.rost vs workspace/new.rost";
+  const cmd = "rost check workspace/new.rost";
+  const blocks = [{ kind: "text" as const, text: `\`${compare}\` and \`${cmd}\`` }];
+  renderView("bot", blocks);
+  expect(container.textContent).toContain(compare);
+  expect(container.textContent).toContain(cmd);
+  renderView("user", [{ kind: "text", text: "`workspace/jan/new.rost`" }], {
+    peerBot: () => ({ color: "orange", profile: "roster" }),
+  });
+  expect(container.textContent).toContain("workspace/jan/new.rost");
+});
+
 const planner = (status: "created" | "archived" | "deleted" = "created") => ({
   kind: "child_bot" as const,
   botId: "child",

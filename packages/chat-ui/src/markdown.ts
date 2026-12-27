@@ -12,6 +12,7 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 
 export type ChatMarkdownProps = {
+  rosterReply?: boolean;
   children: string;
   streaming?: boolean;
   /** Draws a mention link from `withMentions`; returning nothing leaves its plain name. */

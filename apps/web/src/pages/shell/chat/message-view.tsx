@@ -3,6 +3,7 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import { ChatMarkdown, LinkifiedText, withBlockMentions } from "@rakazo/chat-ui/web";
 import type {
   BotAvatarSet,
+  BotProfile,
   ComputerReleaseReason,
   LoginFieldInput,
   MessageBlock,
@@ -132,9 +133,15 @@ export const MessageView = memo(function MessageView({
   hideSenderLabel?: boolean;
   speakerName?: string;
   memberName?: (botId: string | undefined) => string | undefined;
-  peerBot: (
-    botId: string,
-  ) => { name?: string; color: string; status?: string; avatarSet?: BotAvatarSet } | undefined;
+  peerBot: (botId: string) =>
+    | {
+        name?: string;
+        color: string;
+        status?: string;
+        profile?: BotProfile | null;
+        avatarSet?: BotAvatarSet;
+      }
+    | undefined;
   replyParent?: ThreadMessage;
   onJumpToMessage?: (messageId: string) => void;
   onRefresh: () => Promise<void>;
@@ -214,6 +221,21 @@ export const MessageView = memo(function MessageView({
   const author = message.role === "user" ? otherAuthor(message.author, meId) : undefined;
   const replyAuthor = otherAuthor(message.replyPreview?.author ?? replyParent?.author, meId);
   const speakerBot = message.botId ? peerBot?.(message.botId) : undefined;
+  const profile =
+    !message.botId && message.role === "bot" && "botId" in artifactTarget
+      ? peerBot?.(artifactTarget.botId)?.profile
+      : speakerBot?.profile;
+  // Older bots can predate profiles. Use policy evidence only as a display hint.
+  const rosterReply =
+    message.role === "bot" &&
+    (profile === "roster" ||
+      (profile == null &&
+        blocks.some(
+          (block) =>
+            block.kind === "policy_review" ||
+            block.kind === "policy_approval" ||
+            ((block.kind === "text" || block.kind === "progress") && /\.rost\b/i.test(block.text)),
+        )));
   const speakerColorDef = useMemo(
     () => resolvePersonaColorDef(message.botId ?? "bot", speakerBot?.color),
     [message.botId, speakerBot?.color],
@@ -330,6 +352,7 @@ export const MessageView = memo(function MessageView({
                       data-quote-message-id={block.kind === "text" ? quoteMessageId : undefined}
                     >
                       <ChatMarkdown
+                        rosterReply={rosterReply}
                         streaming={block.kind === "progress"}
                         renderMention={renderMention}
                         onOpenPage={openPage}
@@ -456,7 +479,12 @@ export const MessageView = memo(function MessageView({
                   className="max-w-full rounded-2xl bg-muted px-4 py-2.5 text-body-lg text-foreground"
                   dir="auto"
                 >
-                  <ChatMarkdown streaming renderMention={renderMention} onOpenPage={openPage}>
+                  <ChatMarkdown
+                    rosterReply={rosterReply}
+                    streaming
+                    renderMention={renderMention}
+                    onOpenPage={openPage}
+                  >
                     {block.text}
                   </ChatMarkdown>
                 </div>
@@ -683,7 +711,11 @@ export const MessageView = memo(function MessageView({
                   dir="auto"
                 >
                   <div data-quote-message-id={quoteMessageId}>
-                    <ChatMarkdown renderMention={renderMention} onOpenPage={openPage}>
+                    <ChatMarkdown
+                      rosterReply={rosterReply}
+                      renderMention={renderMention}
+                      onOpenPage={openPage}
+                    >
                       {block.text}
                     </ChatMarkdown>
                   </div>

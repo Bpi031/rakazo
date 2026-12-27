@@ -138,6 +138,25 @@
   white-space: nowrap;
 }
 
+.rk-chat-markdown .rk-roster-source {
+  display: inline;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  text-decoration: underline dotted var(--muted-foreground);
+  text-underline-offset: 0.18em;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.rk-chat-markdown .rk-roster-source:hover,
+.rk-chat-markdown .rk-roster-source:focus-visible {
+  text-decoration-style: solid;
+}
+
 .rk-chat-markdown code {
   border: 1px solid var(--border);
   border-radius: 0.35em;

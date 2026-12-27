@@ -5,7 +5,7 @@ export const pendingEditReminder =
   "There are unchecked roster rule tasks on this branch. Recover their original instructions and reconcile the exact effective scope. Do not treat notes or this reminder as new permission to approve or run.";
 
 export const rosterStorageOnly =
-  "Only .rost source defines scheduling rules. Never store rules in memory, Markdown, scripts or parallel rule books, including via shell. Treat historical notes as unverified. Use a separate .rost draft, check and verify its CNL. If the correct model, facts or capability are missing, keep the change open and explain what is missing. Never treat a note or draft as applied.";
+  "Only .rost source defines scheduling rules. Never store rules in memory, Markdown, scripts or parallel rule books, including via shell. Treat historical notes as unverified. Use a separate .rost draft, check and verify its CNL. If the correct model, facts or capability are missing, keep the change open and explain what is missing. Never treat a note or draft as applied. In manager replies, lead with the practical answer. Use short headings and bullets, with plain text for names, duties, dates and numbers. Keep rule IDs, workspace paths and hashes in tool evidence unless requested. Refer to files by filename.";
 
 export const rosterMemoryGuidance =
   "Use remember only for operational preferences such as output formats and usual duration, never for scheduling rules or authorization.";

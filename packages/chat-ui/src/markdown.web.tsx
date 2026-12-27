@@ -626,9 +626,9 @@ function PageChip({
 }
 
 /** What a chip in the text does: a mention's rendering, and opening a linked page. */
-const InlineChipsContext = createContext<Pick<ChatMarkdownProps, "renderMention" | "onOpenPage">>(
-  {},
-);
+const InlineChipsContext = createContext<
+  Pick<ChatMarkdownProps, "renderMention" | "onOpenPage" | "rosterReply">
+>({});
 
 /** The page icon (see `PAGE_ICON`), sized by its container. */
 export function PageIcon({ className }: { className?: string }) {
@@ -671,14 +671,63 @@ export function PageIcon({ className }: { className?: string }) {
   );
 }
 
+// The cached Markdown tree is shared across chats. Choose presentation at render time,
+// and leave fenced examples and link labels intact.
+const VerbatimContext = createContext(false);
+const workspaceFile =
+  /^(?:(?:\.\/)?(?:workspace|rost-reviewed-jobs)\/|\/home\/rakazo\/)(?:[^/\r\n]+\/)*([^/\r\n]+\.[a-zA-Z0-9]{1,12})(?::\d+(?::\d+)?)?$/u;
+
+function RosterFileReference({ path, filename }: { path: string; filename: string }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <button
+      type="button"
+      className="rk-roster-source"
+      title={path}
+      aria-expanded={expanded}
+      onClick={() => setExpanded(!expanded)}
+    >
+      {expanded ? path : filename}
+    </button>
+  );
+}
+
 const components: Components = {
-  a: MarkdownAnchor,
+  a(props) {
+    return (
+      <VerbatimContext.Provider value={true}>
+        <MarkdownAnchor {...props} />
+      </VerbatimContext.Provider>
+    );
+  },
+  code: function MarkdownCode({ node: _node, children, ...props }) {
+    const { rosterReply } = useContext(InlineChipsContext);
+    const verbatim = useContext(VerbatimContext);
+    if (!rosterReply || verbatim || typeof children !== "string") {
+      return <code {...props}>{children}</code>;
+    }
+    // Never fold an entire comparison or command into just its last filename.
+    const filename = /\s(?:--?|(?:\.\/)?workspace\/|\/home\/rakazo\/)|[|;<>]/.test(children)
+      ? undefined
+      : workspaceFile.exec(children)?.[1];
+    return filename ? (
+      <RosterFileReference key={children} path={children} filename={filename} />
+    ) : (
+      <bdi>{children}</bdi>
+    );
+  },
   img({ node: _node, src, alt, title }) {
     return (
       <MarkdownImage src={typeof src === "string" ? src : undefined} alt={alt} title={title} />
     );
   },
-  pre: MarkdownPre,
+  pre(props) {
+    return (
+      <VerbatimContext.Provider value={true}>
+        <MarkdownPre {...props} />
+      </VerbatimContext.Provider>
+    );
+  },
   table({ node, children, ...props }) {
     return (
       <MarkdownTable node={node} tableProps={props}>
@@ -861,6 +910,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   streaming = false,
   renderMention,
   onOpenPage,
+  rosterReply,
 }: ChatMarkdownProps) {
   const { request, dialog } = useExternalLinkConfirm();
   // A streamed reply stays split once it finishes, so its blocks are not drawn again.
@@ -873,7 +923,10 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     return previousSplit.current.blocks;
   }, [children, split]);
 
-  const inlineChips = useMemo(() => ({ renderMention, onOpenPage }), [renderMention, onOpenPage]);
+  const inlineChips = useMemo(
+    () => ({ renderMention, onOpenPage, rosterReply }),
+    [renderMention, onOpenPage, rosterReply],
+  );
   return (
     <ConfirmLinkContext.Provider value={request}>
       <InlineChipsContext.Provider value={inlineChips}>
