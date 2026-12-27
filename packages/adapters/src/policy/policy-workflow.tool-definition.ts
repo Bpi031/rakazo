@@ -9,7 +9,7 @@ const suggestedMinutes = {
   minimum: 1,
   maximum: 1440,
   description:
-    "For review or amendment_review only when a run is requested. Suggest one total time limit in minutes using the manager's instruction first, then comparable runs. Omit for review only. Never grants permission.",
+    "For review or amendment_review with a requested solve, supply one total limit in minutes. Respect the manager's time first, otherwise use comparable runs or estimate from complexity. Do not ask a separate timing question. Omit for review only. Does not grant permission.",
 };
 
 export const policyWorkflowTools = [

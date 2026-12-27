@@ -22,6 +22,11 @@ export async function launchOwnedCardRerun(
   const launch = deps.rosterReruns(owner);
   if (
     !launch ||
+    (prepared.cardAnchorDigest &&
+      !deps.prepareRosterDraft?.supportsReview({
+        ...owner,
+        reviewDigest: prepared.reviewDigest,
+      })) ||
     !deps.verifyRosterDraft.supportsReview({ ...owner, reviewDigest: prepared.reviewDigest })
   )
     return { status: "runtime_unavailable" } as const;
@@ -95,7 +100,8 @@ export async function continueOwnedRosterCard(hold: RunHold) {
     leaseOwner: lease.workerId,
     leaseFence: lease.fence,
     outcome: "completed",
-    blocks: [{ kind: "text", text: message }],
+    // Successful starts are reflected on the review, not in the model's chat history.
+    blocks: state === "watching" ? [] : [{ kind: "text", text: message }],
   });
   if (!completed) return;
   hold.stopHeartbeatAfterCompletion();

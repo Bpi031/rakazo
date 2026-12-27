@@ -1,23 +1,18 @@
-import { createHash } from "node:crypto";
 import type { JobPublisher } from "@rakazo/adapter-kit";
 import type { PolicyWorkflow } from "@rakazo/adapters";
 import {
   deliveryResumeInput,
   policyOwnerDecision,
+  queueRosterCard,
+  RosterBusyError,
   rosterDelegationRequest,
-  rosterLaunchSlotOccupied,
   rosterPreferenceRequest,
   rosterRunRequest,
   wakeRun,
 } from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
-import {
-  ACTIVE_RUN_STATUSES,
-  isTerminal,
-  OWNED_ROSTER_RUN_SUFFIX,
-  ROSTER_RUN_NONCE_PREFIX,
-} from "@rakazo/core";
-import type { PrismaClient, ThreadEvents } from "@rakazo/db";
+import { isTerminal } from "@rakazo/core";
+import type { PrismaClient } from "@rakazo/db";
 import { runAsTenant } from "@rakazo/db";
 import type { Hono } from "hono";
 import type { z } from "zod";
@@ -48,13 +43,10 @@ export function rosterRunDispatch(
   service: Pick<PolicyWorkflow, "prepareRosterRun">,
   {
     prisma,
-    events,
     jobs,
     ownedRerunReady,
-    ownsRosterBoundary,
   }: {
     prisma: PrismaClient;
-    events: Pick<ThreadEvents, "sendUserMessage">;
     jobs: JobPublisher;
     ownedRerunReady?: (scope: {
       spaceId: string;
@@ -63,162 +55,25 @@ export function rosterRunDispatch(
       computerId: string;
       reviewDigest: string;
     }) => boolean;
-    ownsRosterBoundary?: (scope: {
-      spaceId: string;
-      userId: string;
-      botId: string;
-      computerId: string;
-    }) => boolean;
   },
 ) {
   return async (actor: Actor, input: RunRequest) => {
     const approval = await service.prepareRosterRun(actor, input);
-    const bot = await prisma.bot.findFirstOrThrow({
-      where: {
-        id: input.botId,
+    if (
+      !approval.computerId ||
+      !ownedRerunReady?.({
         spaceId: actor.spaceId,
         userId: actor.userId,
+        botId: input.botId,
         computerId: approval.computerId,
-        archivedAt: null,
-      },
-      select: { thread: { select: { id: true } } },
-    });
-    if (!bot.thread) throw new Error("An owned roster chat is required");
-    const threadId = bot.thread.id;
-    if (approval.reviewBranch.threadId !== threadId) throw new Error("Review chat changed");
+        reviewDigest: input.digest,
+      })
+    )
+      throw new RosterUnavailableError();
     await assertTeachingSendAllowed(prisma, actor.spaceId, input.botId);
-    const summary = `Run the approved roster for up to ${input.minutes} minutes.`;
-    const consent = input.approve?.delegation;
-    const hostScope =
-      approval.computerId === null
-        ? undefined
-        : {
-            userId: actor.userId,
-            spaceId: actor.spaceId,
-            botId: input.botId,
-            computerId: approval.computerId,
-          };
-    const ready = hostScope && ownedRerunReady?.({ ...hostScope, reviewDigest: input.digest });
-    const fenced = hostScope && ownsRosterBoundary?.(hostScope);
-    const owned = ready || fenced;
-    const stamp = consent
-      ? createHash("sha256")
-          .update(`v1:${consent.preferredSeconds}:${consent.maximumSeconds}`)
-          .digest("hex")
-      : undefined;
-    const marker =
-      ROSTER_RUN_NONCE_PREFIX +
-      [
-        input.id,
-        input.digest,
-        input.minutes,
-        input.requestId,
-        ...(owned ? [stamp ?? "-"] : stamp ? [stamp] : []),
-      ].join(":") +
-      (owned ? OWNED_ROSTER_RUN_SUFFIX : "");
-    let waiting = false;
-    let created = false;
-    const sent = await events.sendUserMessage({
-      spaceId: actor.spaceId,
-      threadId,
-      botId: input.botId,
-      userId: actor.userId,
-      authorUserId: actor.userId,
-      blocks: [{ kind: "text", text: summary }],
-      prompt: owned
-        ? "Manager requested a run through the managed roster launcher."
-        : `${summary} This is one manager-authorized attempt (${input.minutes * 60} seconds total), not an addition to any earlier unused allowance. Recheck the exact approval with policy_workflow status for ${input.id}. Inspect any existing owned job first. Do not launch another if a job is active or ownership is uncertain. Use a fresh output directory and a token-free watch; independently validate and verify the saved deliverables before attaching them.`,
-      trigger: "follow_up",
-      clientNonce: "roster-run:" + input.requestId,
-      // Allocate a separate turn, never steer the one posting the card. The worker
-      // waits for the chat under its claim fence before starting this turn.
-      allowParallelRun: true,
-      claim: async (tx, sent) => {
-        if (!sent.runId) return false;
-        if (fenced && !ready) throw new RosterUnavailableError();
-        const run = await tx.run.findFirst({
-          where: {
-            id: sent.runId,
-            sourceMessageId: sent.messageId,
-            ...approval.reviewBranch,
-            thread: {
-              checkpointBlocked: false,
-              activeBranchId: approval.reviewBranch.branchId,
-              checkpointGeneration: approval.reviewBranch.checkpointGeneration,
-            },
-          },
-          select: { id: true },
-        });
-        if (!run) return false;
-        if (await rosterLaunchSlotOccupied(tx, { ...actor, botId: input.botId, threadId }))
-          throw new RosterBusyError();
-        const active = await tx.run.findFirst({
-          where: {
-            threadId,
-            id: { not: run.id },
-            status: { in: [...ACTIVE_RUN_STATUSES] },
-            ...(approval.reviewRunId
-              ? {
-                  NOT: {
-                    id: approval.reviewRunId,
-                    status: "running",
-                    botId: input.botId,
-                    userId: actor.userId,
-                    trigger: { in: ["user", "follow_up"] },
-                    OR: [
-                      { clientNonce: null },
-                      { clientNonce: { not: { startsWith: ROSTER_RUN_NONCE_PREFIX } } },
-                    ],
-                  },
-                }
-              : {}),
-          },
-          select: { id: true },
-        });
-        if (active) throw new RosterBusyError();
-        if (
-          await tx.routine.findFirst({
-            where: {
-              threadId,
-              botId: input.botId,
-              active: true,
-              jobWatch: { path: ["schema"], equals: "rost/job-watch/v1" },
-            },
-            select: { id: true },
-          })
-        )
-          throw new RosterBusyError();
-        if (input.approve && !approval.recordApproval) return false;
-        if (approval.recordApproval) await approval.recordApproval(tx);
-        await tx.run.update({ where: { id: run.id }, data: { clientNonce: marker } });
-        waiting =
-          !!approval.reviewRunId &&
-          !!(await tx.run.findFirst({
-            where: { id: approval.reviewRunId, threadId, status: "running" },
-            select: { id: true },
-          }));
-        created = true;
-        return true;
-      },
-    });
-    if (!sent.taskId || !sent.runId || sent.pruned) throw new Error("Run unavailable");
-    let alreadyEnded = false;
-    if (!created) {
-      // A nonce replay must represent this exact permission, not just the same message.
-      const prior = await prisma.run.findFirstOrThrow({
-        where: {
-          id: sent.runId,
-          botId: input.botId,
-          userId: actor.userId,
-          ...approval.reviewBranch,
-          sourceMessageId: sent.messageId,
-          trigger: "follow_up",
-          clientNonce: marker,
-        },
-        select: { status: true },
-      });
-      alreadyEnded = isTerminal(prior.status);
-    } else await wakeRun(jobs, sent.runId);
+    const { run, waiting, replay } = await queueRosterCard(prisma, actor, input, approval);
+    const alreadyEnded = isTerminal(run.status);
+    if (!replay) await wakeRun(jobs, run.id);
     return {
       id: input.id,
       digest: input.digest,
@@ -231,7 +86,6 @@ export function rosterRunDispatch(
   };
 }
 
-class RosterBusyError extends Error {}
 class RosterUnavailableError extends Error {
   constructor() {
     super("This roster host is not accepting new runs.");

@@ -3,7 +3,6 @@ import { PolicyWorkflow } from "@rakazo/adapters";
 import {
   asSystem,
   createDb,
-  createThreadEvents,
   createThreadMessage,
   provisionMessagingIdentity,
   runAsSystem,
@@ -13,7 +12,7 @@ import { expect, it, vi } from "vitest";
 import { rosterRunDispatch } from "./policy-workflow-http.js";
 
 it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL).each([false, true])(
-  "commits one roster follow-up behind the card author without steering or leaving partial sends (owned: %s)",
+  "queues one managed run without a chat message or steering (qualified: %s)",
   async (owned) => {
     const db = createDb(process.env.DATABASE_URL!);
     const prisma = asSystem(db.prisma);
@@ -23,7 +22,13 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL).each
     );
     try {
       const actor = { userId, spaceId, email: address, isDeploymentOwner: false };
-      const bot = await prisma.bot.findUniqueOrThrow({ where: { id: botId } });
+      const bot = await prisma.bot.update({ where: { id: botId }, data: { profile: "roster" } });
+      const anchor = await createThreadMessage(prisma, {
+        threadId,
+        role: "user",
+        authorUserId: userId,
+        blocks: [{ kind: "text", text: "Prepare January." }],
+      });
       const scope = { userId, spaceId, botId, threadId };
       const task = await prisma.task.create({
         data: { ...scope, prompt: "draft", status: "running" },
@@ -58,10 +63,8 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL).each
         },
         {
           prisma,
-          events: createThreadEvents(prisma),
           jobs: { enqueue } as unknown as Parameters<typeof rosterRunDispatch>[1]["jobs"],
           ownedRerunReady: () => qualified,
-          ownsRosterBoundary: () => owned,
         },
       );
       const input = {
@@ -76,6 +79,13 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL).each
         },
       };
       const before = await prisma.message.count({ where: { threadId } });
+      if (!owned) {
+        await expect(submit(actor, input)).rejects.toThrow("not accepting new runs");
+        expect(recordApproval).not.toHaveBeenCalled();
+        expect(enqueue).not.toHaveBeenCalled();
+        expect(await prisma.message.count({ where: { threadId } })).toBe(before);
+        return;
+      }
       reviewBranch.checkpointGeneration++;
       await expect(submit(actor, input)).rejects.toThrow();
       expect(recordApproval).not.toHaveBeenCalled();
@@ -97,19 +107,15 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL).each
           approve: { confirmed: true, delegation: { preferredSeconds: 600, maximumSeconds: 3600 } },
         }),
       ).rejects.toThrow();
-      expect(await prisma.message.count({ where: { threadId } })).toBe(before + 1);
+      expect(await prisma.message.count({ where: { threadId } })).toBe(before);
       expect(await prisma.run.count({ where: { threadId } })).toBe(2);
       const queued = await prisma.run.findFirstOrThrow({
         where: { threadId, status: "queued" },
         include: { task: true },
       });
       expect(queued.clientNonce).toMatch(/^roster-timed:/);
-      if (owned) {
-        expect(queued.clientNonce).toMatch(/:owned-v1$/u);
-        expect(queued.task.prompt).toBe(
-          "Manager requested a run through the managed roster launcher.",
-        );
-      } else expect(queued.task.prompt).toContain("3600 seconds total");
+      expect(queued.clientNonce).toMatch(/:owned-v1$/u);
+      expect(queued.sourceMessageId).toBe(anchor.id);
       expect(await prisma.steeringMessage.count({ where: { runId: author.id } })).toBe(0);
       const worker = new PolicyWorkflow({ prisma: db.prisma, sandbox: { execute: vi.fn() } });
       vi.spyOn(worker, "prepareRosterRun").mockResolvedValue({
@@ -143,10 +149,7 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL).each
           "This roster host is not accepting new runs",
         );
         expect(await prisma.message.count({ where: { threadId } })).toBe(messageCount);
-        await expect(submit(actor, input)).resolves.toMatchObject({
-          queued: false,
-          alreadyEnded: true,
-        });
+        await expect(submit(actor, input)).rejects.toThrow("not accepting new runs");
         qualified = true;
       }
       const held = await prisma.agentWorkbenchRecord.create({
@@ -161,7 +164,7 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL).each
       });
       try {
         await expect(submit(actor, { ...input, requestId: randomUUID() })).rejects.toThrow();
-        expect(await prisma.message.count({ where: { threadId } })).toBe(before + 2);
+        expect(await prisma.message.count({ where: { threadId } })).toBe(before + 1);
       } finally {
         await prisma.agentWorkbenchRecord.delete({ where: { id: held.id } });
       }

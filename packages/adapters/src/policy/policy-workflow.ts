@@ -4,7 +4,7 @@ import type { Actor, RosterRequestedDuration, RosterRerunSettings } from "@rakaz
 import { rosterCaseMonth } from "@rakazo/contracts";
 import { isOwnedTimedRosterRun } from "@rakazo/core";
 import type { Prisma, PrismaClient, Run } from "@rakazo/db";
-import { readJsonColumn } from "@rakazo/db";
+import { readJsonColumn, readMessageBlocks } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
 import { z } from "zod";
 import { toComputerRef } from "../computers/screens/computer-support.js";
@@ -25,6 +25,7 @@ import {
 } from "./policy-workflow-input.js";
 import { managerChatPolicy } from "./policy-workflow-tool.js";
 import type { QualifiedRosterDraftVerifier, RosterDraftReview } from "./roster-delivery.js";
+import { rosterCardProgress } from "./roster-launch.js";
 import { rosterLaunchSlotOccupied } from "./roster-launch-slot.js";
 import {
   changedRules,
@@ -268,12 +269,16 @@ export class PolicyWorkflow {
         policyApprovalGranted: false,
         solveStarted: false,
       };
-    const fenced = context && this.deps.ownsRosterBoundary?.(context.scope);
-    const timedRunAvailable =
+    const canRequestRun =
       approvalMode === "owner_review" &&
       maximumMinutes() > 0 &&
       payload.review.kind !== "relaxation" &&
-      (!fenced || this.allowsDelegation(context.scope, row.digest));
+      bot.profile === "roster" &&
+      !!context;
+    const timedRunAvailable =
+      canRequestRun &&
+      !!context &&
+      this.deps.supportsOwnedRerun?.({ ...context.scope, reviewDigest: row.digest }) === true;
     const hints =
       timedRunAvailable && ["pending", "approved"].includes(row.status)
         ? await bestEffort(
@@ -312,6 +317,14 @@ export class PolicyWorkflow {
         ? { ruleChanges: ruleComparison(payload.review.snapshot, payload.review.ruleIds) }
         : {}),
       timedRunAvailable,
+      runUnavailable: canRequestRun && !timedRunAvailable,
+      runPhase:
+        context && row.status === "approved" && bot.profile === "roster"
+          ? await bestEffort(
+              "read the reviewed run receipt",
+              rosterCardProgress(this.deps.prisma, context.scope, row.digest),
+            )
+          : undefined,
       maximumMinutes: maximumMinutes(),
       hints,
       ...(delegateHere
@@ -356,7 +369,7 @@ export class PolicyWorkflow {
     return {
       reviewBranch: { threadId, branchId, checkpointGeneration },
       reviewRunId: row.runId,
-      // Only a fresh send runs this callback. Replays have already committed both records.
+      // A fresh queue entry and its approval commit together.
       recordApproval: approving ? this.decisionWriter(actor, loaded, "approve", grant) : undefined,
       policy: current.policy,
       workingDirectory: current.workingDirectory,
@@ -743,8 +756,14 @@ export class PolicyWorkflow {
           },
         },
         orderBy: { seq: "desc" },
-        select: { id: true, authorUserId: true, clientNonce: true },
+        select: { id: true, authorUserId: true, clientNonce: true, blocks: true },
       });
+      if (input.anchorDigest) {
+        if (!newest || newest.id !== run.sourceMessageId || newest.authorUserId !== run.userId)
+          return false;
+        const read = readMessageBlocks(newest);
+        return read.intact && teamDigest(read.blocks) === input.anchorDigest;
+      }
       return (
         newest?.id === run.sourceMessageId &&
         newest.authorUserId === run.userId &&
@@ -795,6 +814,7 @@ export class PolicyWorkflow {
       reviewId: input.id,
       reviewDigest: input.digest,
       cardRequestId: input.requestId,
+      ...(input.anchorDigest ? { cardAnchorDigest: input.anchorDigest } : {}),
       durationSource: "explicit_request" as const,
     };
   }

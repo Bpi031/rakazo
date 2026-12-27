@@ -1,6 +1,7 @@
 import type { SandboxProvider } from "@rakazo/adapter-kit";
 import type { PrismaClient } from "@rakazo/db";
 import type { ExecutorDeps } from "../runs/executor/executor-deps.js";
+import { installedRosterHosts } from "./installed-roster-hosts.js";
 import type {
   QualifiedRosterDraftPreparation,
   QualifiedRosterDraftVerifier,
@@ -46,6 +47,13 @@ export function registerQualifiedRosterHosts(
       ...capabilities,
     })),
   );
+}
+
+/** Shared API and worker composition. Do not override provider-installed capabilities. */
+export function installRosterHosts(sandbox: SandboxProvider, load = installedRosterHosts) {
+  if (installedHosts.has(sandbox)) return;
+  const hosts = load();
+  if (hosts.length) registerQualifiedRosterHosts(sandbox, hosts);
 }
 
 export function getOwnedRosterRuntime(

@@ -4,7 +4,6 @@ import { rosterRerunConsentView } from "@rakazo/contracts";
 import { Button, Field, FieldLabel, Input } from "@rakazo/ui-web";
 import { Check, FileCheck, History, Play, RefreshCw, ShieldMinus, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
-import type { RpcClient } from "../lib/query/rpc";
 import { useBoundSpaceId } from "../lib/query/space-rpc";
 import { useManagedOperation } from "../lib/query/use-managed-operation";
 import { withSpaceHeaders } from "../lib/rpc";
@@ -23,6 +22,15 @@ type CurrentReview = ReviewIdentity & {
   historical?: false;
   status: string;
   timedRunAvailable?: boolean;
+  runUnavailable?: boolean;
+  runPhase?:
+    | "starting"
+    | "monitoring"
+    | "checking"
+    | "delivered"
+    | "infeasible"
+    | "stopped"
+    | "attention";
   maximumMinutes?: number;
   rerunConsent?: RosterRerunConsentView;
   draftDelivery?: { offer: string; missingCount: number };
@@ -59,16 +67,18 @@ function suggestedLimit(review: Review) {
   if (review.hints?.currentForReruns === false) return "";
   const saved = review.rerunConsent?.grant?.preferredSeconds;
   const defaultMinutes = saved ? saved / 60 : undefined;
-  const hint =
+  const max = review.maximumMinutes ?? 1440;
+  const explicit =
     review.status === "pending"
-      ? (review.hints?.requestedMinutes ?? review.review.suggestedMinutes)
-      : (defaultMinutes ??
-        review.hints?.defaultMinutes ??
-        review.hints?.lastMinutes ??
-        review.review.suggestedMinutes);
-  return hint && Number.isInteger(hint) && hint > 0 && hint <= (review.maximumMinutes ?? 1440)
-    ? String(hint)
-    : "";
+      ? review.hints?.requestedMinutes
+      : (defaultMinutes ?? review.hints?.defaultMinutes);
+  if (explicit !== undefined)
+    return Number.isInteger(explicit) && explicit > 0 && explicit <= max ? String(explicit) : "";
+  // Only a suggestion. The manager must still choose the run action.
+  const measured = review.hints?.medianSeconds ?? review.hints?.lastElapsedSeconds;
+  const estimate = measured ? Math.ceil((measured * 1.25) / 60) : 10;
+  const hint = review.review.suggestedMinutes ?? review.hints?.lastMinutes ?? estimate;
+  return String(Math.min(max, Math.max(1, hint)));
 }
 class RosterBusyError extends Error {}
 async function api(path: string, body?: unknown, spaceId?: string | null) {
@@ -83,15 +93,15 @@ async function api(path: string, body?: unknown, spaceId?: string | null) {
   if (!response.ok) throw new Error("Review unavailable or changed");
   return response.json();
 }
-export function PolicyOwnerCard(props: { botId: string; reviewId: string }) {
+type CardProps = { botId: string; reviewId: string; running?: boolean };
+export function PolicyOwnerCard(props: CardProps) {
   const spaceId = useBoundSpaceId();
   return <ReviewCard key={JSON.stringify([spaceId, props.botId, props.reviewId])} {...props} />;
 }
-function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
+function ReviewCard({ botId, reviewId, running }: CardProps) {
   const [review, setReview] = useState<Review | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [error, setError] = useState("");
-  const [continued, setContinued] = useState(false);
   const [duration, setDuration] = useState("");
   const [delegateMinutes, setDelegateMinutes] = useState<number | null>(null);
   const [queued, setQueued] = useState<false | "waiting" | "requested" | "ended">(false);
@@ -134,7 +144,6 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
     let live = true;
     setReview(null);
     setConfirmed(false);
-    setContinued(false);
     setDuration("");
     setDelegateMinutes(null);
     setQueued(false);
@@ -158,6 +167,34 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
       live = false;
     };
   }, [botId, reviewId, spaceId]);
+  // Thread activity already arrives over the live subscription. Only the current
+  // approved card refreshes on a run transition; there is no polling or chat send.
+  const lastSignal = useRef(running);
+  const approved = review && !review.historical && review.status === "approved";
+  useEffect(() => {
+    if (busy || running === undefined || running === lastSignal.current) return;
+    lastSignal.current = running;
+    if (!approved) return;
+    let live = true;
+    void api("review/" + reviewId, undefined, spaceId)
+      .then((value) => {
+        if (
+          !live ||
+          value.botId !== botId ||
+          value.id !== reviewId ||
+          value.digest !== review?.digest
+        )
+          return;
+        setReview(value);
+        if (!value.hints?.activeRun && value.runPhase) setQueued(false);
+      })
+      .catch(() => {
+        if (live) setError("Run status unavailable. Refresh to check.");
+      });
+    return () => {
+      live = false;
+    };
+  }, [approved, botId, reviewId, review?.digest, spaceId, running, busy]);
   function changeDraftDelivery(current: Review, retire = false) {
     const offer = retire
       ? current.draftRetirement?.offer
@@ -276,13 +313,6 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
       throw new Error("Saved rerun consent not confirmed");
     return view;
   }
-  async function continueInChat(client: RpcClient) {
-    await client.threads.followUp({
-      botId,
-      clientNonce: "policy-approval:" + reviewId,
-      text: "Policy approved. Continue the existing request.",
-    });
-  }
   async function queueRun(
     current: CurrentReview,
     space: string | null,
@@ -333,6 +363,7 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
         if (scope.isCurrent()) {
           const approved = {
             ...current,
+            runPhase: undefined,
             status: "approved",
             expiresAt: null,
             hints: { ...current.hints, lastMinutes: minutes },
@@ -369,7 +400,7 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
     const withRun =
       decision === "approve" && !approveOnly && review.timedRunAvailable && duration !== "";
     if (withRun) return requestRun(review, true);
-    write.run(async (scope, client) => {
+    write.run(async (scope) => {
       setError("");
       const consent = decision === "approve" ? newConsent(review) : undefined;
       try {
@@ -398,19 +429,6 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
           if (!scope.isCurrent()) return;
           if (view) setReview({ ...decided, rerunConsent: view });
           else setError("Approval recorded. The saved rerun limit could not be confirmed.");
-        }
-        if (decision === "approve" && !approveOnly) {
-          try {
-            await continueInChat(client);
-            if (scope.isCurrent()) {
-              setContinued(true);
-            }
-          } catch {
-            if (scope.isCurrent())
-              setError(
-                "Approval recorded. Continuation not confirmed; check chat or use Continue in chat.",
-              );
-          }
         }
       } catch {
         if (scope.isCurrent())
@@ -585,6 +603,13 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
       </details>
     </>
   );
+  const unavailable = review?.runUnavailable && (
+    <p role="status" className="text-body-sm text-muted-foreground">
+      <Trans>
+        Automatic running is unavailable for this revision. Approval saves the rules only.
+      </Trans>
+    </p>
+  );
   if (review?.status === "approved")
     return (
       <section
@@ -602,6 +627,26 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
           </p>
         </details>
         {retirement}
+        {unavailable}
+        {review.runPhase && !review.draftDelivery && !review.draftRetirement && (
+          <p role="status" className="text-body-sm">
+            {review.runPhase === "starting" && <Trans>Starting the roster</Trans>}
+            {review.runPhase === "monitoring" && <Trans>Monitoring the roster</Trans>}
+            {review.runPhase === "checking" && (
+              <Trans>Checking the roster and preparing files</Trans>
+            )}
+            {review.runPhase === "delivered" && (
+              <Trans>Roster checked. Verified files attached.</Trans>
+            )}
+            {review.runPhase === "infeasible" && <Trans>No roster meets all approved rules.</Trans>}
+            {review.runPhase === "stopped" && (
+              <Trans>Stopped without a roster. A rule conflict was not proved.</Trans>
+            )}
+            {review.runPhase === "attention" && (
+              <Trans>Check the existing job before starting another run.</Trans>
+            )}
+          </p>
+        )}
         {review.draftDelivery && (
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -669,7 +714,7 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
               <span role="status">
                 <Trans>Previous request ended. No new run was queued.</Trans>
               </span>
-            ) : review.hints?.activeRun ? (
+            ) : review.runPhase ? null : review.hints?.activeRun ? (
               <span role="status">
                 <Trans>Another request or roster job is active.</Trans>
               </span>
@@ -808,29 +853,6 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
             <p role="alert" className="text-destructive">
               {error}
             </p>
-            {error.includes("Continuation") && (
-              <button
-                type="button"
-                disabled={busy || continued}
-                className="rounded border border-border px-3 py-2 disabled:opacity-40"
-                onClick={() =>
-                  write.run(async (scope, client) => {
-                    try {
-                      await continueInChat(client);
-                      if (scope.isCurrent()) {
-                        setContinued(true);
-                        setError("");
-                      }
-                    } catch {
-                      if (scope.isCurrent())
-                        setError("Continuation not confirmed. Check chat before retrying.");
-                    }
-                  })
-                }
-              >
-                Continue in chat
-              </button>
-            )}
           </>
         )}
       </section>
@@ -878,6 +900,7 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
           )}
           {review.status === "pending" && (
             <>
+              {unavailable}
               {review.timedRunAvailable && (
                 <div className="border-t border-border pt-2">{timeOptions}</div>
               )}
@@ -908,7 +931,7 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
                 <Trans>I reviewed these rules and input files.</Trans>
               </label>
               <div className="flex flex-wrap gap-2">
-                {(!review.timedRunAvailable || duration !== "") && (
+                {review.timedRunAvailable && duration !== "" && (
                   <Button
                     type="button"
                     className="max-sm:w-full"
@@ -925,29 +948,23 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
                     onClick={() => void decide("approve")}
                   >
                     <Check size={16} />
-                    {review.timedRunAvailable && duration ? (
-                      <Trans>Approve and run</Trans>
-                    ) : (
-                      <Trans>Approve and continue</Trans>
-                    )}
+                    <Trans>Approve and run</Trans>
                   </Button>
                 )}
-                {review.timedRunAvailable && (
-                  <Button
-                    type="button"
-                    className="max-sm:flex-1"
-                    variant={duration ? "ghost" : "default"}
-                    disabled={
-                      busy ||
-                      !confirmed ||
-                      !review.expiresAt ||
-                      Date.parse(review.expiresAt) <= Date.now()
-                    }
-                    onClick={() => decide("approve", true)}
-                  >
-                    <Trans>Approve only</Trans>
-                  </Button>
-                )}
+                <Button
+                  type="button"
+                  className="max-sm:flex-1"
+                  variant={duration ? "ghost" : "default"}
+                  disabled={
+                    busy ||
+                    !confirmed ||
+                    !review.expiresAt ||
+                    Date.parse(review.expiresAt) <= Date.now()
+                  }
+                  onClick={() => decide("approve", true)}
+                >
+                  <Trans>Approve only</Trans>
+                </Button>
                 <Button
                   type="button"
                   variant="outline"

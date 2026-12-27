@@ -1,8 +1,13 @@
 import type { SandboxProvider } from "@rakazo/adapter-kit";
 import type { PrismaClient } from "@rakazo/db";
 import { expect, it, vi } from "vitest";
+import { composeRosterHosts } from "./installed-roster-hosts.js";
 import type { InstalledRosterHost } from "./owned-roster-runtime.js";
-import { getOwnedRosterRuntime, registerQualifiedRosterHosts } from "./owned-roster-runtime.js";
+import {
+  getOwnedRosterRuntime,
+  installRosterHosts,
+  registerQualifiedRosterHosts,
+} from "./owned-roster-runtime.js";
 
 const db = {} as PrismaClient;
 const owner = { spaceId: "space", userId: "user", botId: "roster" };
@@ -100,6 +105,58 @@ it("drains new runs without dropping the owned observer or verified delivery", a
   expect(f.prepare).toHaveBeenCalledOnce();
   expect(f.execute).not.toHaveBeenCalled();
   expect(f.executeOwned).not.toHaveBeenCalled();
+});
+
+it("composes the same qualified profiles at API and worker startup and never uses ordinary execute", () => {
+  const { profile, executeOwned } = fixture();
+  const { launcherSha256, engineSha256 } = profile.host;
+  const draft = profile.draftProfiles[0]!;
+  const renderers = {
+    assignment_draft: { file: "assignment.py", sha256: "4".repeat(64) },
+    call_list_draft: { file: "calls.py", sha256: "5".repeat(64) },
+    roster_document: { file: "document.py", sha256: "6".repeat(64) },
+  };
+  const spec = {
+    schema: "rakazo/installed-roster-hosts/v1",
+    runnerSha256: "7".repeat(64),
+    hosts: [
+      {
+        owner,
+        computerId,
+        launcherSha256,
+        engineSha256,
+        admission: "enabled",
+        draftProfiles: [{ ...draft, renderers }],
+      },
+    ],
+  };
+  const bind = vi.fn(() => executeOwned);
+  const check = vi.fn();
+  for (const f of [fixture(), fixture()]) {
+    const load = vi.fn(() => composeRosterHosts(spec, check, bind));
+    installRosterHosts(f.sandbox, load);
+    installRosterHosts(f.sandbox, load);
+    const installed = getOwnedRosterRuntime(db, f.sandbox, "codex")!;
+    expect(installed.supportsRerun(review)).toBe(true);
+    expect(installed.supportsRerun({ ...review, reviewDigest: "8".repeat(64) })).toBe(false);
+    expect(load).toHaveBeenCalledOnce();
+    expect(f.execute).not.toHaveBeenCalled();
+  }
+  expect(check).toHaveBeenCalledWith(spec.runnerSha256);
+  expect(bind).toHaveBeenCalledWith(spec.runnerSha256, computerId);
+  expect(() =>
+    composeRosterHosts(
+      spec,
+      () => {
+        throw new Error("runner mismatch");
+      },
+      bind,
+    ),
+  ).toThrow("runner mismatch");
+  expect(bind).toHaveBeenCalledTimes(2);
+  renderers.roster_document.sha256 = draft.decoders.roster_document.sha256;
+  expect(() => composeRosterHosts(spec, check, bind)).toThrow("separate installed assets");
+  expect(executeOwned).not.toHaveBeenCalled();
 });
 
 it("refuses to share a dedicated roster host across two bots", () => {

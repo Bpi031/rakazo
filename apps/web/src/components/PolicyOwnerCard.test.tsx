@@ -77,7 +77,7 @@ it("shows exact changes and requires deliberate confirmation without a solve", a
   expect(host.querySelector("details pre")?.textContent).toBe("-old\n+**new**");
   expect(host.textContent).toContain("corrected meaning");
   const approve = [...host.querySelectorAll("button")].find(
-    (b) => b.textContent === "Approve and continue",
+    (b) => b.textContent === "Approve only",
   )!;
   expect(approve.disabled).toBe(true);
   expect(rpc.threads.followUp).not.toHaveBeenCalled();
@@ -246,7 +246,7 @@ it.each(["Approve only", "Approve and run"])(
     await render();
     const consent = () => host.querySelectorAll<HTMLInputElement>("input[type=checkbox]")[0]!;
     expect(consent().checked).toBe(false);
-    expect(host.querySelectorAll("input[type=checkbox]")).toHaveLength(1);
+    expect(host.querySelectorAll("input[type=checkbox]")).toHaveLength(2);
     await enterMinutes("60");
     await act(async () => consent().click());
     expect(consent().checked).toBe(true);
@@ -297,7 +297,7 @@ it("changes and revokes the grant without running, and keeps a manual run one-of
 it("reuses approval, keeps the nonce after an unclear reply, and gives the next run its own nonce", async () => {
   fetcher.mockResolvedValueOnce(timed("approved"));
   await render();
-  expect(button("Run again").disabled).toBe(true);
+  expect(button("Run again").disabled).toBe(false);
   await enterMinutes("1441");
   expect(button("Run again").disabled).toBe(true);
   await enterMinutes("10");
@@ -357,7 +357,7 @@ it("displays the checked differences and runs once with a suggested time without
   expect(fetcher).toHaveBeenCalledTimes(2);
   expect(rpc.threads.followUp).not.toHaveBeenCalled();
 });
-it("keeps approval separate when a proposal exceeds the deployment ceiling", async () => {
+it("bounds an AI suggestion at the deployment ceiling and keeps approval separate", async () => {
   fetcher.mockResolvedValueOnce(
     Response.json({
       ...row,
@@ -367,7 +367,7 @@ it("keeps approval separate when a proposal exceeds the deployment ceiling", asy
     }),
   );
   await render();
-  expect(button("Approve and run")).toBeUndefined();
+  expect(host.textContent).toContain("Suggested limit: 10 min");
   await confirm();
   fetcher.mockResolvedValueOnce(reply("approved"));
   await act(async () => button("Approve only").click());
@@ -508,7 +508,7 @@ it("leaves a suspended default removable without suggesting an over-limit run", 
   expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body)).minutes).toBeNull();
   expect(host.textContent).not.toContain("(paused)");
 });
-it("never substitutes old runtime or a saved preference for a new review-only request", async () => {
+it("suggests a previous limit without treating it as permission for a new review", async () => {
   fetcher.mockResolvedValueOnce(
     Response.json({
       ...row,
@@ -519,24 +519,19 @@ it("never substitutes old runtime or a saved preference for a new review-only re
   await render();
   expect(button("Approve and continue")).toBeUndefined();
   expect(button("Approve only")).toBeTruthy();
-  expect(button("Approve and run")).toBeUndefined();
-  expect(host.querySelector<HTMLInputElement>("input[type=number]")!.value).toBe("");
-  await act(async () => button("Use last limit: 60 min").click());
+  expect(host.textContent).toContain("Suggested limit: 60 min");
   expect(host.querySelector<HTMLInputElement>("input[type=number]")!.value).toBe("60");
   expect(button("Approve and run").disabled).toBe(true);
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
-it("approves with the existing session and continues once using the same review nonce", async () => {
+it("approves without generating a chat instruction", async () => {
   await render();
   await confirm();
   fetcher.mockResolvedValueOnce(reply("approved"));
-  await act(async () => button("Approve and continue").click());
+  await act(async () => button("Approve only").click());
   const request = JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body));
   expect(request).toEqual({ id: row.id, digest: row.digest, decision: "approve", confirmed: true });
-  expect(rpc.threads.followUp).toHaveBeenCalledTimes(1);
-  expect(rpc.threads.followUp).toHaveBeenCalledWith(
-    expect.objectContaining({ clientNonce: "policy-approval:" + row.id }),
-  );
+  expect(rpc.threads.followUp).not.toHaveBeenCalled();
   expect(host.textContent).toContain("Policy change recorded");
   expect(host.textContent).not.toContain("Continuation requested");
   expect(host.querySelector("details")!.open).toBe(false);
@@ -558,30 +553,66 @@ it.each([
   await render();
   await confirm();
   fetcher.mockResolvedValueOnce(reply(status as string, extra));
-  await act(async () => button("Approve and continue").click());
+  await act(async () => button("Approve only").click());
   expect(rpc.threads.followUp).not.toHaveBeenCalled();
   expect(host.textContent).toContain("Decision not confirmed");
 });
-it("preserves an approved receipt and offers idempotent recovery if enqueue fails", async () => {
+it("does not fall back to chat if a direct host is unavailable", async () => {
+  fetcher.mockResolvedValueOnce(
+    Response.json({ ...row, runUnavailable: true, timedRunAvailable: false }),
+  );
   await render();
+  expect(host.textContent).toContain("Automatic running is unavailable");
+  expect(button("Approve and run")).toBeUndefined();
   await confirm();
   fetcher.mockResolvedValueOnce(reply("approved"));
-  vi.mocked(rpc.threads.followUp).mockRejectedValueOnce(Error("connection lost"));
-  await act(async () => button("Approve and continue").click());
-  expect(host.textContent).toContain("Approval recorded. Continuation not confirmed");
-  await act(async () => button("Continue in chat").click());
-  expect(rpc.threads.followUp).toHaveBeenCalledTimes(2);
-  expect(vi.mocked(rpc.threads.followUp).mock.calls[0]![0]).toEqual(
-    vi.mocked(rpc.threads.followUp).mock.calls[1]![0],
+  await act(async () => button("Approve only").click());
+  expect(rpc.threads.followUp).not.toHaveBeenCalled();
+});
+it("chooses a finite limit from matching completions, displays it and submits once", async () => {
+  fetcher.mockResolvedValueOnce(
+    Response.json({
+      ...row,
+      timedRunAvailable: true,
+      hints: { medianSeconds: 480, sampleCount: 3 },
+    }),
   );
-  expect(fetcher).toHaveBeenCalledTimes(2);
-  expect(host.querySelector("button")).toBeNull();
+  await render();
+  expect(host.textContent).toContain("Suggested limit: 10 min");
+  await confirm();
+  fetcher.mockImplementationOnce(acceptRun);
+  await act(async () => button("Approve and run").click());
+  expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body)).minutes).toBe(10);
+  expect(rpc.threads.followUp).not.toHaveBeenCalled();
+});
+it("renders direct run progress on thread activity without sending another turn", async () => {
+  const event = async (running: boolean, runPhase: string) => {
+    fetcher.mockResolvedValueOnce(
+      Response.json({
+        ...row,
+        status: "approved",
+        timedRunAvailable: true,
+        runPhase,
+        hints: { activeRun: running },
+      }),
+    );
+    await act(async () =>
+      root.render(<PolicyOwnerCard botId="b" reviewId={row.id} running={running} />),
+    );
+  };
+  await event(true, "monitoring");
+  expect(host.textContent).toContain("Monitoring the roster");
+  expect(button("Run again").disabled).toBe(true);
+  await event(false, "delivered");
+  expect(host.textContent).toContain("Verified files attached");
+  expect(button("Run again").disabled).toBe(false);
+  expect(rpc.threads.followUp).not.toHaveBeenCalled();
 });
 it("never continues when approval fails or the review has expired", async () => {
   await render();
   await confirm();
   fetcher.mockResolvedValueOnce(new Response("{}", { status: 409 }));
-  await act(async () => button("Approve and continue").click());
+  await act(async () => button("Approve only").click());
   expect(rpc.threads.followUp).not.toHaveBeenCalled();
   fetcher.mockResolvedValueOnce(
     new Response(JSON.stringify({ ...row, expiresAt: "2000-01-01T00:00:00Z" })),
@@ -589,7 +620,7 @@ it("never continues when approval fails or the review has expired", async () => 
   await act(async () =>
     host.querySelector<HTMLButtonElement>('[aria-label="Refresh approval"]')!.click(),
   );
-  expect(button("Approve and continue").disabled).toBe(true);
+  expect(button("Approve only").disabled).toBe(true);
 });
 it("never leaks another bot review and never resumes automatically after approval", async () => {
   fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ ...row, botId: "other" })));

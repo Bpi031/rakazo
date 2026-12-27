@@ -9,7 +9,9 @@ const publication = z.object({
   inputs: z.array(pin),
   dependencies: z.array(pin),
   cnlAssurance: z.literal("structured_complete"),
-  cnl: z.string().startsWith("Policy\n    Format: rost.structured-cnl/2026-10-26.1\n"),
+  cnl: z
+    .string()
+    .regex(/^Policy\n {4}Format: rost\.structured-cnl\/(?:2026-10-26|2026-12-19)\.1\n/u),
 });
 const pair = z.object({ baseline: publication, candidate: publication });
 

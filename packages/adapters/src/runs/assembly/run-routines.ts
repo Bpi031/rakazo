@@ -39,7 +39,6 @@ import {
   parseRoutineWatch,
   tickRoutineWatch,
 } from "../../routines/routine-watch.js";
-import { ROST_COMPLETION_PROMPT } from "../../schedule-tools.js";
 import { listAgentSkillRecords } from "../../tools/skill-tools.js";
 import type { ExecutorDeps } from "../executor/executor-deps.js";
 import { notifyRun } from "../lifecycle/run-notifications.js";
@@ -341,26 +340,22 @@ export async function wakeRoutine(deps: ExecutorDeps, routineId: string, schedul
       select: { prompt: true, modelProvider: true, modelId: true, thinkingLevel: true },
     });
     if (!current) return null;
-    const routinePrompt =
-      (owned
-        ? ROST_COMPLETION_PROMPT +
-          "\nRequested draft types: " +
-          JSON.stringify(owned.saved.intent.outputs) +
-          ". Save drafts in the owned job's exports directory. For each requested file, call attach_file with its rosterOutput type. Do not claim delivery unless the tool confirms it."
-        : expandSkillReferencesInPrompt(current.prompt, skillRecords)) +
-      (jobWatch
-        ? "\n\nToken-free Rost watch: " +
-          JSON.stringify({
-            out: jobWatch.out,
-            reason: jobWatch.wakeReason,
-            status: jobWatch.lastStatus,
-            outcome: jobWatch.outcome,
-            checkedAt: jobWatch.lastCheckedAt,
-          }) +
-          "\nInspect this existing job only. Never restart, extend, duplicate or change policy. " +
-          "Completion is not approval or workbook validation. Observation failure requires attention, not a new solve."
-        : "") +
-      (watchTick?.run ? watchTick.note : "");
+    const routinePrompt = owned
+      ? "Check the approved roster result."
+      : expandSkillReferencesInPrompt(current.prompt, skillRecords) +
+        (jobWatch
+          ? "\n\nToken-free Rost watch: " +
+            JSON.stringify({
+              out: jobWatch.out,
+              reason: jobWatch.wakeReason,
+              status: jobWatch.lastStatus,
+              outcome: jobWatch.outcome,
+              checkedAt: jobWatch.lastCheckedAt,
+            }) +
+            "\nInspect this existing job only. Never restart, extend, duplicate or change policy. " +
+            "Completion is not approval or workbook validation. Observation failure requires attention, not a new solve."
+          : "") +
+        (watchTick?.run ? watchTick.note : "");
     const timerTick = !jobWatch && routine.watch == null && !isOneShotRoutineCrons(routine.crons);
     const timerNonce = timerTick ? routineTimerNonce(routine.id, scheduledFor) : undefined;
     if (timerNonce) {
@@ -414,10 +409,10 @@ export async function wakeRoutine(deps: ExecutorDeps, routineId: string, schedul
         status: "queued",
         trigger: "routine",
         routineId: routine.id,
-        clientNonce: timerNonce,
+        clientNonce: owned ? "roster-result:" + owned.saved.intent.id : timerNonce,
         branchId: branch.activeBranchId,
         checkpointGeneration: branch.checkpointGeneration,
-        ...routineRunModelPin(current),
+        ...(owned ? {} : routineRunModelPin(current)),
       },
     });
     if (owned && jobWatch?.wakeReason)

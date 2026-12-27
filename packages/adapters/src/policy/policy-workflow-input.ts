@@ -26,16 +26,19 @@ export function timedRosterRequestFor(run: {
   if (isOwnedTimedRosterRun(run)) {
     // Use an explicit placeholder for absent consent so this new mode cannot be read by an
     // older worker as an ordinary card that it would instruct the model to run.
-    if (parts.length !== 7 || (parts[5] !== "-" && !hex.safeParse(parts[5]).success)) return;
+    if (parts.length === 8) {
+      if (!hex.safeParse(parts[5]).success || !hex.safeParse(parts[6]).success) return;
+    } else if (parts.length !== 7 || (parts[5] !== "-" && !hex.safeParse(parts[5]).success)) return;
   } else if (parts.length !== 5 && (parts.length !== 6 || !hex.safeParse(parts[5]).success)) return;
   const [, id, digest, minutes, requestId] = parts;
-  return rosterRunRequest.safeParse({
+  const parsed = rosterRunRequest.safeParse({
     id,
     digest,
     minutes: Number(minutes),
     requestId,
     botId: run.botId,
   }).data;
+  if (parsed) return { ...parsed, anchorDigest: parts.length === 8 ? parts[6] : undefined };
 }
 export const name = z
   .string()

@@ -56,6 +56,7 @@ const admission = z.strictObject({
   reviewDigest: hex,
   grantVersion: z.uuid().optional(),
   cardRequestId: z.uuid().optional(),
+  cardAnchorDigest: hex.optional(),
   caseMonth: rosterCaseMonth,
   durationSource: rosterRerunReviewFacts.shape.durationSource,
   seconds: rosterRunSeconds,
@@ -65,11 +66,11 @@ const admission = z.strictObject({
 type Admission = z.infer<typeof admission>;
 const cardApprovalVersion = "rakazo/roster-card-approval/v1";
 function hasOneAuthority(
-  action: Pick<Admission, "grantVersion" | "cardRequestId" | "durationSource">,
+  action: Pick<Admission, "grantVersion" | "cardRequestId" | "cardAnchorDigest" | "durationSource">,
 ) {
   return action.cardRequestId
     ? !action.grantVersion && action.durationSource === "explicit_request"
-    : !!action.grantVersion;
+    : !!action.grantVersion && !action.cardAnchorDigest;
 }
 export type BoundLaunch = Admission & { id: string; out: string };
 const receiptSchema = z.strictObject({
@@ -255,11 +256,18 @@ async function currentSourceText(tx: Prisma.TransactionClient, action: Admission
       clientNonce: true,
     },
   });
-  if (latest?.id !== sourceMessageId || latest.authorUserId !== userId || latest.replyToMessageId)
+  if (
+    latest?.id !== sourceMessageId ||
+    latest.authorUserId !== userId ||
+    (!action.cardAnchorDigest && latest.replyToMessageId)
+  )
     return;
   const read = readMessageBlocks(latest);
-  if (!read.intact || !read.blocks.every((block) => block.kind === "text")) return;
-  const text = read.blocks.map((block) => (block.kind === "text" ? block.text : "")).join("\n");
+  if (!read.intact || !read.blocks.length) return;
+  if (!action.cardAnchorDigest && !read.blocks.every((block) => block.kind === "text")) return;
+  const text = action.cardAnchorDigest
+    ? teamDigest(read.blocks)
+    : read.blocks.map((block) => (block.kind === "text" ? block.text : "")).join("\n");
   if (!text.trim() || text.length > ROSTER_OWNER_REQUEST_MAX) return;
 
   const review = await tx.agentWorkbenchRecord.findFirst({
@@ -290,7 +298,10 @@ async function currentSourceText(tx: Prisma.TransactionClient, action: Admission
       card.id !== reviewId ||
       card.digest !== reviewDigest ||
       card.minutes * 60 !== seconds ||
-      latest.clientNonce !== `roster-run:${cardRequestId}` ||
+      card.anchorDigest !== action.cardAnchorDigest ||
+      (action.cardAnchorDigest
+        ? text !== action.cardAnchorDigest
+        : latest.clientNonce !== `roster-run:${cardRequestId}`) ||
       !approvedScope ||
       teamDigest(approvedScope.scope) !== teamDigest(scope) ||
       !(await eligibleManager(tx, scope)) ||
@@ -568,6 +579,67 @@ function recoverIntent(row: { payload: unknown; digest: string }, id: string) {
   };
 }
 
+/** Only the receipt for this review on the current branch can update its card. */
+export async function rosterCardProgress(
+  db: PrismaClient,
+  scope: Admission["scope"],
+  reviewDigest: string,
+) {
+  const { spaceId, botId, userId, threadId, checkpointGeneration } = scope;
+  const row = await db.agentWorkbenchRecord.findFirst({
+    where: {
+      spaceId,
+      botId,
+      userId,
+      kind: rosterLaunchKind,
+      AND: [
+        { payload: { path: ["threadId"], equals: threadId } },
+        { payload: { path: ["scope", "checkpointGeneration"], equals: checkpointGeneration } },
+        { payload: { path: ["reviewDigest"], equals: reviewDigest } },
+      ],
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    select: { id: true, digest: true, status: true, payload: true, runId: true },
+  });
+  if (!row) return;
+  const saved = recoverIntent(row, row.id);
+  if (
+    !saved ||
+    teamDigest(saved.intent.scope) !== teamDigest(scope) ||
+    saved.intent.reviewDigest !== reviewDigest ||
+    saved.intent.runId !== row.runId
+  )
+    return;
+  if (row.status === "delivered" && saved.drafts?.length === saved.intent.outputs.length)
+    return "delivered";
+  if (row.status === "no_candidate")
+    return saved.completion?.outcome === "proven_infeasible" ? "infeasible" : "stopped";
+  if (row.status === "terminal" || row.status === "validating") {
+    if (saved.completion?.outcome !== "candidate_needs_validation") return "attention";
+    const delivery = await db.run.findFirst({
+      where: {
+        id: saved.deliveryResume?.runId ?? saved.completion.runId,
+        spaceId,
+        botId,
+        userId,
+        threadId,
+        checkpointGeneration,
+        branchId: scope.branchId,
+        trigger: "routine",
+        routineId: saved.watchId,
+      },
+      select: { status: true },
+    });
+    return delivery && ["queued", "leased", "running"].includes(delivery.status)
+      ? "checking"
+      : "attention";
+  }
+  if (row.status === "watching" && saved.watchId && saved.receipt) return "monitoring";
+  if (row.status === "reserved" || row.status === "dispatching") return "starting";
+  if (row.status === "delivery_retired") return;
+  return "attention";
+}
+
 /** Read only the chat owner's recorded lifecycle state; active records are not live solver proof. */
 export async function readOwnedRosterProgress(
   db: PrismaClient,
@@ -740,7 +812,7 @@ export async function readOwnedRosterProgress(
   });
 }
 
-/** Match the durable candidate wake, not agent text or an arbitrary routine with a job path. */
+/** Match the durable wake, including failures and stops with no candidate. */
 export async function ownedRosterCandidateWake(
   db: Pick<PrismaClient, "agentWorkbenchRecord">,
   run: Pick<
@@ -763,19 +835,23 @@ export async function ownedRosterCandidateWake(
       userId: run.userId,
       botId: run.botId,
       kind: rosterLaunchKind,
-      status: { in: ["terminal", "validating", "delivered"] },
+      status: {
+        in: [
+          "terminal",
+          "validating",
+          "delivered",
+          "no_candidate",
+          "failed",
+          "watch_unconfirmed",
+          "delivery_retired",
+        ],
+      },
       payload: { path: ["completion", "runId"], equals: run.id },
     },
     select: { id: true, payload: true, digest: true },
   });
   const saved = row && recoverIntent(row, row.id);
-  if (
-    !row ||
-    !saved ||
-    saved.watchId !== run.routineId ||
-    saved.completion?.wakeReason !== "completion" ||
-    saved.completion.outcome !== "candidate_needs_validation"
-  )
+  if (!row || !saved || saved.watchId !== run.routineId || saved.completion?.runId !== run.id)
     return;
   const scope = saved.intent.scope;
   if (
@@ -787,7 +863,7 @@ export async function ownedRosterCandidateWake(
     scope.botId !== run.botId
   )
     return;
-  return { id: row.id, scope };
+  return { id: row.id, scope, completion: saved.completion };
 }
 
 export async function recordRosterDeliveryResume(
@@ -1033,6 +1109,7 @@ export async function launchReviewedRerun(
     ...owner,
     threadId: scope.threadId,
     sourceMessageId,
+    ...(action.cardAnchorDigest ? { cardRequestId: action.cardRequestId } : {}),
   });
   const out = ownedOutput(id);
   const bound = { ...action, id, out };

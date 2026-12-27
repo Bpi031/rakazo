@@ -88,6 +88,7 @@ export const MessageView = memo(function MessageView({
   peerBot,
   hasPolicyHistory,
   decisionDisplay,
+  rosterRunning,
   replyParent,
   onJumpToMessage,
   onRefresh,
@@ -138,6 +139,7 @@ export const MessageView = memo(function MessageView({
   memberName?: (botId: string | undefined) => string | undefined;
   hasPolicyHistory?: boolean;
   decisionDisplay?: DecisionDisplay;
+  rosterRunning?: boolean;
   peerBot: (botId: string) =>
     | {
         name?: string;
@@ -587,7 +589,12 @@ export const MessageView = memo(function MessageView({
             return block.kind === "policy_review" ? (
               <PolicyReviewCard key={i} botId={block.botId} reviewId={block.reviewId} />
             ) : (
-              <PolicyOwnerCard key={i} botId={block.botId} reviewId={block.reviewId} />
+              <PolicyOwnerCard
+                key={i}
+                botId={block.botId}
+                reviewId={block.reviewId}
+                running={rosterRunning}
+              />
             );
           }
           if (block.kind === "chart") {

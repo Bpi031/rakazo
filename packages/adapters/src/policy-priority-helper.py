@@ -162,7 +162,11 @@ def readable_rules(cnl, ir):
         if not text or name in result: raise cnl_format()
         result[name] = text[:1200] + ("..." if len(text) > 1200 else "")
 
-    if cnl.startswith("Policy\n    Format: rost.structured-cnl/2026-10-26.1\n"):
+    if cnl.startswith("Policy\n    Format: rost.structured-cnl/"):
+        if cnl.split("\n", 2)[1] not in (
+            "    Format: rost.structured-cnl/2026-10-26.1",
+            "    Format: rost.structured-cnl/2026-12-19.1",
+        ): raise cnl_format()
         for block in cnl.split("\n\n"):
             header, _, body = block.partition("\n")
             if not header.startswith("Rule "): continue

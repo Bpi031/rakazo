@@ -154,7 +154,7 @@ export function mountManagedRoutes(
     const policyWorkflow = new PolicyWorkflow({
       prisma,
       sandbox,
-      supportsOwnedRerun: roster?.supportsRerun,
+      supportsOwnedRerun: roster?.supportsRerun ?? (() => false),
       ownsRosterBoundary: roster?.ownsBoundary,
     });
     const delivery = roster && {
@@ -168,10 +168,8 @@ export function mountManagedRoutes(
       service: policyWorkflow,
       requestRun: rosterRunDispatch(policyWorkflow, {
         prisma,
-        events,
         jobs,
         ownedRerunReady: roster?.supportsRerun,
-        ownsRosterBoundary: roster?.ownsBoundary,
       }),
       ...(roster ? { requestDelegation: policyWorkflow.setDelegation.bind(policyWorkflow) } : {}),
       ...(delivery

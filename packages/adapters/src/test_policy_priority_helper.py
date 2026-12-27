@@ -45,7 +45,10 @@ class PureTests(unittest.TestCase):
                       '    Penalty:\n        Weight: 10\n\n')
         self.assertEqual(P.readable_rules(structured, ir),
                          {'quota': 'For: each worker Require: For: each window Require: at most one'})
-        for bad in [structured.replace('[soft]', '[hard]'), structured.replace('quota', 'different'),
+        current = structured.replace('2026-10-26.1', '2026-12-19.1')
+        self.assertEqual(P.readable_rules(current, ir), P.readable_rules(structured, ir))
+        for bad in [current.replace('2026-12-19.1', '2026-12-19.2'), current.replace('[soft]', '[hard]'),
+                    structured.replace('[soft]', '[hard]'), structured.replace('quota', 'different'),
                     structured + structured.split('\n\n')[1]]:
             with self.subTest(bad=bad), self.assertRaises(P.PriorityDiagnostic):
                 P.readable_rules(bad, ir)

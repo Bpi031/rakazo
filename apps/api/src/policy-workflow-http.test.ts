@@ -300,151 +300,40 @@ it("saves or revokes a signed-in preference without dispatching or approving", a
   expect(service.decide).not.toHaveBeenCalled();
 });
 
-it("claims a fresh owned turn and never adds time to an active turn or watched solve", async () => {
+it("refuses a missing or mismatched host without sending a prompt or recording approval", async () => {
   type Deps = Parameters<typeof rosterRunDispatch>[1];
+  const recordApproval = vi.fn();
   const prepareRosterRun = vi.fn(async () => ({
-    reviewRunId: "authoring-turn",
+    reviewRunId: "author",
     reviewBranch: { threadId: "thread", branchId: "main", checkpointGeneration: 1 },
-    recordApproval: undefined,
+    recordApproval,
     policy: "workspace/new.rost",
     workingDirectory: "workspace",
     computerId: "computer",
   }));
-  const tx = {
-    agentWorkbenchRecord: { findFirst: vi.fn(async (_query: unknown): Promise<unknown> => null) },
-    run: { findFirst: vi.fn(), update: vi.fn() },
-    routine: { findFirst: vi.fn() },
-  };
-  const params = { id: "run", messageId: "message", runId: "run" };
-  const sendUserMessage = vi.fn<Deps["events"]["sendUserMessage"]>(async (send) => {
-    expect(send.clientNonce).toBe("roster-run:c15af216-c1f7-4900-a319-3409daa07891");
-    expect(send.prompt).toContain("600 seconds total");
-    expect(JSON.stringify(send.blocks)).not.toContain(input.id);
-    if (
-      !(await send.claim?.(tx as unknown as Parameters<NonNullable<typeof send.claim>>[0], params))
-    )
-      throw new Error("not claimed");
-    return { ...params, taskId: "task", seq: 1 };
-  });
-  const enqueue = vi.fn();
-  const dispatch = rosterRunDispatch(
-    { prepareRosterRun },
-    {
-      prisma: {
-        bot: { findFirstOrThrow: vi.fn(async () => ({ thread: { id: "thread" } })) },
-        taughtSkill: { findFirst: vi.fn(async () => null) },
-      } as unknown as Deps["prisma"],
-      events: { sendUserMessage },
-      jobs: { enqueue } as unknown as Deps["jobs"],
-    },
-  );
-  const run = {
-    id: input.id,
-    digest: input.digest,
-    botId: "bot",
-    minutes: 10,
-    requestId: "c15af216-c1f7-4900-a319-3409daa07891",
-  };
-  tx.run.findFirst.mockResolvedValueOnce(null);
-  await expect(dispatch(identity, run)).rejects.toThrow("not claimed");
-  tx.run.findFirst.mockResolvedValueOnce(params).mockResolvedValueOnce({ id: "other" });
-  await expect(dispatch(identity, run)).rejects.toThrow();
-  tx.run.findFirst.mockResolvedValueOnce(params).mockResolvedValueOnce(null);
-  tx.routine.findFirst.mockResolvedValueOnce({ id: "active-watch" });
-  await expect(dispatch(identity, run)).rejects.toThrow();
-  expect(enqueue).not.toHaveBeenCalled();
-  tx.run.findFirst.mockResolvedValueOnce(params);
-  tx.agentWorkbenchRecord.findFirst.mockResolvedValueOnce({ id: "owned-launch" });
-  await expect(dispatch(identity, run)).rejects.toThrow();
-  expect(enqueue).not.toHaveBeenCalled();
-  tx.run.findFirst.mockResolvedValueOnce(params).mockResolvedValueOnce(null);
-  tx.routine.findFirst.mockResolvedValueOnce(null);
-  await expect(dispatch(identity, run)).resolves.toMatchObject({ queued: true });
-  expect(enqueue).toHaveBeenCalledOnce();
-  expect(tx.run.update).toHaveBeenCalledWith({
-    where: { id: "run" },
-    data: { clientNonce: expect.stringMatching(/^roster-timed:/) },
-  });
-});
-
-it("queues the run behind the exact card author and records approval in the same send transaction", async () => {
-  type Deps = Parameters<typeof rosterRunDispatch>[1];
-  const tx = {
-    agentWorkbenchRecord: { findFirst: vi.fn(async () => null) },
-    run: {
-      findFirst: vi
-        .fn()
-        .mockResolvedValueOnce({ id: "new" })
-        .mockResolvedValueOnce(null)
-        .mockResolvedValueOnce({ id: "author" }),
-      update: vi.fn(),
-    },
-    routine: { findFirst: vi.fn(async () => null) },
-  };
-  const recordApproval = vi.fn(async () => {});
-  const prepareRosterRun = vi.fn(async () => ({
-    policy: "case.rost",
-    workingDirectory: "workspace",
-    computerId: "computer",
-    reviewRunId: "author",
-    reviewBranch: { threadId: "thread", branchId: "main", checkpointGeneration: 2 },
-    recordApproval,
-  }));
-  const enqueue = vi.fn();
-  const findFirstOrThrow = vi.fn(async () => ({ status: "queued" }));
-  const saved = { messageId: "m", runId: "new", taskId: "t", seq: 2 };
-  const sendUserMessage = vi.fn<Deps["events"]["sendUserMessage"]>(async (send) => {
-    expect(send.allowParallelRun).toBe(true);
-    expect(
-      await send.claim?.(tx as unknown as Parameters<NonNullable<typeof send.claim>>[0], saved),
-    ).toBe(true);
-    return saved;
-  });
-  const dispatch = rosterRunDispatch(
-    { prepareRosterRun },
-    {
-      prisma: {
-        bot: { findFirstOrThrow: async () => ({ thread: { id: "thread" } }) },
-        taughtSkill: { findFirst: async () => null },
-        run: { findFirstOrThrow },
-      } as unknown as Deps["prisma"],
-      events: { sendUserMessage },
-      jobs: { enqueue } as unknown as Deps["jobs"],
-    },
-  );
-  const req = {
-    id: input.id,
-    digest: input.digest,
-    botId: "bot",
-    minutes: 60,
-    requestId: "c15af216-c1f7-4900-a319-3409daa07891",
-    approve: { confirmed: true as const },
-  };
-  await expect(dispatch(identity, req)).resolves.toMatchObject({
-    queued: true,
-    waiting: true,
-    status: "approved",
-  });
-  expect(tx.run.findFirst).toHaveBeenCalledWith(
-    expect.objectContaining({
-      where: expect.objectContaining({
-        threadId: "thread",
-        branchId: "main",
-        checkpointGeneration: 2,
-        thread: { activeBranchId: "main", checkpointGeneration: 2, checkpointBlocked: false },
+  const enqueue = vi.fn(),
+    transaction = vi.fn();
+  for (const ownedRerunReady of [undefined, () => false]) {
+    const dispatch = rosterRunDispatch(
+      { prepareRosterRun },
+      {
+        prisma: { $transaction: transaction } as unknown as Deps["prisma"],
+        jobs: { enqueue } as unknown as Deps["jobs"],
+        ownedRerunReady,
+      },
+    );
+    await expect(
+      dispatch(identity, {
+        id: input.id,
+        digest: input.digest,
+        botId: "bot",
+        minutes: 15,
+        requestId: "c15af216-c1f7-4900-a319-3409daa07891",
+        approve: { confirmed: true },
       }),
-    }),
-  );
-  expect(tx.run.findFirst.mock.calls[1]?.[0].where.NOT).toMatchObject({
-    id: "author",
-    status: "running",
-    userId: "u",
-    botId: "bot",
-  });
-  expect(recordApproval).toHaveBeenCalledWith(tx);
-  sendUserMessage.mockResolvedValueOnce(saved);
-  await expect(dispatch(identity, req)).resolves.toMatchObject({ queued: true });
-  expect(findFirstOrThrow).toHaveBeenCalledOnce();
-  expect(recordApproval).toHaveBeenCalledOnce();
-  expect(enqueue).toHaveBeenCalledOnce();
+    ).rejects.toThrow("not accepting new runs");
+  }
+  expect(recordApproval).not.toHaveBeenCalled();
+  expect(transaction).not.toHaveBeenCalled();
+  expect(enqueue).not.toHaveBeenCalled();
 });

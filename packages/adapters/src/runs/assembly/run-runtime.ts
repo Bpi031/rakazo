@@ -53,7 +53,7 @@ import { ExpoPushProvider } from "../../notifications/expo-push.js";
 import { createPageRevisions } from "../../pages/page-revision.js";
 import { reconcilePurchases } from "../../payments/purchase-poll.js";
 import { pruneExpiredNativeCalendarRequests } from "../../personal-calendar/native-calendar.js";
-import { getOwnedRosterRuntime } from "../../policy/owned-roster-runtime.js";
+import { getOwnedRosterRuntime, installRosterHosts } from "../../policy/owned-roster-runtime.js";
 import { createRosterWatchRecovery } from "../../policy/roster-watch-recovery.js";
 import { T3CodeConnections } from "../../providers/cloud-agent/t3code/t3code-connections.js";
 import type { ComposioProvider } from "../../providers/integration/composio/composio-connector.js";
@@ -277,6 +277,7 @@ export function createRunRuntime(
     ...executorDeps
   } = deps;
   const runtime = cliModelRuntime(env, deps.runtime, deps);
+  installRosterHosts(deps.sandbox);
   const ownedRoster = getOwnedRosterRuntime(deps.prisma, deps.sandbox, runtime.describe().id);
   const reconcileOwnedRosters =
     ownedRoster && createRosterWatchRecovery(deps, ownedRoster.observeFor);

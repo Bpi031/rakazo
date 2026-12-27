@@ -19,7 +19,15 @@ export async function ownedDraftDeliveryRoute(deps: RunHold["deps"], run: RunHol
   const wake = await ownedRosterCandidateWake(deps.prisma, run);
   // This is a durable owned job, even if its host profile disappeared. In that case the worker
   // fails delivery without invoking a model. Legacy watches have no owned candidate wake.
-  return !!wake;
+  if (!wake) return false;
+  if (
+    wake.completion.wakeReason === "completion" &&
+    wake.completion.outcome === "candidate_needs_validation"
+  )
+    return true;
+  if (wake.completion.outcome === "proven_infeasible") return "infeasible";
+  if (wake.completion.outcome === "no_candidate_unknown") return "stopped";
+  return "attention";
 }
 
 export async function deliverOwnedRoster(
@@ -116,7 +124,10 @@ export async function deliverOwnedRoster(
 }
 
 /** Keep this out of model assembly, including when the installed renderer is unavailable. */
-export async function continueRosterDelivery(hold: RunHold) {
+export async function continueRosterDelivery(
+  hold: RunHold,
+  route: Exclude<Awaited<ReturnType<typeof ownedDraftDeliveryRoute>>, false> = true,
+) {
   const { deps, run } = hold;
   const controller = new AbortController();
   hold.abort.controller = controller;
@@ -136,7 +147,7 @@ export async function continueRosterDelivery(hold: RunHold) {
   const lease = { attemptId: hold.attempt.id, workerId: hold.workerId, fence: hold.fence };
   // Reconcile through the same fenced run if the worker loses its lease. File receipts, not
   // the state of this process, decide what remains to be delivered.
-  const done = await deliverOwnedRoster(deps, run, context).catch(() => false);
+  const done = route !== true || (await deliverOwnedRoster(deps, run, context).catch(() => false));
   if (!hold.lease.valid || deps.shutdownSignal?.aborted) return;
   if (!done) {
     await failRunBeforeTurn(
@@ -158,7 +169,20 @@ export async function continueRosterDelivery(hold: RunHold) {
     leaseOwner: lease.workerId,
     leaseFence: lease.fence,
     outcome: "completed",
-    blocks: [],
+    blocks:
+      route === true
+        ? []
+        : [
+            {
+              kind: "text",
+              text:
+                route === "infeasible"
+                  ? "No roster meets all approved rules. Review the conflicts before another run."
+                  : route === "stopped"
+                    ? "The run stopped without a roster. This does not prove the rules conflict."
+                    : "The roster job needs attention. No automatic retry was made.",
+            },
+          ],
   });
   if (!completed) return;
   hold.stopHeartbeatAfterCompletion();

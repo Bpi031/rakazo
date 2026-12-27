@@ -189,6 +189,7 @@ export {
   retireRosterDelivery,
 } from "./policy/roster-delivery-resume.js";
 export { isOwnedRosterJobOutput, reconcileRosterLaunch } from "./policy/roster-launch.js";
+export { queueRosterCard, RosterBusyError } from "./policy/roster-card-queue.js";
 export { rosterLaunchSlotOccupied } from "./policy/roster-launch-slot.js";
 export {
   type NativeRosterDraftProfile,

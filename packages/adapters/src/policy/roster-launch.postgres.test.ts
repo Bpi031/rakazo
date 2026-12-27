@@ -35,6 +35,7 @@ import {
 import { teamDigest } from "../teams/team-policy.js";
 import { PolicyWorkflow } from "./policy-workflow.js";
 import { helperDigest } from "./policy-workflow-helpers.js";
+import { queueRosterCard } from "./roster-card-queue.js";
 import type { RosterDraftVerifier } from "./roster-delivery.js";
 import {
   getRosterDeliveryOffer,
@@ -187,7 +188,11 @@ async function seed(prisma: ReturnType<typeof createDb>["prisma"], id: string) {
     } else yield { type: "stdout", data: JSON.stringify(snapshot) };
     yield { type: "exit", code: 0 };
   });
-  const workflow = new PolicyWorkflow({ prisma, sandbox: { execute } });
+  const workflow = new PolicyWorkflow({
+    prisma,
+    sandbox: { execute },
+    supportsOwnedRerun: () => true,
+  });
   expect(
     await workflow.setDelegation(
       { ...actor, email: "", isDeploymentOwner: false },
@@ -356,6 +361,180 @@ describe.skipIf(!url)("fenced delegated roster launch in PostgreSQL", () => {
         },
       ),
   );
+  it.each(["valid", "infeasible", "failed", "invalid"] as const)(
+    "handles the entire card, watch and result without a model (%s)",
+    (outcome) =>
+      withFixture(
+        async ({
+          prisma,
+          workflow,
+          chat,
+          pendingReview,
+          message,
+          execute,
+          start,
+          attest,
+          judge,
+          observeAs,
+          changeCandidate,
+        }) => {
+          const row = await pendingReview();
+          const actor = { ...chat, email: "", isDeploymentOwner: false };
+          await message("Use the monthly inputs.");
+          const input = {
+            id: row.id,
+            digest: row.digest,
+            botId: chat.botId,
+            minutes: 60,
+            requestId: randomUUID(),
+            approve: { confirmed: true as const },
+          };
+          const approval = await workflow.prepareRosterRun(actor, input);
+          const { run } = await queueRosterCard(prisma, actor, input, approval);
+          const model = vi.fn(() => {
+            throw new Error("A button is not a model turn");
+          });
+          const prepare = vi.fn(
+            async ({ out, kind }: { out: string; kind: string }) =>
+              out + "/exports/" + kind + (kind === "roster_document" ? ".docx" : ".xlsx"),
+          );
+          const bytes = (file: string) => Buffer.from("synthetic draft: " + file.split("/").at(-1));
+          const verify = vi.fn<RosterDraftVerifier>(async (draft) => ({
+            schema: "rakazo/roster-draft-readback/v1",
+            kind: draft.kind,
+            binding: draft.binding,
+            reviewDigest: draft.reviewDigest,
+            solutionSha256: draft.solutionSha256,
+            sha256: createHash("sha256").update(bytes(draft.filePath)).digest("hex"),
+          }));
+          const deps = {
+            prisma,
+            sandbox: { execute, readFile: async (_computer: unknown, path: string) => bytes(path) },
+            events: createThreadEvents(prisma),
+            jobs: { enqueue: vi.fn() },
+            runtime: { describe: () => ({ id: "codex" }), run: model },
+            secrets: [],
+            rosterReruns: () => ({ start, attest }),
+            autoReview: { review: judge },
+            artifacts: { put: async () => ({ id: randomUUID(), hash: "" }), remove: vi.fn() },
+            prepareRosterDraft: Object.assign(prepare, { supportsReview: () => true }),
+            verifyRosterDraft: Object.assign(verify, { supportsReview: () => true }),
+          } as unknown as RunContext["deps"];
+          const executor = createRunExecutor(deps);
+          await executor.continueRun(run.id, "card-worker");
+          await executor.continueRun(run.id, "second-worker");
+          expect(start).toHaveBeenCalledOnce();
+          const routine = await prisma.routine.findFirstOrThrow({
+            where: { threadId: chat.threadId },
+          });
+          const at = new Date(Date.now() - 1000);
+          await prisma.routine.update({ where: { id: routine.id }, data: { nextRunAt: at } });
+          if (outcome === "valid" || outcome === "invalid") observeAs("completed");
+          if (outcome === "invalid") changeCandidate("missing-validation");
+          if (outcome === "infeasible") observeAs("completed", undefined, "proven_infeasible");
+          if (outcome === "failed") observeAs("failed", undefined, "technical_failure");
+          await wakeRoutine(deps, routine.id, at.toISOString());
+          const result = await prisma.run.findFirstOrThrow({ where: { routineId: routine.id } });
+          await executor.continueRun(result.id, "file-worker");
+          await executor.continueRun(result.id, "file-worker");
+          expect(model).not.toHaveBeenCalled();
+          expect(judge).not.toHaveBeenCalled();
+          expect(start).toHaveBeenCalledOnce();
+          expect(
+            await prisma.message.count({ where: { threadId: chat.threadId, role: "user" } }),
+          ).toBe(1);
+          expect(await prisma.artifact.count({ where: { runId: result.id } })).toBe(
+            outcome === "valid" ? 3 : 0,
+          );
+          expect(prepare).toHaveBeenCalledTimes(outcome === "valid" ? 3 : 0);
+          expect(verify).toHaveBeenCalledTimes(outcome === "valid" ? 3 : 0);
+          expect(await workflow.get(actor, row.id)).toMatchObject({
+            runPhase:
+              outcome === "valid"
+                ? "delivered"
+                : outcome === "infeasible"
+                  ? "infeasible"
+                  : "attention",
+          });
+        },
+      ),
+  );
+
+  it.each(["normal", "superseded", "no-renderer"] as const)(
+    "launches from the card without appending a user message (%s)",
+    (scenario) =>
+      withFixture(
+        async ({
+          prisma,
+          workflow,
+          chat,
+          pendingReview,
+          message,
+          execute,
+          start,
+          attest,
+          judge,
+        }) => {
+          const row = await pendingReview();
+          const actor = { ...chat, email: "", isDeploymentOwner: false };
+          const anchor = await message("Prepare the monthly roster.");
+          const input = {
+            id: row.id,
+            digest: row.digest,
+            botId: chat.botId,
+            minutes: 25,
+            requestId: randomUUID(),
+            approve: { confirmed: true as const },
+          };
+          const approval = await workflow.prepareRosterRun(actor, input);
+          const queue = () => queueRosterCard(prisma, actor, input, approval);
+          const [first, second] = await Promise.all([queue(), queue()]);
+          expect(first.run.id).toBe(second.run.id);
+          expect(first.replay).not.toBe(second.replay);
+          const run = await prisma.run.update({
+            where: { id: first.run.id },
+            data: {
+              status: "running",
+              leaseOwner: "card-worker",
+              leaseFence: 1,
+              leaseExpiresAt: new Date(Date.now() + 60000),
+            },
+          });
+          expect(run.sourceMessageId).toBe(anchor.id);
+          expect(await prisma.message.count({ where: { threadId: chat.threadId } })).toBe(1);
+          const deps = {
+            prisma,
+            sandbox: { execute },
+            jobs: { enqueue: vi.fn() },
+            events: { append: vi.fn() },
+            rosterReruns: () => ({ start, attest }),
+            verifyRosterDraft: Object.assign(vi.fn(), { supportsReview: () => true }),
+            prepareRosterDraft:
+              scenario === "no-renderer"
+                ? undefined
+                : Object.assign(vi.fn(), { supportsReview: () => true }),
+            autoReview: { review: judge },
+          } as unknown as RunContext["deps"];
+          if (scenario === "superseded") await message("Wait for my edits.");
+          const attempt = () => launchOwnedCardRerun(deps, run, "card-worker", 1);
+          const expected =
+            scenario === "normal"
+              ? "watching"
+              : scenario === "superseded"
+                ? "not_current"
+                : "runtime_unavailable";
+          expect((await attempt()).status).toBe(expected);
+          expect((await attempt()).status).toBe(expected);
+          expect(start).toHaveBeenCalledTimes(scenario === "normal" ? 1 : 0);
+          expect(judge).not.toHaveBeenCalled();
+          if (scenario === "normal") {
+            expect(start.mock.calls[0]?.[0].seconds).toBe(1500);
+            expect(await workflow.get(actor, row.id)).toMatchObject({ runPhase: "monitoring" });
+          }
+        },
+      ),
+  );
+
   it.each(["current", "forged", "newer", "missing-host"] as const)(
     "uses the shared native launch for a browser-confirmed one-off (%s)",
     (scenario) =>
@@ -916,7 +1095,7 @@ describe.skipIf(!url)("fenced delegated roster launch in PostgreSQL", () => {
             },
           },
           source: { ownerStartedRun: true },
-          state: {},
+          state: { reply: {} },
           trust: { receivedOutsideMessage: async () => false },
           context: { signal: new AbortController().signal },
           tools: { offered },
@@ -1076,7 +1255,8 @@ describe.skipIf(!url)("fenced delegated roster launch in PostgreSQL", () => {
           include: { task: true },
         });
         expect(followups).toHaveLength(1);
-        expect(followups[0]!.task?.prompt).toContain("call_list_draft");
+        expect(followups[0]!.clientNonce).toBe("roster-result:" + bound.id);
+        expect(followups[0]!.task?.prompt).not.toContain("attach_file");
         expect(followups[0]!.task?.prompt).not.toContain("Untrusted prompt");
         expect(
           await prisma.agentWorkbenchRecord.findUnique({ where: { id: bound.id } }),

@@ -159,7 +159,7 @@ export function runtimeFailure(error) {
 }
 
 const MANUAL_TIMING =
-  "Use a saved limit only when this turn carries a fresh server-authorized rerun. Otherwise offer Run again if available or ask for a missing limit.";
+  "Use a saved limit only for a fresh server-authorized rerun. Never ask for a routine duration. If one-off permission is needed, propose one bounded limit and offer Run again if available. Do not launch without permission.";
 const MANUAL_ROSTER_LAUNCH =
   "Use rost job start --background for canonical models and one token-free completion watch; only completion, failure or required attention wakes the model.";
 export const TASK_EXECUTION_GUIDANCE = `Task ownership
@@ -187,7 +187,7 @@ export function scopedTaskGuidance(tools, workspace, readOnly = false) {
         .replace(
           MANUAL_TIMING,
           delegated
-            ? "Use list_reruns before asking about time. If permission is missing, offer the current run control once."
+            ? "Use list_reruns to choose a bounded duration without asking. If permission is missing, offer the current run control once. Approval and launch are handled by the host; never echo the action as a chat request."
             : MANUAL_TIMING,
         )
     : `Task ownership

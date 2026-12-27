@@ -811,6 +811,12 @@ export const Transcript = memo(function Transcript({
                         isPageSuperseded={pageView.isSuperseded}
                         canAnswer={answerableAskIds.has(message.id)}
                         decisionDisplay={decisions.display.get(message.id)}
+                        rosterRunning={
+                          message.blocks.some((b) => b.kind === "policy_approval") &&
+                          !decisions.display.has(message.id)
+                            ? running
+                            : undefined
+                        }
                         canDismiss={dismissableAskIds.has(message.id)}
                         onOpenBot={onOpenBot}
                         onOpenPeerMessages={onOpenPeerMessages}

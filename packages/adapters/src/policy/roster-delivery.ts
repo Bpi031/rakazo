@@ -370,6 +370,16 @@ export async function readRosterDelivery(
     if (latest.id !== resume.messageId || latest.digest !== resume.messageDigest) return;
     return target;
   }
+  if (intent.cardAnchorDigest) {
+    const digest = teamDigest(latest.blocks);
+    if (
+      latest.id !== intent.sourceMessageId ||
+      digest !== intent.cardAnchorDigest ||
+      teamDigest(digest) !== claim.saved.sourceTextDigest
+    )
+      return;
+    return target;
+  }
   if (
     latest.id !== intent.sourceMessageId ||
     latest.source.replyToMessageId ||

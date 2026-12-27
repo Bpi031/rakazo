@@ -1,13 +1,11 @@
 import { DEFAULT_CONTEXT_STRATEGY } from "@rakazo/adapter-kit";
-import { isOwnedTimedRosterRun, queuedProtectedInputAnswer } from "@rakazo/core";
+import { isOwnedTimedRosterRun, isTimedRosterRun, queuedProtectedInputAnswer } from "@rakazo/core";
 import type { ThreadEvents } from "@rakazo/db";
 import { retryWhileDatabaseUnavailable } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
 import { createBrowserProvider } from "../../browser/browser-provider-factory.js";
 import { createMediaGenerationProvider } from "../../media/media-generation-factory.js";
 import { createPaidServiceProvider } from "../../payments/paid-services-factory.js";
-import { PolicyWorkflow } from "../../policy/policy-workflow.js";
-import { needsTimedRunCheck } from "../../policy/solve-memory.js";
 import { promptTaskCallback } from "../../tasks/task-callbacks.js";
 import { teamMessagingEnabled } from "../../teams/team-policy.js";
 import { memberScope, TeamMembershipError } from "../../teams/team-storage.js";
@@ -141,40 +139,29 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
         hold.dispatchHandedOff = Boolean(onRunStarted);
         if (hold.setupFailure) throw hold.setupFailure.error;
         // Never send delivery-only recovery through an ordinary agent turn.
-        if (await ownedDraftDeliveryRoute(hold.deps, run)) {
-          await continueRosterDelivery(hold);
+        const delivery = await ownedDraftDeliveryRoute(hold.deps, run);
+        if (delivery) {
+          await continueRosterDelivery(hold, delivery);
           return;
         }
         if (isOwnedTimedRosterRun(run)) {
           await continueOwnedRosterCard(hold);
           return;
         }
-        if (needsTimedRunCheck(run)) {
-          const computer =
-            hold.deps.hasOwnedRosterBoundary &&
-            (await hold.deps.prisma.bot.findFirst({
-              where: { id: run.botId, spaceId: run.spaceId, userId: run.userId },
-              select: { computerId: true },
-            }));
-          const fenced =
-            computer?.computerId &&
-            hold.deps.hasOwnedRosterBoundary?.({
-              spaceId: run.spaceId,
-              userId: run.userId,
-              botId: run.botId,
-              computerId: computer.computerId,
-            });
-          const ok = !fenced && (await new PolicyWorkflow(hold.deps).verifyQueuedRun(run));
-          if (!ok) {
-            await failRunBeforeTurn(
-              hold.deps,
-              run,
-              "",
-              { attemptId: hold.attempt.id, workerId, fence: hold.fence },
-              "Roster request stopped. Check newer messages, the current policy and any existing job before retrying.",
-            );
-            return;
-          }
+        // Never fall through to model assembly for an obsolete queued card or an
+        // unrecognized completion. Neither is permission to start another job.
+        if (
+          isTimedRosterRun(run) ||
+          (run.trigger === "routine" && run.clientNonce?.startsWith("roster-result:"))
+        ) {
+          await failRunBeforeTurn(
+            hold.deps,
+            run,
+            "",
+            { attemptId: hold.attempt.id, workerId, fence: hold.fence },
+            "Check the existing roster job and its review. No new solve was started.",
+          );
+          return;
         }
         const turn = await assembleRunTurn(services, hold);
         if (!turn) return;
