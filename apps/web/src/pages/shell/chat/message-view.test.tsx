@@ -87,6 +87,50 @@ it("folds only whole inline checksums and preserves their exact values on demand
   expect(source?.textContent).toBe(value);
 });
 
+it("shortens plain references in roster prose without editing the message, code or links", () => {
+  const digest = "a7".repeat(32);
+  const path = "workspace/jan/policy.rost:909";
+  const text = [
+    "Use **workspace/jan/policy.rost:909** and /home/rakazo/workspace/jan/Ward.xlsx.",
+    "",
+    "- See " + path + ", then ./workspace/jan/draft.docx.",
+    "- 未批准（workspace/排班/一月.rost:23）。",
+    "- SHA-256: " + digest,
+    "",
+    "[**workspace/jan/attachment.xlsx**](https://example.org/workspace/source.xlsx)",
+    "",
+    "`rost check workspace/jan/policy.rost`",
+    "",
+    "    rost check workspace/jan/policy.rost",
+  ].join("\n");
+  const blocks = [{ kind: "text" as const, text }];
+  const roster = { peerBot: () => ({ color: "orange", profile: "roster" as const }) };
+  renderView("bot", blocks, roster);
+  expect(container.textContent).toContain("Use policy.rost and Ward.xlsx.");
+  expect(container.textContent).toContain("See policy.rost, then draft.docx.");
+  expect(container.textContent).toContain("未批准（一月.rost）。");
+  expect(container.textContent).not.toContain(digest);
+  expect(container.textContent).toContain("workspace/jan/attachment.xlsx");
+  expect(container.querySelector("a button, pre button")).toBeNull();
+  expect(container.textContent?.match(/rost check workspace\/jan\/policy\.rost/g)).toHaveLength(2);
+  const first = container.querySelector<HTMLButtonElement>("strong button");
+  expect(first?.title).toBe(path);
+  act(() => first?.click());
+  expect(first?.textContent).toBe(path);
+  expect(container.querySelector("li button")?.textContent).toBe("policy.rost");
+  expect(blocks[0]?.text).toBe(text);
+  renderView("bot", blocks, { peerBot: () => ({ color: "orange", profile: "general" }) });
+  expect(container.textContent).toContain(digest);
+  expect(container.querySelector("strong")?.textContent).toBe(path);
+});
+
+it("leaves ambiguous path fragments alone in streaming roster updates", () => {
+  const text =
+    "See workspace/draft.rost/notes, id=" + "a".repeat(64) + " and workspace/file.xlsx?mode=read.";
+  renderView("bot", [{ kind: "progress", text }], { hasPolicyHistory: true });
+  expect(container.textContent).toContain(text);
+});
+
 it("keeps roster explanations readable and reveals the exact source on request", () => {
   const path = "workspace/jan2027/revisions/month.rost:909";
   const text = `**Minimum**: \`>= 1\` \`Cardiac\` doctor on \`Round\` (\`${path}\`).`;

@@ -579,21 +579,21 @@ async function currentReview(ctx: RunContext, id: string, jobOut?: string) {
 
 function jobSummary(evidence?: string) {
   if (evidence === "validated")
-    return "**Roster validated.** The saved candidate passed independent checks against the reviewed rules.";
+    return "**Roster validated.** The saved draft passed an independent check against the reviewed rules.";
   if (evidence === "applied")
-    return "**Policy applied.** The job used this revision. A validated roster has not been confirmed.";
-  return "**Job not verified.** No current evidence links a checked result to this revision.";
+    return "**Revised rules used.** Roster validation has not been confirmed.";
+  return "**Run not verified.** Rakazo could not confirm that this run used the reviewed rules.";
 }
 
 export async function ruleTurnSummary(ctx: RunContext) {
   const edit = ctx.state.ruleTurn;
   if (ctx.state.handedOff) return;
   if (edit?.intent === "notes" && edit.recorded)
-    return "**Note saved.** No current policy change was verified.";
+    return "**Note saved.** A change to the roster rules has not been verified.";
   const watched = ctx.state.reviewJob;
   if (edit?.intent !== "edit") {
     if (edit?.storageRefused && !watched)
-      return "**Not saved.** Scheduling rules need a checked Rost policy. No policy change was verified.";
+      return "**Rule not saved.** The change needs to be made and checked in the roster policy, not in notes.";
     if (!watched) return;
     if (watched === "unverified") return jobSummary();
     return jobSummary((await currentReview(ctx, watched.id, watched.jobOut))?.revisionEvidence);
@@ -611,15 +611,14 @@ export async function ruleTurnSummary(ctx: RunContext) {
       if (edit.task?.evidence?.review !== live.id) {
         edit.draft = true;
         await saveTask(ctx, "draft");
-        return "**Policy draft checked.** The manager's rule change has not been linked to that revision.";
+        return "**Draft checked.** Rakazo could not confirm that this draft covers your requested change.";
       }
       await saveTask(ctx, live.status === "approved" ? "approved" : "checked");
       if (jobOut && live.status !== "pending") return jobSummary(live.revisionEvidence);
-      if (live.status === "approved")
-        return "**Policy checked and approved.** The exact revision matches the saved decision.";
+      if (live.status === "approved") return "**Policy checked and approved.**";
       return live.status === "pending"
         ? "**Policy checked.** The revised rules are ready for owner review."
-        : "**Policy checked.** The revised rules passed source and controlled-language checks. This is not approval to run.";
+        : "**Policy checked.** This does not authorize a roster run.";
     }
   }
   if (edit.task?.evidence) {
@@ -629,11 +628,11 @@ export async function ruleTurnSummary(ctx: RunContext) {
       new PolicyWorkflow(ctx.deps).ruleTaskEvidence(ctx.run, evidence.review, evidence.ruleIds),
     );
     if (live?.month === evidence.month && live.fingerprint === evidence.fingerprint)
-      return "**Linked to a checked policy revision.** Approval and run authorization are separate.";
+      return "**Request linked to a checked draft.** This does not approve the policy or authorize a run.";
     edit.task = { ...edit.task, evidence: undefined };
     edit.draft = true;
     await saveTask(ctx, "draft");
-    return "**Policy task still open.** Its linked review could not be reverified.";
+    return "**Rule change still open.** Rakazo could not confirm that the earlier review still applies.";
   }
   if (edit.task?.target === "ward_allocation" || edit.task?.target === "export") {
     await saveTask(
@@ -641,18 +640,17 @@ export async function ruleTurnSummary(ctx: RunContext) {
       edit.task.waitingInputs ? "scheduled" : edit.recorded ? "recorded" : "requested",
     );
     return edit.task.target === "ward_allocation"
-      ? "**Change still open.** No executable ward allocation rule was verified in Rost."
-      : "**Change still open.** The export logic still needs verification.";
+      ? "**Change still open.** Rakazo could not verify the change in the ward assignment rules."
+      : "**Change still open.** The file export still needs to be checked.";
   }
   if (edit.task?.waitingInputs || edit.task?.from) {
     await saveTask(ctx, "scheduled");
     const from = edit.task.from ? ` for ${edit.task.from}` : "";
-    return `**Policy change queued${from}.** No executable change has been verified.`;
+    return `**Policy change queued${from}.** The change still needs to be checked in the roster rules.`;
   }
   await saveTask(ctx, edit.draft ? "draft" : edit.recorded ? "recorded" : "requested");
-  if (edit.draft)
-    return "**Draft only.** The policy change still needs a current, verified rule review.";
+  if (edit.draft) return "**Draft only.** The latest rule changes still need to be checked.";
   if (edit.recorded)
-    return "**Recorded only.** Notes were saved, but no revised roster policy was verified. The rule change is still open.";
-  return "**Rule change still open.** No checked policy revision was recorded.";
+    return "**Recorded only.** The note was saved, but the rule change is still open.";
+  return "**Rule change still open.** No checked version of the new rules is on record.";
 }

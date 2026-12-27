@@ -177,7 +177,7 @@ it.each([
   ).toBe(true);
   expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-02", "a".repeat(64))).toBe(true);
   expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-01", "a".repeat(64))).toBe(false);
-  expect(await ruleTurnSummary(ctx)).toContain("No executable change has been verified");
+  expect(await ruleTurnSummary(ctx)).toContain("still needs to be checked in the roster rules");
 });
 it("resumes only one verified pending task on this checkpoint branch", async () => {
   const { ctx, findMany, upsert } = fixture();
@@ -345,7 +345,9 @@ it("reminds the agent of missing review after a draft, even when tools were repl
     .spyOn(PolicyWorkflow.prototype, "turnStatus")
     .mockImplementation(vi.fn().mockResolvedValue(checked));
   await trackRuleResult(ctx, edit, "policy_workflow", review, checked);
-  expect(await ruleTurnSummary(ctx)).toContain("has not been linked");
+  expect(await ruleTurnSummary(ctx)).toContain(
+    "could not confirm that this draft covers your requested change",
+  );
   expect(verify).toHaveBeenCalledOnce();
 });
 it("does not attribute another rule set's replay to this turn", async () => {
@@ -413,7 +415,7 @@ it("rechecks a stored job reference instead of caching its validation result", a
     .mockResolvedValueOnce({ ...checked, status: "stale" });
   vi.spyOn(PolicyWorkflow.prototype, "turnStatus").mockImplementation(results);
   expect(await ruleTurnSummary(ctx)).toContain("has not been confirmed");
-  expect(await ruleTurnSummary(ctx)).toContain("Job not verified");
+  expect(await ruleTurnSummary(ctx)).toContain("Run not verified");
 });
 it("does not accept a rule change from a notes-only turn", async () => {
   const { ctx } = fixture();
@@ -475,7 +477,9 @@ it("does not misroute a paired-ward rule or allow its scope to be relabeled", as
     }),
   ).toMatchObject({ status: "scope_conflict" });
   await trackRuleResult(ctx, ctx.state.ruleTurn, "remember", {}, { ok: true });
-  expect(await ruleTurnSummary(ctx)).toContain("executable ward allocation");
+  expect(await ruleTurnSummary(ctx)).toContain(
+    "could not verify the change in the ward assignment rules",
+  );
   findMany.mockResolvedValue([upsert.mock.lastCall![0].create]);
   expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-02", "a".repeat(64))).toBe(false);
   expect(await claimRuleCorrection(ctx)).toBe(false);
@@ -491,7 +495,9 @@ it("keeps a declarative ward exception open until its own model can be verified"
   expect(blocksRuleStorage(edit, "write_file", { path: "workspace/draft.md" })).toBe(true);
   edit.storageRefused = true;
   expect(await claimRuleCorrection(ctx)).toBe(false);
-  expect(await ruleTurnSummary(ctx)).toContain("No executable ward allocation");
+  expect(await ruleTurnSummary(ctx)).toContain(
+    "could not verify the change in the ward assignment rules",
+  );
   findMany.mockResolvedValue([upsert.mock.lastCall![0].create]);
   ctx.state.ruleTurn = undefined;
   expect(await beginRuleTurn(ctx, "later", "Prepare the ward assignments")).toContain(

@@ -702,7 +702,51 @@ function RosterReference({ value, label }: { value: string; label: string }) {
   );
 }
 
+// Only match standalone tokens in prose, not URL fragments, key-value pairs or
+// an arbitrary leading portion of a path. Inline code handles paths with spaces.
+const plainReference =
+  /(?<=^|[\s("'\u201c\u2018\uff08\uff1a])(?:(?:(?:\.\/)?(?:workspace|rost-reviewed-jobs)\/|\/home\/rakazo\/)[\p{L}\p{M}\p{N}_.~/-]+\.[a-zA-Z0-9]{1,12}(?::\d+(?::\d+)?)?|[a-fA-F0-9]{64})(?=$|[\s)"'\u201d\u2019\uff09\uff0c\u3002\uff1a\u3001]|[.,;!?:](?=$|\s))/gu;
+
+function rosterText(child: ReactNode) {
+  if (typeof child !== "string") return child;
+  const parts: ReactNode[] = [];
+  let from = 0;
+  for (const match of child.matchAll(plainReference)) {
+    const value = match[0];
+    const label = rosterReferenceLabel(value);
+    if (!label) continue;
+    parts.push(
+      child.slice(from, match.index),
+      <RosterReference key={match.index + value} value={value} label={label} />,
+    );
+    from = match.index + value.length;
+  }
+  return from ? [...parts, child.slice(from)] : child;
+}
+
+function proseElement(Tag: "p" | "li" | "strong" | "em") {
+  return function MarkdownProse({
+    node: _node,
+    children,
+    ...props
+  }: React.HTMLAttributes<HTMLElement> & { node?: MarkdownHast }) {
+    const { rosterReply } = useContext(InlineChipsContext);
+    const verbatim = useContext(VerbatimContext);
+    const content =
+      rosterReply && !verbatim
+        ? Array.isArray(children)
+          ? children.map(rosterText)
+          : rosterText(children)
+        : children;
+    return <Tag {...props}>{content}</Tag>;
+  };
+}
+
 const components: Components = {
+  p: proseElement("p"),
+  li: proseElement("li"),
+  strong: proseElement("strong"),
+  em: proseElement("em"),
   a(props) {
     return (
       <VerbatimContext.Provider value={true}>
