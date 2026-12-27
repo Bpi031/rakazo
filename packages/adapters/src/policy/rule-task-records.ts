@@ -4,6 +4,7 @@ import { teamDigest } from "../teams/team-policy.js";
 import { reviewedRuleFingerprint } from "./rule-delta.js";
 
 export const ruleTaskKind = "roster_rule_task";
+export const ruleRevisionLimit = 24;
 export const ruleMonth = z.string().regex(/^20\d\d-(?:0[1-9]|1[0-2])$/);
 export const reviewId = z.string().regex(/^[a-f0-9]{64}$/);
 export const ruleIds = z
@@ -35,7 +36,7 @@ export const taskPayload = z
     from: ruleMonth.optional(),
     through: ruleMonth.optional(),
     waitingInputs: z.boolean().optional(),
-    revisions: z.array(z.string()).max(24).optional(),
+    revisions: z.array(z.string()).max(ruleRevisionLimit).optional(),
     evidence: taskEvidence.optional(),
     earlierEvidence: z.array(taskEvidence).max(35).optional(),
   })
@@ -142,12 +143,16 @@ export async function readRuleTasks(prisma: RuleTaskStore, run: TaskRun, replayM
       if (task.status === "withdrawn") continue;
       const { payload } = task;
       if (payload.earlierEvidence)
-        payload.earlierEvidence = payload.earlierEvidence.filter((proof) =>
-          usable.has(proof.review),
+        payload.earlierEvidence = payload.earlierEvidence.filter(
+          (proof) => usable.has(proof.review) && proof.month !== payload.evidence?.month,
         );
       if (
         (payload.review && !usable.has(payload.review)) ||
-        (payload.evidence && !usable.has(payload.evidence.review))
+        // Older writers could keep a superseded proof on a draft. A live
+        // review by itself cannot close a new or differently linked task.
+        (payload.evidence &&
+          (payload.review !== payload.evidence.review ||
+            (task.status !== "checked" && task.status !== "approved")))
       ) {
         payload.review = null;
         delete payload.evidence;

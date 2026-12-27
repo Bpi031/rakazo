@@ -96,6 +96,9 @@ export interface RuleTurn {
   storageRefused?: boolean;
   draft?: boolean;
   task?: Partial<RuleTaskPayload>;
+  // The exact persisted row this turn saw, not its effective status after review.
+  storedTask?: { digest: string; status: string };
+  taskChanged?: boolean;
   caseMonth?: string;
   review?: {
     id: string;

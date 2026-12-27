@@ -24,7 +24,13 @@ afterEach(() => {
 
 function fixture() {
   const findMany = vi.fn().mockResolvedValue([]);
-  const upsert = vi.fn();
+  const persist = vi.fn().mockResolvedValue({ count: 1 });
+  const agentWorkbenchRecord = {
+    findMany,
+    createMany: ({ data }: { data: object[] }) => persist(data[0]),
+    updateMany: ({ where, data }: { where: object; data: object }) =>
+      persist({ ...where, ...data }),
+  };
   const ctx = {
     state: { approval: {} },
     bot: { profile: "roster", userId: "owner" },
@@ -41,9 +47,9 @@ function fixture() {
       checkpointGeneration: 1,
       trigger: "user",
     },
-    deps: { prisma: { agentWorkbenchRecord: { findMany, upsert } } },
+    deps: { prisma: { agentWorkbenchRecord } },
   } as unknown as RunContext;
-  return { ctx, findMany, upsert };
+  return { ctx, findMany, persist };
 }
 it("uses the single-turn ceiling only for the original private roster message", async () => {
   const { ctx } = fixture();
@@ -61,7 +67,7 @@ it("uses the single-turn ceiling only for the original private roster message", 
   expect(grant).toHaveBeenCalledTimes(2);
 });
 it("leaves the work open when the agent writes only Markdown and memory", async () => {
-  const { ctx, upsert } = fixture();
+  const { ctx, persist } = fixture();
   await beginRuleTurn(
     ctx,
     "message",
@@ -77,25 +83,23 @@ it("leaves the work open when the agent writes only Markdown and memory", async 
   expect(noteRuleTool(edit, "remember", { ok: true })).toBe(true);
   await recordRuleNote(ctx);
   expect(await ruleTurnSummary(ctx)).toContain("Recorded only");
-  expect(upsert).toHaveBeenLastCalledWith(
+  expect(persist).toHaveBeenLastCalledWith(
     expect.objectContaining({
-      create: expect.objectContaining({
-        status: "recorded",
-        userId: "owner",
-        spaceId: "space",
-        botId: "bot",
-        runId: "run",
-        payload: expect.objectContaining({
-          messageId: "message",
-          review: null,
-        }),
+      status: "recorded",
+      userId: "owner",
+      spaceId: "space",
+      botId: "bot",
+      payload: expect.objectContaining({
+        messageId: "message",
+        review: null,
       }),
     }),
   );
-  expect(JSON.stringify(upsert.mock.calls)).not.toContain("weekend G");
+  expect(persist.mock.calls[0]?.[0]).toMatchObject({ runId: "run" });
+  expect(JSON.stringify(persist.mock.calls)).not.toContain("weekend G");
 });
 it("lets the model plan a declarative senior-round change and link a later scope message", async () => {
-  const { ctx, upsert, findMany } = fixture();
+  const { ctx, persist, findMany } = fixture();
   await beginRuleTurn(
     ctx,
     "senior-rounds",
@@ -110,7 +114,7 @@ it("lets the model plan a declarative senior-round change and link a later scope
   };
   const task = await handleRuleTask(ctx, plan);
   expect(task).toMatchObject({ status: "open" });
-  const saved = upsert.mock.lastCall![0].create;
+  const saved = persist.mock.lastCall![0];
   findMany.mockResolvedValue([saved]);
   expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-01", "a".repeat(64))).toBe(true);
 
@@ -134,9 +138,9 @@ it("lets the model plan a declarative senior-round change and link a later scope
 });
 
 it("blocks an unresolved task even before the model has identified its executable target", async () => {
-  const { ctx, upsert, findMany } = fixture();
+  const { ctx, persist, findMany } = fixture();
   await beginRuleTurn(ctx, "new-rule", "Add a standby rule.");
-  findMany.mockResolvedValue([upsert.mock.lastCall![0].create]);
+  findMany.mockResolvedValue([persist.mock.lastCall![0]]);
   expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-01", "a".repeat(64))).toBe(true);
   findMany.mockResolvedValue([]);
   expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-01", "a".repeat(64))).toBe(false);
@@ -147,7 +151,7 @@ it.each([
   ["GPT via managed Codex", "codex"],
   ["Claude Code via Pi", "pi"],
 ])("replays a future TKO-style rule through the %s host tool surface", async (_, runtime) => {
-  const { ctx, upsert, findMany } = fixture();
+  const { ctx, persist, findMany } = fixture();
   Object.assign(ctx, { trust: { receivedOutsideMessage: async () => false } });
   ctx.tools.offered = managedTools({
     runtime,
@@ -169,7 +173,7 @@ it.each([
   await expect(managedToolHandlers.roster_rule_tasks!(ctx, planCall)).resolves.toMatchObject({
     status: "scheduled",
   });
-  const saved = upsert.mock.lastCall![0].create;
+  const saved = persist.mock.lastCall![0];
   findMany.mockResolvedValue([saved]);
   expect(
     blocksRuleStorage(ctx.state.ruleTurn, "write_file", {
@@ -181,9 +185,9 @@ it.each([
   expect(await ruleTurnSummary(ctx)).toContain("still needs to be checked in the roster rules");
 });
 it("resumes only one verified pending task on this checkpoint branch", async () => {
-  const { ctx, findMany, upsert } = fixture();
+  const { ctx, findMany, persist } = fixture();
   await beginRuleTurn(ctx, "first", "Please add a weekend G constraint.");
-  const task = upsert.mock.calls[0]?.[0].create;
+  const task = persist.mock.calls[0]?.[0];
   expect(task).toBeDefined();
   findMany.mockResolvedValue([task]);
   ctx.state.ruleTurn = undefined;
@@ -272,12 +276,12 @@ it("excludes general, member, routine and disabled-tool turns", async () => {
       c.tools.offered = [];
     },
   ]) {
-    const { ctx, findMany, upsert } = fixture();
+    const { ctx, findMany, persist } = fixture();
     modify(ctx);
     await beginRuleTurn(ctx, "message", "Add a hard rule");
     expect(ctx.state.ruleTurn).toBeUndefined();
     expect(findMany).not.toHaveBeenCalled();
-    expect(upsert).not.toHaveBeenCalled();
+    expect(persist).not.toHaveBeenCalled();
   }
 });
 it("separates month-only edits from future notes, explanations and export layout", () => {
@@ -371,24 +375,24 @@ it("rejects a replayed approval when the draft is no longer current", async () =
   expect(await ruleTurnSummary(ctx)).toContain("Draft only");
 });
 it("replaces the previous month range and ignores duplicate steering messages", async () => {
-  const { ctx, upsert } = fixture();
+  const { ctx, persist } = fixture();
   await beginRuleTurn(ctx, "first", "Add a standby rule for January 2027 only.");
   await beginRuleTurn(ctx, "next", "Change the standby rule from February 2027 onward.");
   expect(ctx.state.ruleTurn?.task?.from).toBe("2027-02");
   expect(ctx.state.ruleTurn?.task?.through).toBeUndefined();
   await beginRuleTurn(ctx, "limit", "This month only");
-  expect(upsert.mock.lastCall![0].create.payload).toMatchObject({
+  expect(persist.mock.lastCall![0].payload).toMatchObject({
     messageId: "first",
     from: "2027-02",
     through: "2027-02",
     revisions: ["next", "limit"],
   });
   await beginRuleTurn(ctx, "next", "Change the standby rule from February 2027 onward.");
-  expect(upsert).toHaveBeenCalledTimes(3);
+  expect(persist).toHaveBeenCalledTimes(3);
 });
 
 it("does not apply a completed approval check to a correction made while waiting", async () => {
-  const { ctx, upsert } = fixture();
+  const { ctx, persist } = fixture();
   await beginRuleTurn(ctx, "first", "Change the minimum staff rule from January 2027 onward");
   await trackRuleResult(ctx, ctx.state.ruleTurn, "policy_workflow", review, checked);
   ctx.state.ruleTurn!.task!.evidence = {
@@ -404,7 +408,7 @@ it("does not apply a completed approval check to a correction made while waiting
     }),
   );
   expect(await ruleTurnSummary(ctx)).toContain("still open");
-  expect(upsert.mock.lastCall![0].create).toMatchObject({
+  expect(persist.mock.lastCall![0]).toMatchObject({
     status: "draft",
     payload: {
       from: "2027-01",
@@ -413,11 +417,11 @@ it("does not apply a completed approval check to a correction made while waiting
       revisions: ["limit"],
     },
   });
-  expect(upsert.mock.lastCall![0].create.payload.evidence).toBeUndefined();
+  expect(persist.mock.lastCall![0].payload.evidence).toBeUndefined();
 });
 
 it("keeps a rejected rule open even when a replayed approval had earlier job evidence", async () => {
-  const { ctx, upsert } = fixture();
+  const { ctx, persist } = fixture();
   await beginRuleTurn(ctx, "message", "Change the weekend B quota");
   await trackRuleResult(ctx, ctx.state.ruleTurn, "policy_workflow", review, checked);
   ctx.state.ruleTurn!.task!.evidence = {
@@ -431,11 +435,11 @@ it("keeps a rejected rule open even when a replayed approval had earlier job evi
     vi.fn().mockResolvedValue({ ...checked, status: "rejected" }),
   );
   expect(await ruleTurnSummary(ctx)).toContain("Revision rejected");
-  expect(upsert.mock.lastCall![0].create).toMatchObject({
+  expect(persist.mock.lastCall![0]).toMatchObject({
     status: "draft",
     payload: { review: null },
   });
-  expect(upsert.mock.lastCall![0].create.payload.evidence).toBeUndefined();
+  expect(persist.mock.lastCall![0].payload.evidence).toBeUndefined();
 });
 
 it("reports a matching job even during a rule edit, never a different review", async () => {
@@ -507,10 +511,10 @@ const sundayRule =
   "Add a high weight tier 1 soft rule <= 2 sunday rounds for all doctors if possible, starting from Feb 2027";
 
 it("queues the TKO Sunday rule from February onward and retrieves both dates' applicable tasks", async () => {
-  const { ctx, upsert, findMany } = fixture();
+  const { ctx, persist, findMany } = fixture();
   await beginRuleTurn(ctx, "feb", sundayRule);
   expect(await ruleTurnSummary(ctx)).toContain("queued for 2027-02");
-  const february = upsert.mock.lastCall![0].create;
+  const february = persist.mock.lastCall![0];
   expect(february.payload).toMatchObject({
     target: "monthly_roster",
     from: "2027-02",
@@ -518,7 +522,7 @@ it("queues the TKO Sunday rule from February onward and retrieves both dates' ap
   expect(february.payload.through).toBeUndefined();
   ctx.state.ruleTurn = undefined;
   await beginRuleTurn(ctx, "second", "Add a standby rule for February 2027 only.");
-  const second = upsert.mock.lastCall![0].create;
+  const second = persist.mock.lastCall![0];
   findMany.mockResolvedValue([february, second]);
   ctx.state.ruleTurn = undefined;
   expect(
@@ -531,7 +535,7 @@ it("queues the TKO Sunday rule from February onward and retrieves both dates' ap
 });
 
 it("does not misroute a paired-ward rule or allow its scope to be relabeled", async () => {
-  const { ctx, findMany, upsert } = fixture();
+  const { ctx, findMany, persist } = fixture();
   await beginRuleTurn(
     ctx,
     "ward",
@@ -549,13 +553,13 @@ it("does not misroute a paired-ward rule or allow its scope to be relabeled", as
   expect(await ruleTurnSummary(ctx)).toContain(
     "could not verify the change in the ward assignment rules",
   );
-  findMany.mockResolvedValue([upsert.mock.lastCall![0].create]);
+  findMany.mockResolvedValue([persist.mock.lastCall![0]]);
   expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-02", "a".repeat(64))).toBe(false);
   expect(await claimRuleCorrection(ctx)).toBe(false);
 });
 
 it("keeps a declarative ward exception open until its own model can be verified", async () => {
-  const { ctx, upsert, findMany } = fixture();
+  const { ctx, persist, findMany } = fixture();
   const text =
     "The original portion rule has one exception when the senior works Saturday and covers the junior's subspecialty beds.";
   await beginRuleTurn(ctx, "exception", text);
@@ -567,7 +571,7 @@ it("keeps a declarative ward exception open until its own model can be verified"
   expect(await ruleTurnSummary(ctx)).toContain(
     "could not verify the change in the ward assignment rules",
   );
-  findMany.mockResolvedValue([upsert.mock.lastCall![0].create]);
+  findMany.mockResolvedValue([persist.mock.lastCall![0]]);
   ctx.state.ruleTurn = undefined;
   expect(await beginRuleTurn(ctx, "later", "Prepare the ward assignments")).toContain(
     "Open rule tasks: 1",
@@ -636,14 +640,14 @@ it("filters old rule-book pointers without removing unrelated preferences", () =
 });
 
 it("tracks legacy owner changes without enabling delegated compute or changing the profile", async () => {
-  const { ctx, upsert } = fixture();
+  const { ctx, persist } = fixture();
   expect(usesRosterStorage(ctx)).toBe(true);
   ctx.bot.profile = null;
   Object.assign(ctx.bot, { computer: { scope: "dedicated" } });
   expect(usesRosterStorage(ctx)).toBe(true);
   await beginRuleTurn(ctx, "old", "rerun");
   expect(ctx.state.ruleTurn).toBeUndefined();
-  expect(upsert).not.toHaveBeenCalled();
+  expect(persist).not.toHaveBeenCalled();
   Object.assign(ctx.tools, {
     offered: [{ name: "policy_workflow" }, { name: "roster_rule_tasks" }],
   });
@@ -669,9 +673,9 @@ it("tracks legacy owner changes without enabling delegated compute or changing t
 });
 
 it("links only exact verified rule IDs and month; stale or another review cannot clear the launch gate", async () => {
-  const { ctx, findMany, upsert } = fixture();
+  const { ctx, findMany, persist } = fixture();
   await beginRuleTurn(ctx, "feb", sundayRule);
-  const row = upsert.mock.lastCall![0].create;
+  const row = persist.mock.lastCall![0];
   findMany.mockResolvedValue([row]);
   const updateMany = vi.fn(async ({ data }) => {
     Object.assign(row, data);
@@ -743,10 +747,65 @@ it("links only exact verified rule IDs and month; stale or another review cannot
   ).toBe(true);
 });
 
+it.each(["write", "stale proof", "late verify", "late summary"])(
+  "keeps earlier review evidence from clearing a revised rule: %s",
+  async (mode) => {
+    const { ctx, persist, findMany } = fixture();
+    await beginRuleTurn(ctx, "feb", sundayRule);
+    const saved = persist.mock.lastCall![0];
+    const proof = {
+      review: checked.id,
+      ruleIds: checked.ruleIds,
+      month: "2027-02",
+      fingerprint: "c".repeat(64),
+    };
+    const payload = { ...saved.payload, review: proof.review, evidence: proof };
+    let current = { ...saved, payload, status: "approved", digest: teamDigest(payload) };
+    findMany.mockImplementation(async ({ where }) =>
+      where.kind === "policy_owner_review" ? [{ id: proof.review }] : [current],
+    );
+    ctx.state.ruleTurn = undefined;
+    await beginRuleTurn(ctx, "feb", sundayRule);
+    const recheck = vi
+      .spyOn(PolicyWorkflow.prototype, "ruleTaskEvidence")
+      .mockResolvedValue({ ...proof, status: "approved" });
+    if (mode === "write") {
+      await trackRuleResult(
+        ctx,
+        ctx.state.ruleTurn,
+        "write_file",
+        {},
+        { ok: true, path: "workspace/case/revised.rost" },
+      );
+      current = persist.mock.lastCall![0];
+      expect(await ruleTurnSummary(ctx)).toContain("Draft only");
+    } else if (mode === "stale proof") {
+      current = { ...current, status: "draft" };
+    } else {
+      const changed = { ...saved.payload, revisions: ["follow-up"] };
+      current = { ...saved, payload: changed, status: "draft", digest: teamDigest(changed) };
+      if (mode === "late verify") {
+        expect(
+          await handleRuleTask(ctx, {
+            operation: "verify",
+            taskId: saved.id,
+            review: proof.review,
+            ruleIds: proof.ruleIds,
+          }),
+        ).toMatchObject({ status: "rule_task_changed" });
+        expect(recheck).not.toHaveBeenCalled();
+      } else {
+        expect(await ruleTurnSummary(ctx)).toContain("request changed");
+      }
+    }
+    expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-02", proof.review)).toBe(true);
+  },
+);
+
 it("does not relink a task withdrawn during verification even if its payload stayed identical", async () => {
-  const { ctx, findMany, upsert } = fixture();
+  const { ctx, findMany, persist } = fixture();
   await beginRuleTurn(ctx, "feb", sundayRule);
-  const row = upsert.mock.lastCall![0].create;
+  const row = persist.mock.lastCall![0];
   findMany.mockResolvedValue([{ ...row }]);
   const updateMany = vi.fn(async ({ where, data }) => {
     if (where.status && where.status !== row.status) return { count: 0 };
@@ -775,9 +834,9 @@ it("does not relink a task withdrawn during verification even if its payload sta
 });
 
 it("reports only the requested month's evidence, even when a different month was approved last", async () => {
-  const { ctx, findMany, upsert } = fixture();
+  const { ctx, findMany, persist } = fixture();
   await beginRuleTurn(ctx, "feb", sundayRule);
-  const saved = upsert.mock.lastCall![0].create;
+  const saved = persist.mock.lastCall![0];
   const proof = {
     month: "2027-03",
     ruleIds: ["limit"],
@@ -820,10 +879,10 @@ it("reports only the requested month's evidence, even when a different month was
   expect(recheck).not.toHaveBeenCalled();
 });
 it("claims at most one correction for the recorded request across turns", async () => {
-  const { ctx, findMany, upsert } = fixture();
+  const { ctx, findMany, persist } = fixture();
   await beginRuleTurn(ctx, "march", "Add a hard weekend G rule");
   await trackRuleResult(ctx, ctx.state.ruleTurn, "remember", {}, { ok: true });
-  const row = upsert.mock.lastCall![0].create;
+  const row = persist.mock.lastCall![0];
   findMany.mockResolvedValue([row]);
   const seen = new Set<string>();
   const createMany = vi.fn(async ({ data, skipDuplicates }) => {

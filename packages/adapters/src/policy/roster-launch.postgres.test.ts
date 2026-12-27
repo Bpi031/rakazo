@@ -1222,6 +1222,115 @@ describe.skipIf(!url)("fenced delegated roster launch in PostgreSQL", () => {
       }),
   );
 
+  it.each(["finish", "withdraw", "plan", "replay"])(
+    "keeps the latest manager decision across overlapping Codex turns: %s",
+    (mode) =>
+      withFixture(async ({ direct, bot, prisma, message }) => {
+        const text = "Change the standby rule from January 2027 onward";
+        const action = await direct(text);
+        const run = await prisma.run.findUniqueOrThrow({ where: { id: action.runId } });
+        const makeTurn = () =>
+          ({
+            run,
+            bot,
+            runId: run.id,
+            thread: { groupId: null },
+            source: { messagingChannelRun: false },
+            tools: { offered: [{ name: "policy_workflow" }] },
+            state: {},
+            deps: { prisma },
+          }) as unknown as RunContext;
+        const stale = makeTurn();
+        const active = makeTurn();
+        await beginRuleTurn(stale, action.sourceMessageId, text);
+        await beginRuleTurn(active, action.sourceMessageId, text);
+        const correction = "Set this rule this month only";
+        const followUp = await message(correction);
+        await beginRuleTurn(active, followUp.id, correction);
+        const id = ruleTaskId(run, action.sourceMessageId);
+        if (mode === "replay" || mode === "withdraw") {
+          await beginRuleTurn(
+            active,
+            "withdraw",
+            "Actually, just remember this for future months.",
+          );
+          if (mode === "replay") {
+            const resumed = makeTurn();
+            await beginRuleTurn(resumed, followUp.id, correction);
+            expect(resumed.state.ruleTurn).toMatchObject({ readOnlyRequested: true });
+          } else {
+            await ruleTurnSummary(stale);
+          }
+          expect((await readRuleTasks(prisma, run)).tasks).toHaveLength(0);
+          return;
+        }
+        if (mode === "plan") {
+          expect(
+            await handleRuleTask(stale, {
+              operation: "plan",
+              taskId: id,
+              target: "monthly_roster",
+              from: "2027-01",
+              waitingInputs: false,
+            }),
+          ).toMatchObject({ status: "rule_task_changed" });
+        } else {
+          await ruleTurnSummary(stale);
+        }
+        expect(await ruleTasksBlockRun(prisma, run, "2027-02", action.reviewId)).toBe(false);
+        expect((await readRuleTasks(prisma, run)).tasks).toMatchObject([
+          { id, payload: { through: "2027-01", revisions: [followUp.id] } },
+        ]);
+      }),
+  );
+
+  it.each(["different target", "full history"])(
+    "keeps an earlier monthly rule open across steering: %s",
+    (mode) =>
+      withFixture(async ({ direct, bot, prisma, message }) => {
+        const text = "Change the standby rule from January 2027 onward";
+        const action = await direct(text);
+        const run = await prisma.run.findUniqueOrThrow({ where: { id: action.runId } });
+        const ctx = {
+          run,
+          bot,
+          runId: run.id,
+          thread: { groupId: null },
+          source: { messagingChannelRun: false },
+          tools: { offered: [{ name: "policy_workflow" }] },
+          state: {},
+          deps: { prisma },
+        } as unknown as RunContext;
+        await beginRuleTurn(ctx, action.sourceMessageId, text);
+        const corrections: string[] = [];
+        if (mode === "full history") {
+          for (let i = 0; i < 24; i++) {
+            const addition = "Change standby rule " + i;
+            const item = await message(addition);
+            await beginRuleTurn(ctx, item.id, addition);
+            corrections.push(item.id);
+          }
+        }
+        const extra =
+          mode === "different target" ? "Change the paired ward rule" : "Change standby rule 25";
+        const last = await message(extra);
+        await beginRuleTurn(ctx, last.id, extra);
+        expect(await ruleTasksBlockRun(prisma, run, "2027-01", action.reviewId)).toBe(true);
+        const { tasks } = await readRuleTasks(prisma, run);
+        expect(tasks).toHaveLength(2);
+        const original = tasks.find((task) => task.payload.messageId === action.sourceMessageId);
+        expect(original?.payload.target).toBe("monthly_roster");
+        expect(original?.payload.revisions ?? []).toEqual(corrections);
+        expect(tasks.some((task) => task.payload.messageId === last.id)).toBe(true);
+        await beginRuleTurn(
+          ctx,
+          "withdraw-last",
+          "Actually, just remember this for future months.",
+        );
+        expect(await ruleTasksBlockRun(prisma, run, "2027-01", action.reviewId)).toBe(true);
+      }),
+  );
+
   it("preserves a manager correction when Codex resumes a dated rule turn", () =>
     withFixture(async ({ direct, bot, prisma }) => {
       const instruction = "Change the standby rule from January 2027 onward";

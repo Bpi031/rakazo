@@ -25,6 +25,7 @@ import {
   reviewId,
   ruleIds,
   ruleMonth,
+  ruleRevisionLimit,
   ruleTarget,
   ruleTaskBranch,
   ruleTaskId,
@@ -101,7 +102,14 @@ export async function beginRuleTurn(ctx: RunContext, messageId: string, text: st
   }
   if (current?.intent === "edit") {
     if (intent === "notes" || (intent === "other" && stopsRuleEdit(text))) {
-      ctx.state.ruleTurn = { intent, messageId: current.messageId, readOnlyRequested: true };
+      ctx.state.ruleTurn = {
+        intent,
+        messageId: current.messageId,
+        readOnlyRequested: true,
+        storedTask: current.storedTask,
+        // Resume from any earlier correction must see the withdrawal as well.
+        task: { revisions: current.task?.revisions },
+      };
       await saveTask(ctx, "withdrawn");
       return;
     }
@@ -109,25 +117,44 @@ export async function beginRuleTurn(ctx: RunContext, messageId: string, text: st
     // Keep the original task open until the revised draft has been checked.
     const monthOnly = /this month only|only this month|只限本月|僅限本月/iu.test(text);
     if (intent === "edit" || monthOnly) {
+      // A resumed stream can replay a message already filed on a different
+      // task (including one explicitly withdrawn by the manager).
+      const replay = await readRuleTasks(ctx.deps.prisma, run, messageId);
+      if (ctx.state.ruleTurn !== current) return;
+      if (replay.incomplete)
+        return "Policy tasks need reconciliation before any new roster launch.";
+      if (
+        replay.tasks.some(
+          ({ payload }) =>
+            payload.messageId === messageId || payload.revisions?.includes(messageId),
+        )
+      )
+        return;
       const timing = ruleTiming(text);
-      const onlyMonth = monthOnly && !anotherMonth ? (month ?? current.caseMonth) : undefined;
-      const revisions = [...new Set([...(current.task?.revisions ?? []), messageId])]
-        .filter((id) => id !== current.messageId)
-        .slice(-24);
+      const revisions = [...(current.task?.revisions ?? []), messageId];
+      // Don't turn an unresolved monthly rule into an unrelated ward edit
+      // or drop the oldest correction when the bounded record is full.
+      const differentTarget =
+        timing.target && timing.target !== (current.task?.target ?? "monthly_roster");
+      const separate = differentTarget || revisions.length > ruleRevisionLimit;
+      const caseMonth = anotherMonth
+        ? undefined
+        : (month ?? (differentTarget ? undefined : current.caseMonth));
+      const scope = differentTarget ? undefined : current.task;
       ctx.state.ruleTurn = {
-        ...current,
+        intent: "edit",
+        messageId: separate ? messageId : current.messageId,
+        storedTask: separate ? undefined : current.storedTask,
         task: {
-          ...current.task,
+          target: scope?.target,
+          from: scope?.from,
+          through: timing.from ? timing.through : scope?.through,
           ...timing,
-          ...(timing.from ? { through: timing.through } : {}),
-          ...(onlyMonth ? { from: onlyMonth, through: onlyMonth } : {}),
-          revisions,
+          ...(monthOnly && caseMonth ? { from: caseMonth, through: caseMonth } : {}),
+          revisions: separate ? undefined : revisions,
           review: null,
-          evidence: undefined,
-          earlierEvidence: undefined,
         },
-        caseMonth: anotherMonth ? undefined : (month ?? current.caseMonth),
-        review: undefined,
+        caseMonth,
       };
       await saveTask(ctx, "draft");
     }
@@ -155,6 +182,7 @@ export async function beginRuleTurn(ctx: RunContext, messageId: string, text: st
         messageId: payload.messageId,
         intent: "edit",
         task: payload,
+        storedTask: { digest: saved.digest, status: saved.storedStatus },
         caseMonth:
           payload.from === payload.through || (!anotherMonth && payload.from === month)
             ? payload.from
@@ -213,6 +241,7 @@ async function pendingTaskReminder(
       messageId: task.payload.messageId,
       intent: "edit",
       task: task.payload,
+      storedTask: { digest: task.digest, status: task.storedStatus },
       caseMonth: month,
       draft: statusForMonth(task, month) === "draft",
       recorded: task.status === "recorded",
@@ -227,18 +256,54 @@ async function saveTask(ctx: RunContext, status: string) {
   const edit = ctx.state.ruleTurn;
   if (!edit) return;
   const id = ruleTaskId(ctx.run, edit.messageId);
+  if (status !== "approved" && status !== "checked" && edit.task?.evidence) {
+    const { evidence, earlierEvidence = [] } = edit.task;
+    const month = edit.caseMonth ?? evidence.month;
+    // A draft invalidates its own month only. Keep independent proofs for
+    // other months of a standing request, without promoting any to current.
+    const earlier = [...earlierEvidence, evidence].filter((proof) => proof.month !== month);
+    if (earlier.length > 35) return false;
+    edit.task = { ...edit.task, review: null, evidence: undefined, earlierEvidence: earlier };
+  }
   const payload = taskPayload.parse({
     ...edit.task,
     branch: ruleTaskBranch(ctx.run),
     messageId: edit.messageId,
     review: edit.review?.id ?? null,
   });
-  const data = { status, payload, digest: teamDigest(payload) };
-  await ctx.deps.prisma.agentWorkbenchRecord.upsert({
-    where: { id },
-    create: { ...ruleTaskScope(ctx.run), id, runId: ctx.runId, ...data },
-    update: status === "requested" ? {} : data,
-  });
+  const digest = teamDigest(payload);
+  const data = { status, payload, digest };
+  const records = ctx.deps.prisma.agentWorkbenchRecord;
+  // A second worker can resume the same task while this turn is finishing.
+  // Never replace a newer scope or recreate a task that has been withdrawn.
+  const written = edit.storedTask
+    ? await records.updateMany({
+        where: { ...ruleTaskScope(ctx.run), id, ...edit.storedTask },
+        data,
+      })
+    : await records.createMany({
+        data: [{ ...ruleTaskScope(ctx.run), id, runId: ctx.runId, ...data }],
+        skipDuplicates: true,
+      });
+  if (edit !== ctx.state.ruleTurn) return false;
+  if (written.count !== 1) {
+    ctx.state.reviewJob = undefined;
+    ctx.state.ruleTurn = {
+      intent: "other",
+      messageId: edit.messageId,
+      readOnlyRequested: true,
+      taskChanged: true,
+    };
+    return false;
+  }
+  edit.storedTask = { digest, status };
+  return true;
+}
+
+function matchesStoredTask(edit: RuleTurn, row?: { digest: string; storedStatus: string }) {
+  return (
+    !!row && edit.storedTask?.digest === row.digest && edit.storedTask.status === row.storedStatus
+  );
 }
 
 export async function recordRuleNote(ctx: RunContext) {
@@ -247,7 +312,7 @@ export async function recordRuleNote(ctx: RunContext) {
     edit?.intent === "edit" &&
     !edit.review &&
     !edit.task?.waitingInputs &&
-    (edit.draft || edit.recorded)
+    (edit.draft || (edit.recorded && !edit.task?.evidence))
   )
     await saveTask(ctx, edit.draft ? "draft" : "recorded");
 }
@@ -314,6 +379,8 @@ export async function handleRuleTask(ctx: RunContext, raw: unknown) {
     const followUp = joining
       ? records?.tasks.find(({ payload }) => payload.messageId === edit.messageId)
       : undefined;
+    if (prior && edit.storedTask && !matchesStoredTask(edit, joining ? followUp : prior))
+      return { status: "rule_task_changed" };
     if (
       followUp &&
       (followUp.payload.review ||
@@ -345,7 +412,8 @@ export async function handleRuleTask(ctx: RunContext, raw: unknown) {
           ]),
         ].filter((id) => id !== messageId)
       : existing?.revisions;
-    if (revisions && revisions.length > 24) return { status: "task_history_needs_reconciliation" };
+    if (revisions && revisions.length > ruleRevisionLimit)
+      return { status: "task_history_needs_reconciliation" };
     const value = taskPayload.safeParse({
       // A manager follow-up replaces the proposed scope and clears earlier evidence.
       ...(prior ? {} : existing),
@@ -393,11 +461,12 @@ export async function handleRuleTask(ctx: RunContext, raw: unknown) {
           throw error;
         });
       if (!updated || edit !== ctx.state.ruleTurn) return { status: "rule_task_changed" };
+      edit.storedTask = { digest: teamDigest(payload), status };
     }
     edit.messageId = messageId;
     edit.intent = "edit";
     edit.task = value.data;
-    if (!prior) await saveTask(ctx, status);
+    if (!prior && !(await saveTask(ctx, status))) return { status: "rule_task_changed" };
     return {
       status: request.waitingInputs ? "scheduled" : "open",
       taskId: ruleTaskId(ctx.run, edit.messageId),
@@ -413,6 +482,8 @@ export async function handleRuleTask(ctx: RunContext, raw: unknown) {
       edit.intent === "other"
     )
       return { status: "not_a_monthly_rule_task" };
+    if (task.payload.messageId === edit.messageId && !matchesStoredTask(edit, task))
+      return { status: "rule_task_changed" };
     const live = await new PolicyWorkflow(ctx.deps).ruleTaskEvidence(
       ctx.run,
       request.review,
@@ -442,6 +513,8 @@ export async function handleRuleTask(ctx: RunContext, raw: unknown) {
         fingerprint: live.fingerprint,
       },
     };
+    const status = live.status === "approved" ? "approved" : "checked";
+    const digest = teamDigest(payload);
     const updated = await ctx.deps.prisma.agentWorkbenchRecord.updateMany({
       where: {
         ...ruleTaskScope(ctx.run),
@@ -449,14 +522,13 @@ export async function handleRuleTask(ctx: RunContext, raw: unknown) {
         digest: task.digest,
         status: task.storedStatus,
       },
-      data: {
-        payload,
-        digest: teamDigest(payload),
-        status: live.status === "approved" ? "approved" : "checked",
-      },
+      data: { payload, digest, status },
     });
-    if (updated.count !== 1) return { status: "rule_task_changed" };
-    if (task.payload.messageId === edit.messageId) edit.task = payload;
+    if (updated.count !== 1 || edit !== ctx.state.ruleTurn) return { status: "rule_task_changed" };
+    if (task.payload.messageId === edit.messageId) {
+      edit.task = payload;
+      edit.storedTask = { digest, status };
+    }
     return {
       status: "linked_to_checked_revision",
       month: live.month,
@@ -536,7 +608,8 @@ export async function claimRuleCorrection(ctx: RunContext) {
     return false;
   const { tasks, incomplete } = await readRuleTasks(ctx.deps.prisma, ctx.run);
   const record = tasks.find(({ payload }) => payload.messageId === edit.messageId);
-  if (incomplete || !record || edit !== ctx.state.ruleTurn) return false;
+  if (incomplete || !record || edit !== ctx.state.ruleTurn || !matchesStoredTask(edit, record))
+    return false;
   // An independent unique claim survives a worker restart and subsequent
   // writes to the task's draft/status. It never records compute permission.
   const kind = "roster_rule_correction";
@@ -662,9 +735,12 @@ function jobSummary(evidence?: string) {
   return "**Run not verified.** Rakazo could not confirm that this run used the reviewed rules.";
 }
 
+const taskChangedSummary = "**Rule change still open.** The request changed during review.";
+
 export async function ruleTurnSummary(ctx: RunContext) {
   const edit = ctx.state.ruleTurn;
   if (ctx.state.handedOff) return;
+  if (edit?.taskChanged) return taskChangedSummary;
   if (edit?.intent === "notes" && edit.recorded)
     return "**Note saved.** A change to the roster rules has not been verified.";
   const watched = ctx.state.reviewJob;
@@ -684,26 +760,25 @@ export async function ruleTurnSummary(ctx: RunContext) {
         : undefined;
     const expected = edit.review;
     const live = await currentReview(ctx, expected.id, jobOut);
-    if (ctx.state.ruleTurn !== edit || edit.review !== expected)
-      return "**Rule change still open.** The request changed during review.";
+    if (ctx.state.ruleTurn !== edit || edit.review !== expected) return taskChangedSummary;
     if (live?.status === "rejected") {
       edit.review = undefined;
       edit.draft = true;
-      if (edit.task?.evidence?.review === live.id)
-        edit.task = { ...edit.task, review: null, evidence: undefined };
-      await saveTask(ctx, "draft");
+      if (!(await saveTask(ctx, "draft"))) return taskChangedSummary;
       return "**Revision rejected.** The rule change is still open.";
     }
     if (!live || !sameRuleSet(live.ruleIds, edit.review.ruleIds)) {
       edit.review = undefined;
       edit.draft = true;
+      if (edit.task?.evidence) edit.task = { ...edit.task, review: null, evidence: undefined };
     } else {
       if (edit.task?.evidence?.review !== live.id) {
         edit.draft = true;
-        await saveTask(ctx, "draft");
+        if (!(await saveTask(ctx, "draft"))) return taskChangedSummary;
         return "**Draft checked.** Rakazo could not confirm that this draft covers your requested change.";
       }
-      await saveTask(ctx, live.status === "approved" ? "approved" : "checked");
+      if (!(await saveTask(ctx, live.status === "approved" ? "approved" : "checked")))
+        return taskChangedSummary;
       if (jobOut && live.status !== "pending") return jobSummary(live.revisionEvidence);
       if (live.status === "approved") return "**Policy checked and approved.**";
       return live.status === "pending"
@@ -717,30 +792,44 @@ export async function ruleTurnSummary(ctx: RunContext) {
       "recheck the linked executable rule change",
       new PolicyWorkflow(ctx.deps).ruleTaskEvidence(ctx.run, evidence.review, evidence.ruleIds),
     );
-    if (ctx.state.ruleTurn !== edit || edit.task?.evidence !== evidence)
-      return "**Rule change still open.** The request changed during review.";
-    if (live?.month === evidence.month && live.fingerprint === evidence.fingerprint)
+    if (ctx.state.ruleTurn !== edit || edit.task?.evidence !== evidence) return taskChangedSummary;
+    if (live?.month === evidence.month && live.fingerprint === evidence.fingerprint) {
+      const { tasks, incomplete } = await readRuleTasks(ctx.deps.prisma, ctx.run, edit.messageId);
+      const record = tasks.find(({ payload }) => payload.messageId === edit.messageId);
+      if (
+        incomplete ||
+        ctx.state.ruleTurn !== edit ||
+        edit.task?.evidence !== evidence ||
+        !matchesStoredTask(edit, record) ||
+        record?.payload.evidence?.review !== evidence.review
+      )
+        return taskChangedSummary;
       return "**Request linked to a checked draft.** This does not approve the policy or authorize a run.";
+    }
     edit.task = { ...edit.task, evidence: undefined };
     edit.draft = true;
-    await saveTask(ctx, "draft");
+    if (!(await saveTask(ctx, "draft"))) return taskChangedSummary;
     return "**Rule change still open.** Rakazo could not confirm that the earlier review still applies.";
   }
   if (edit.task?.target === "ward_allocation" || edit.task?.target === "export") {
-    await saveTask(
-      ctx,
-      edit.task.waitingInputs ? "scheduled" : edit.recorded ? "recorded" : "requested",
-    );
+    if (
+      !(await saveTask(
+        ctx,
+        edit.task.waitingInputs ? "scheduled" : edit.recorded ? "recorded" : "requested",
+      ))
+    )
+      return taskChangedSummary;
     return edit.task.target === "ward_allocation"
       ? "**Change still open.** Rakazo could not verify the change in the ward assignment rules."
       : "**Change still open.** The file export still needs to be checked.";
   }
   if (edit.task?.waitingInputs || (edit.task?.from && !edit.draft && !edit.recorded)) {
-    await saveTask(ctx, "scheduled");
+    if (!(await saveTask(ctx, "scheduled"))) return taskChangedSummary;
     const from = edit.task.from ? ` for ${edit.task.from}` : "";
     return `**Policy change queued${from}.** The change still needs to be checked in the roster rules.`;
   }
-  await saveTask(ctx, edit.draft ? "draft" : edit.recorded ? "recorded" : "requested");
+  if (!(await saveTask(ctx, edit.draft ? "draft" : edit.recorded ? "recorded" : "requested")))
+    return taskChangedSummary;
   if (edit.draft) return "**Draft only.** The latest rule changes still need to be checked.";
   if (edit.recorded)
     return "**Recorded only.** The note was saved, but the rule change is still open.";
