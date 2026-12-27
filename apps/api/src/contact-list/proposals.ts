@@ -184,7 +184,7 @@ async function review(
   const missing: ContactProposal["missing"] = [];
   const returned: ContactProposal["returned"] = [];
   if (source === "excel" && scope === "full") {
-    const saved = await presence(store);
+    const saved = await presence(store, month);
     const codes = listed(draft);
     const reviewed = new Set(saved.reviewed);
     const absent = new Set(saved.absent);

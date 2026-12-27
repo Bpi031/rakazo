@@ -177,6 +177,9 @@ it("leaves a new guest waiting for manager approval without showing either reque
   await change("#call-corp-id", "new");
   await change("#call-email", "new@example.test");
   await change("#call-name", "New Doctor");
+  expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+  await act(async () => host.querySelector<HTMLElement>("#call-confirm-name")!.click());
+  expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(false);
   await submit();
   expect(server).toHaveBeenLastCalledWith(
     "/clinic/register",

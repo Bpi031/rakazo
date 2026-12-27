@@ -351,7 +351,7 @@ export function useComposerActions({
     [t],
   );
   const onAttachmentPick = useCallback(
-    (files: FileList | readonly File[] | null, requireAll = false) => {
+    (files: FileList | readonly File[] | null, requireAll = false, workbookTarget?: "bot") => {
       const threadKey = activeGroupId.current ?? activeBotId.current;
       if (!threadKey || !files?.length) return false;
       const ATTACHMENT_MAX_COUNT = attachmentMaxCount(bootstrapMe);
@@ -380,6 +380,13 @@ export function useComposerActions({
           id: newClientId(),
           threadKey,
           file,
+          // Only a deliberate bot upload grants access. Clipboard, drops and handoffs stay private.
+          ...(workbookTarget === "bot" &&
+          hospitalInstalled &&
+          !activeGroupId.current &&
+          isXlsxAttachment(file.name, mimeType)
+            ? { shareWorkbookWithBot: true }
+            : {}),
           // Only types a browser shows inline get a preview; a HEIC photo would be a broken image.
           previewUrl: isAttachmentImageMimeType(mimeType) ? URL.createObjectURL(file) : undefined,
         });
@@ -396,7 +403,7 @@ export function useComposerActions({
       if (fileInputRef.current) fileInputRef.current.value = "";
       return next.length > 0;
     },
-    [pendingAttachments, bootstrapMe, t],
+    [pendingAttachments, bootstrapMe, hospitalInstalled, t],
   );
   useEffect(() => {
     if (!pendingAttachments.length) uploadedSendArtifacts.current.clear();

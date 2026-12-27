@@ -202,6 +202,12 @@ it.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)(
         revision: resolved.revision,
       });
       expect(same.missing).toEqual([]);
+      const nextMonth = await ok<ContactProposal>("prepareContacts", {
+        ...revised,
+        month: "2030-03",
+        revision: resolved.revision,
+      });
+      expect(nextMonth.missing.map((d) => d.corpId)).toEqual(["D1"]);
       const partReturn = await ok<ContactProposal>("prepareContacts", {
         ...batch,
         revision: resolved.revision,

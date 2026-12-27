@@ -113,7 +113,33 @@ function rerenderComposer(overrides: Partial<ComponentProps<typeof Composer>>) {
   act(() => root?.render(<Composer {...composerProps} />));
 }
 
-it("requires a separate opt-in on each workbook in a private hospital chat", () => {
+it.each([
+  ["Attach files to bot", "bot"],
+  ["Contact List only", undefined],
+] as const)("keeps the picker target for %s", async (label, target) => {
+  const onAttachmentPick = vi.fn<ComponentProps<typeof Composer>["onAttachmentPick"]>(() => true);
+  renderComposer(async () => true, { onShareWorkbook: vi.fn(), onAttachmentPick });
+  const trigger = container!.querySelector<HTMLButtonElement>('button[aria-label="Attach file"]')!;
+  expect(trigger.querySelector("svg")).not.toBeNull();
+  await act(async () => trigger.click());
+  const item = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+    (element) => element.textContent === label,
+  );
+  const click = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
+  try {
+    await act(async () => item!.click());
+    const picker = click.mock.contexts[0] as HTMLInputElement;
+    const files = [new File(["sheet"], "schedule.xlsx")];
+    Object.defineProperty(picker, "files", { configurable: true, value: files });
+    act(() => picker.dispatchEvent(new Event("change", { bubbles: true })));
+    expect(onAttachmentPick.mock.calls[0]?.[0]).toEqual(files);
+    expect(onAttachmentPick.mock.calls[0]?.[2]).toBe(target);
+  } finally {
+    click.mockRestore();
+  }
+});
+
+it("keeps unclassified workbooks private with a per-file override", () => {
   const pendingAttachments = ["doctors.xlsx", "ward.XLSX", "notes.txt"].map((name) => ({
     id: name,
     file: new File(["test"], name),

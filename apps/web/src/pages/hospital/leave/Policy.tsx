@@ -1,4 +1,4 @@
-import { Trans } from "@lingui/react/macro";
+import { Trans, useLingui } from "@lingui/react/macro";
 import type { LeaveSettings } from "@rakazo/contracts";
 import { leaveCategoryCodes, leaveSettingsSchema, leaveTypeLabel } from "@rakazo/contracts";
 import {
@@ -20,7 +20,6 @@ function dates(value: string) {
   return [...new Set(value.split(/[\s,;]+/).filter(Boolean))].sort();
 }
 const labels: Record<string, string> = {
-  deadlineDay: "Monthly deadline",
   dailyJunior: "Juniors per day",
   dailySenior: "Seniors per day",
   totalDays: "Total days per person",
@@ -59,6 +58,7 @@ export function Policy({
   onReload: () => Promise<{ settings: LeaveSettings; rulesVersion: string }>;
 }) {
   const id = useId();
+  const { t } = useLingui();
   const [savedVersion, setSavedVersion] = useState<string>();
   const save = useManagedOperation();
   const { values, change, conflicts } = draft;
@@ -85,7 +85,9 @@ export function Policy({
     const long = saved.length > 16;
     return (
       <fieldset className="flex min-w-0 flex-wrap items-center gap-1.5 text-body-sm">
-        <legend className="sr-only">Resolve {labels[name]}</legend>
+        <legend className="sr-only">
+          {name === "deadlineDay" ? t`Resolve monthly deadline` : `Resolve ${labels[name]}`}
+        </legend>
         {long && (
           <p className="w-full max-h-24 overflow-auto text-muted-foreground [overflow-wrap:anywhere]">
             Saved dates / {saved}
@@ -179,12 +181,12 @@ export function Policy({
         )}
         <FieldGroup>
           <Field>
-            <FieldLabel htmlFor={id + "deadlineDay"}>
+            <FieldLabel htmlFor={`${id}deadlineDay`}>
               <Trans>Monthly deadline for next month’s leave</Trans>
             </FieldLabel>
             <Input
               className="max-w-32"
-              id={id + "deadlineDay"}
+              id={`${id}deadlineDay`}
               type="number"
               min={1}
               max={31}

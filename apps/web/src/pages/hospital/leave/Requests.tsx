@@ -165,12 +165,15 @@ export function RequestForm({
         },
     doctors.find((doctor) => doctor.id === request?.doctorId)?.corpId ?? "",
     previous?.version,
+    request?.doctorId,
   );
   const [draft, setDraftState] = useState(() => draftStore?.entries.get(draftStore.key) ?? base);
-  const { entry, corpId, expectedVersion } = draft;
+  const { entry, corpId, doctorId, expectedVersion } = draft;
   const operation = useRef(draft.operation);
   const dirty = requestDraftChanged(draft, base);
-  const stale = expectedVersion !== previous?.version || (!!request && corpId !== base.corpId);
+  const stale =
+    expectedVersion !== previous?.version ||
+    (!!request && (corpId !== base.corpId || doctorId !== request.doctorId));
   function change(next: RequestEditorDraft) {
     setDraftState(next);
     if (draftStore) {
@@ -207,9 +210,11 @@ export function RequestForm({
     change(changeLeaveDates(draft, start, end));
   }
   const people = doctors.filter((doctor) => doctor.active && doctor.verified);
-  const selectedDoctor = (request ? doctors : people).find((doctor) => doctor.corpId === corpId);
+  const selectedDoctor = people.find(
+    (doctor) => doctor.id === doctorId && doctor.corpId === corpId,
+  );
   const canSubmit =
-    (applyGuest || spaceId || (request ? !!corpId : !!selectedDoctor)) &&
+    (applyGuest || spaceId || !!selectedDoctor) &&
     allowed &&
     valid &&
     !stale &&
@@ -231,6 +236,7 @@ export function RequestForm({
             entry,
             requestId: request?.id,
             expectedVersion,
+            doctorId,
             corpId,
           });
           if (operation.current?.payload !== payload)
@@ -245,7 +251,12 @@ export function RequestForm({
           try {
             if (applyGuest) await applyGuest(input);
             else if (spaceId) await hospitalApi("apply", { ...input, spaceId });
-            else await hospitalApi("proxy", { ...input, corpId }, { spaceId: managerSpaceId });
+            else
+              await hospitalApi(
+                "proxy",
+                { ...input, doctorId, corpId },
+                { spaceId: managerSpaceId },
+              );
           } catch (error) {
             if (
               (spaceId || applyGuest) &&
@@ -306,7 +317,9 @@ export function RequestForm({
                 doctors={people.toSorted(
                   (a, b) => a.name.localeCompare(b.name) || a.corpId.localeCompare(b.corpId),
                 )}
-                onValueChange={(doctor) => change({ ...draft, corpId: doctor?.corpId ?? "" })}
+                onValueChange={(doctor) =>
+                  change({ ...draft, doctorId: doctor?.id, corpId: doctor?.corpId ?? "" })
+                }
                 required
               />
             </Field>

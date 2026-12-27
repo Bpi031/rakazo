@@ -251,7 +251,7 @@ export const hospitalActions = {
   leave: z.strictObject({ month }),
   plannedLeave: z.strictObject({ month }),
   supplement: z.strictObject({ month }),
-  proxy: z.strictObject({ corpId, ...change }).refine(hasLeaveTarget),
+  proxy: z.strictObject({ doctorId: id.optional(), corpId, ...change }).refine(hasLeaveTarget),
   proxyDoctors: z.strictObject({}),
   review: z.strictObject({
     id,

@@ -144,9 +144,13 @@ function overlap(left: LeaveEntry, right: LeaveEntry) {
 function leaveDoctors(state: HospitalState, month: string, requests: LeaveRequest[]) {
   const doctors = doctorsForMonth(state, month);
   const ids = new Set(requests.map((r) => r.doctorId));
-  const extra =
-    state.pastGuests?.filter((p) => ids.has(p.doctor.id) && !doctors.includes(p.doctor)) ?? [];
-  return [...doctors, ...extra.map(({ doctor }) => ({ ...doctor, active: false }))];
+  if (!state.pastGuests) return doctors;
+  const archived = new Set(state.pastGuests.map((p) => p.doctor.id));
+  const visible = new Set(doctors.map((d) => d.id));
+  const extra = state.pastGuests.filter((p) => ids.has(p.doctor.id) && !visible.has(p.doctor.id));
+  return [...doctors, ...extra.map((p) => p.doctor)].map((doctor) =>
+    archived.has(doctor.id) ? { ...doctor, active: false } : doctor,
+  );
 }
 
 export async function leaveAction(
@@ -174,8 +178,23 @@ export async function leaveAction(
     return { ok: true };
   } else if (action === "proxy") {
     const data = hospitalActions.proxy.parse(input);
-    const person = state.doctors.find((d) => d.verified && d.active && d.corpId === data.corpId);
-    guard(person, "Choose a verified doctor", 400);
+    const matches = state.doctors.filter((d) => d.verified && d.active && d.corpId === data.corpId);
+    const person = matches[0];
+    guard(person && matches.length === 1, "Choose a verified doctor", 400);
+    // Older clients send only Corp ID. That is no longer an identity after re-enrolment.
+    const reused = state.pastGuests?.some((p) => p.doctor.corpId === data.corpId);
+    guard(
+      data.doctorId ? data.doctorId === person.id : !reused,
+      "Doctor registration changed. Refresh and select the current doctor.",
+      409,
+    );
+    if (reused) {
+      guard(
+        doctorsForMonth(state, data.entry.start.slice(0, 7)).some((d) => d.id === person.id),
+        "This registration is not active for the selected month.",
+        409,
+      );
+    }
     await saveApplication(store, state, actorId, action, data, person);
     return { ok: true };
   } else if (action === "review") {

@@ -62,7 +62,7 @@ export function PendingAttachmentChips({
             </button>
             {share && (
               <div className="basis-full">
-                {!attachment.shareWorkbookWithBot && <p>{t`Contact List only by default.`}</p>}
+                {!attachment.shareWorkbookWithBot && <p>{t`Contact List only`}</p>}
                 <label className="flex cursor-pointer items-center gap-2">
                   <input
                     type="checkbox"

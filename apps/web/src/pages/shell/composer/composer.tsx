@@ -14,8 +14,14 @@ import {
   serializeComposerPrompt,
   updateComposerMentionBindings,
 } from "@rakazo/core";
-import { Button } from "@rakazo/ui-web";
-import { Box, Plus } from "lucide-react";
+import {
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@rakazo/ui-web";
+import { Box, Contact, Paperclip, Plus } from "lucide-react";
 import type { ClipboardEvent, ComponentProps, ReactNode, RefObject } from "react";
 import {
   memo,
@@ -132,7 +138,11 @@ const ComposerBody = memo(function Composer({
   onRetryRun?: () => void;
   sending: boolean;
   fileInputRef: RefObject<HTMLInputElement | null>;
-  onAttachmentPick: (files: FileList | readonly File[] | null) => boolean;
+  onAttachmentPick: (
+    files: FileList | readonly File[] | null,
+    requireAll?: boolean,
+    workbookTarget?: "bot",
+  ) => boolean;
   onRemoveAttachment: (attachment: PendingAttachment) => void;
   onShareWorkbook?: (attachment: PendingAttachment, share: boolean) => void;
   onSend: (
@@ -451,6 +461,7 @@ const ComposerBody = memo(function Composer({
     };
   }, []);
 
+  const botFilesRef = useRef<HTMLInputElement>(null);
   function pickAttachments(files: FileList | readonly File[] | null) {
     if (!files?.length) return;
     if (onAttachmentPick(files)) markEdited();
@@ -649,6 +660,21 @@ const ComposerBody = memo(function Composer({
     }
   }, [replyTarget, replyName, t]);
 
+  const attach = (
+    <Button
+      ref={attachButtonRef}
+      variant="ghost"
+      size="icon"
+      aria-label={t`Attach file`}
+      disabled={disabled}
+      onClick={onShareWorkbook ? undefined : () => fileInputRef.current?.click()}
+      className={`col-start-1 shrink-0 rounded-full border border-border bg-muted text-muted-foreground transition-colors hover:bg-accent hover:text-foreground ${
+        expanded ? "row-start-2" : ""
+      }`}
+    >
+      <Plus size={16} strokeWidth={2} />
+    </Button>
+  );
   return (
     <fieldset
       ref={setFieldset}
@@ -759,23 +785,50 @@ const ComposerBody = memo(function Composer({
           ref={fileInputRef}
           type="file"
           multiple
-          accept={ATTACHMENT_ACCEPT}
+          accept={onShareWorkbook ? ".xlsx" : ATTACHMENT_ACCEPT}
           className="hidden"
-          onChange={(event) => pickAttachments(event.target.files)}
+          onChange={(event) => {
+            const files = event.target.files;
+            pickAttachments(
+              onShareWorkbook
+                ? Array.from(files ?? []).filter((file) =>
+                    file.name.toLowerCase().endsWith(".xlsx"),
+                  )
+                : files,
+            );
+          }}
         />
-        <Button
-          ref={attachButtonRef}
-          variant="ghost"
-          size="icon"
-          aria-label={t`Attach file`}
-          disabled={disabled}
-          onClick={() => fileInputRef.current?.click()}
-          className={`col-start-1 shrink-0 rounded-full border border-border bg-muted text-muted-foreground transition-colors hover:bg-accent hover:text-foreground ${
-            expanded ? "row-start-2" : ""
-          }`}
-        >
-          <Plus size={16} strokeWidth={2} />
-        </Button>
+        {onShareWorkbook ? (
+          <>
+            <input
+              ref={botFilesRef}
+              type="file"
+              multiple
+              accept={ATTACHMENT_ACCEPT}
+              className="hidden"
+              onChange={(event) => {
+                const files = event.target.files;
+                if (files?.length && onAttachmentPick(files, false, "bot")) markEdited();
+                event.target.value = "";
+              }}
+            />
+            <DropdownMenu>
+              <DropdownMenuTrigger render={attach} disabled={disabled} />
+              <DropdownMenuContent align="start" side="top">
+                <DropdownMenuItem onClick={() => botFilesRef.current?.click()}>
+                  <Paperclip />
+                  {t`Attach files to bot`}
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => fileInputRef.current?.click()}>
+                  <Contact />
+                  {t`Contact List only`}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </>
+        ) : (
+          attach
+        )}
         <div
           ref={composerFieldRef}
           data-testid="composer-field"

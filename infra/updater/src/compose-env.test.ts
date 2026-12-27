@@ -248,6 +248,16 @@ function stackEnvironment(files: string[], service: string): Record<string, unkn
 }
 
 describe("api and worker environment allowlists", () => {
+  it("shares one opt-in hospital setting between the API and worker in a tenant stack", () => {
+    const file = path.join(repoRoot, "scripts/deployment/azure/compose.yaml");
+    const { services } = parse(readFileSync(file, "utf8"), { merge: true });
+    for (const service of ["api", "worker"]) {
+      expect(services[service].environment.HOSPITAL_WORKFLOWS_ENABLED).toBe(
+        `\${HOSPITAL_WORKFLOWS_ENABLED:-false}`,
+      );
+    }
+  });
+
   it("finds the reads it is meant to find", () => {
     const api = expectedKeys("api");
     const worker = expectedKeys("worker");

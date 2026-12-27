@@ -671,6 +671,7 @@ test("a secretary can enter leave with a minimal doctor list and no review histo
     const input = route.request().postDataJSON();
     expect(input.operationId).toMatch(/^[a-f0-9-]{36}$/);
     expect(input.requestId).toBeUndefined();
+    expect(input.doctorId).toBe("doctor");
     expect(input.corpId).toBe("D1");
     writes.push(input);
     return route.fulfill({ json: { ok: true } });

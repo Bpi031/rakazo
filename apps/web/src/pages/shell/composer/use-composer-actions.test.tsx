@@ -448,6 +448,24 @@ it("names the open page only on text the chat itself sends", async () => {
   );
 });
 
+it("grants one selected batch of workbooks to the bot, not the next private upload", async () => {
+  act(() => root.render(<Harness extras={{ hospitalInstalled: true }} />));
+  rpc.artifacts.create
+    .mockResolvedValueOnce({ id: "roster" })
+    .mockResolvedValueOnce({ id: "ward" })
+    .mockResolvedValueOnce({ id: "contacts" });
+  rpc.threads.send.mockResolvedValue(null);
+  const named = (name: string) => new File(["data"], name);
+  act(() => void latest.onAttachmentPick([named("roster.xlsx"), named("ward.xlsx")], false, "bot"));
+  act(() => void latest.onAttachmentPick([named("contacts.xlsx")]));
+  await act(async () => void (await latest.sendMessage("Review", [], "nonce-1")));
+  expect(rpc.artifacts.create.mock.calls.map(([item]) => item.shareWorkbookWithBot)).toEqual([
+    true,
+    true,
+    false,
+  ]);
+});
+
 it("never reuses a workbook upload after its permission changes on retry", async () => {
   act(() => root.render(<Harness extras={{ hospitalInstalled: true }} />));
   rpc.artifacts.create

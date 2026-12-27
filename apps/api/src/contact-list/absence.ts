@@ -11,11 +11,13 @@ const schema = z.object({
   absent: z.array(z.string()),
   reviewed: z.array(z.string()),
 });
-export async function presence(store: HospitalStore) {
-  return (await store.get(key, schema)) ?? { month: "", absent: [], reviewed: [] };
+export async function presence(store: HospitalStore, month: string) {
+  const saved = (await store.get(key, schema)) ?? { month: "", absent: [], reviewed: [] };
+  // Omission history identifies returning doctors. A decision only covers the reviewed month.
+  return saved.month === month ? saved : { ...saved, reviewed: [] };
 }
 export async function missingForMonth(store: HospitalStore, state: HospitalState, month: string) {
-  const saved = await presence(store);
+  const saved = await presence(store, month);
   if (saved.month !== month) return [];
   const missing = new Set(saved.absent);
   for (const id of saved.reviewed) missing.delete(id);
@@ -29,7 +31,7 @@ export async function markMissing(
   month: string,
   codes: Set<string>,
 ) {
-  const saved = await presence(store);
+  const saved = await presence(store, month);
   if (month < saved.month) return [];
   const absent = state.doctors.filter((d) => d.active && d.verified && !codes.has(d.corpId));
   const ids = new Set(absent.map((d) => d.id));
@@ -47,7 +49,7 @@ export async function resolveAbsent(
 ) {
   const { month, revision, doctorId, decision } = input;
   checkRevision(state, revision);
-  const saved = await presence(store);
+  const saved = await presence(store, month);
   const doctor = state.doctors.find((d) => d.id === doctorId && d.verified && d.active);
   guard(
     doctor &&
