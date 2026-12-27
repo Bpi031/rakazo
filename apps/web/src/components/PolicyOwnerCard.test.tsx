@@ -637,6 +637,23 @@ it.each(["historical", "rejected", "older", "unchanged"])(
   },
 );
 
+it("follows exception application to an unconfirmed outcome without another decision or turn", async () => {
+  const event = async (running: boolean, status: string) => {
+    fetcher.mockResolvedValueOnce(
+      Response.json({ ...row, status, review: { ...row.review, purpose: "bounded_exception" } }),
+    );
+    await act(async () =>
+      root.render(<PolicyOwnerCard botId="b" reviewId={row.id} running={running} />),
+    );
+  };
+  await event(true, "applying");
+  expect(host.textContent).toContain("Applying the rule exception");
+  await event(false, "needs_attention");
+  expect(host.textContent).toContain("Could not confirm");
+  expect(host.textContent).not.toContain("needs_attention");
+  expect(host.querySelector("input")).toBeNull();
+  expect(rpc.threads.followUp).not.toHaveBeenCalled();
+});
 it("renders direct run progress on thread activity without sending another turn", async () => {
   const event = async (running: boolean, runPhase: string) => {
     fetcher.mockResolvedValueOnce(

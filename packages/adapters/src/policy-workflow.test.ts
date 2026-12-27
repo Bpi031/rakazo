@@ -504,6 +504,54 @@ it("manager chat still requires a private manager and a direct owned message for
   await expect(service.agent("run", "no-message", input)).rejects.toThrow("message");
   expect(row).toBeNull();
 });
+it.each(["rules", "job"] as const)(
+  "discards an approval when a restore interrupts the %s check",
+  async (read) => {
+    ruleSnapshots();
+    Object.assign(snapshot.candidate, {
+      policy: input.policy,
+      workingDirectory: input.workingDirectory,
+    });
+    const { id, digest } = await proposed();
+    await service.decide(actor, id, digest, "approve");
+    const restore = () => db.run.findFirst.mockResolvedValue(null);
+    db.agentWorkbenchRecord.findMany = async () => {
+      restore();
+      return [];
+    };
+    db.routine.findFirst = async () => {
+      restore();
+      return null;
+    };
+    const result = await service.agent(
+      "run",
+      "after-restore",
+      read === "rules"
+        ? { operation: "apply", id }
+        : { operation: "status", id, jobOut: "case/job" },
+    );
+    expect(result).toMatchObject({
+      status: "stale",
+      policyApprovalGranted: false,
+      backgroundSupported: false,
+      solveStarted: false,
+    });
+    expect(result).not.toHaveProperty("receipt");
+    expect(result).not.toHaveProperty("revisionEvidence");
+  },
+);
+it("returns a rejected decision to a late tool call without another approval request", async () => {
+  const { id, digest } = await proposed();
+  await service.decide(actor, id, digest, "reject");
+  execute.mockClear();
+  expect(await service.agent("run", "after-rejection", { operation: "apply", id })).toMatchObject({
+    status: "rejected",
+    adopted: false,
+    policyApprovalGranted: false,
+    solveStarted: false,
+  });
+  expect(execute).not.toHaveBeenCalled();
+});
 it("reuses a source approval across turns without another card or password", async () => {
   const review = await proposed();
   await service.decide(actor, review.id, review.digest, "approve");

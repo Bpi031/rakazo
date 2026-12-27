@@ -24,6 +24,31 @@ export function reviewHelperMatches(saved: string, installed: string) {
   return saved === installed || diagnosisOnlyUpgrade.get(saved) === installed;
 }
 
+export const applicationId = (reviewId: string) =>
+  teamDigest({ reviewId, kind: "protected_apply" });
+
+export async function reviewStatus(
+  db: Pick<PrismaClient, "agentWorkbenchRecord">,
+  review: { id: string; status: string; expiresAt: Date | null },
+  exception: boolean,
+) {
+  const { id, status, expiresAt } = review;
+  // Older workers recorded the claim separately. An interrupted application
+  // must not look like an unused approval, even after its deadline passes.
+  if (exception && status === "approved") {
+    const claim = await db.agentWorkbenchRecord.findUnique({
+      where: { id: applicationId(id) },
+      select: { status: true },
+    });
+    if (claim) return claim.status === "applying" ? "applying" : "needs_attention";
+  }
+  return (status === "approved" || status === "pending" || status === "checked") &&
+    expiresAt &&
+    expiresAt.getTime() <= Date.now()
+    ? "expired"
+    : status;
+}
+
 export const helperDigest = () =>
   teamDigest({ helper: sourceReviewHelper(), library: priorityHelper() });
 export const relaxationDigest = () =>

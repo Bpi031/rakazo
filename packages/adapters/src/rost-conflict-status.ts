@@ -2,7 +2,7 @@ import type { SandboxProvider } from "@rakazo/adapter-kit";
 import type { PrismaClient } from "@rakazo/db";
 import { Prisma, readJsonColumn } from "@rakazo/db";
 import { z } from "zod";
-import { latestReview } from "./policy/policy-workflow-helpers.js";
+import { latestReview, reviewStatus } from "./policy/policy-workflow-helpers.js";
 import {
   observeRostJob,
   RostJobObservationError,
@@ -159,11 +159,6 @@ export async function readRostConflictStatus(deps: Deps, run: Run) {
       ? await latestReview(deps.prisma, scope, run.botId, target.data, true)
       : linked;
   const superseded = linked && review?.id !== linked.id;
-  const expired =
-    review &&
-    ["pending", "approved"].includes(review.status) &&
-    review.expiresAt &&
-    review.expiresAt.getTime() <= Date.now();
   return {
     ...payload,
     id,
@@ -174,7 +169,7 @@ export async function readRostConflictStatus(deps: Deps, run: Run) {
     ...(superseded
       ? { reviewStatus: "superseded" }
       : review
-        ? { reviewId: review.id, reviewStatus: expired ? "expired" : review.status }
+        ? { reviewId: review.id, reviewStatus: await reviewStatus(deps.prisma, review, true) }
         : {}),
     policyApprovalGranted: false,
     relaxationAuthorityGranted: false,

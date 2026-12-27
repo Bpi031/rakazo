@@ -55,7 +55,11 @@ beforeEach(() => {
       teamMemberControl: { findUnique: async () => null },
       routine: { findFirst: findWatch },
       run: { findFirst: readSource },
-      agentWorkbenchRecord: { findUnique: readCheckpoint, findFirst: readDecision },
+      agentWorkbenchRecord: {
+        findUnique: ({ where }: { where: { id: string } }) =>
+          where.id === checkpointId ? readCheckpoint({ where }) : null,
+        findFirst: readDecision,
+      },
     } as unknown as Parameters<typeof readRostConflictStatus>[0]["prisma"],
     sandbox: { execute } as unknown as Parameters<typeof readRostConflictStatus>[0]["sandbox"],
   };

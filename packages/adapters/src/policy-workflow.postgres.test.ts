@@ -20,6 +20,8 @@ describe.skipIf(!url)("Policy receipts with isolated PostgreSQL", () => {
       isDeploymentOwner: false,
     };
     let calls = 0;
+    let applications = 0;
+    let duplicate: unknown;
     const watch = {
       binding: teamDigest({ id }),
       deadlineUtc: Math.floor(Date.now() / 1000) + 3600,
@@ -44,6 +46,28 @@ describe.skipIf(!url)("Policy receipts with isolated PostgreSQL", () => {
         }
         calls++;
         const input = JSON.parse(Buffer.from(request.argv.at(-2)!, "base64").toString());
+        if (input.operation === "apply_relaxation") {
+          applications++;
+          if (applications === 1)
+            duplicate = await service.agent(id, "concurrent", {
+              operation: "apply",
+              id: input.receipt.reviewId,
+            });
+          yield {
+            type: "stdout",
+            data: JSON.stringify({
+              status: "applied",
+              policy: input.policy,
+              workingDirectory: input.workingDirectory,
+              decisionId: "decision_" + "a".repeat(24),
+              ledgerSha256: "c".repeat(64),
+              solveStarted: false,
+              backgroundLedgerSupported: false,
+            }),
+          };
+          yield { type: "exit", code: 0 };
+          return;
+        }
         yield {
           type: "stdout",
           data: JSON.stringify(
@@ -237,9 +261,10 @@ describe.skipIf(!url)("Policy receipts with isolated PostgreSQL", () => {
             digest: teamDigest(newer),
           },
         });
-        expect(
-          await service.agent(id, "new-review", { ...proposal, flowId: nextFlowId }),
-        ).toMatchObject({ status: "pending" });
+        const next = await service.agent(id, "new-review", { ...proposal, flowId: nextFlowId });
+        expect(next).toMatchObject({ status: "pending" });
+        if (!("id" in next) || typeof next.id !== "string")
+          throw new Error("Missing new exception review");
         const superseded = await service.agent(id, "status", { operation: "conflict_status" });
         expect(superseded).toMatchObject({
           status: "needs_attention",
@@ -248,6 +273,23 @@ describe.skipIf(!url)("Policy receipts with isolated PostgreSQL", () => {
         });
         expect(superseded).not.toHaveProperty("reviewId");
         expect(calls).toBe(afterDecision + 1);
+        const latest = await service.get(actor, next.id);
+        await service.decide(actor, latest.id, latest.digest, "approve");
+        const apply = { operation: "apply", id: latest.id };
+        expect(await service.agent(id, "apply", apply)).toMatchObject({
+          status: "applied",
+          solveStarted: false,
+        });
+        expect(duplicate).toMatchObject({ status: "applying", solveStarted: false });
+        expect(await service.agent(id, "retry", apply)).toMatchObject({
+          status: "applied",
+          solveStarted: false,
+        });
+        expect(applications).toBe(1);
+        expect(await service.get(actor, latest.id)).toMatchObject({
+          status: "applied",
+          receipt: { relaxationAuthorityGranted: false },
+        });
       });
     } finally {
       await root.agentWorkbenchRecord.deleteMany({ where: { runId: id } });

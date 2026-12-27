@@ -80,6 +80,29 @@ function suggestedLimit(review: Review) {
   const hint = review.review.suggestedMinutes ?? review.hints?.lastMinutes ?? estimate;
   return String(Math.min(max, Math.max(1, hint)));
 }
+function ExceptionStatus({ status }: { status: string }) {
+  switch (status) {
+    case "approved":
+      return <Trans>Exception approved. Application pending.</Trans>;
+    case "applying":
+      return <Trans>Applying the rule exception. Completion is not confirmed.</Trans>;
+    case "applied":
+      return <Trans>Rule exception applied. No roster was started.</Trans>;
+    case "needs_attention":
+      return (
+        <Trans>
+          Could not confirm whether the exception was applied. Check the existing result before
+          continuing.
+        </Trans>
+      );
+    case "expired":
+      return <Trans>Exception review expired.</Trans>;
+    case "rejected":
+      return <Trans>Rule exception rejected.</Trans>;
+    default:
+      return <Trans>Refresh to check the exception.</Trans>;
+  }
+}
 class RosterBusyError extends Error {}
 class RosterRulesPendingError extends Error {}
 async function api(path: string, body?: unknown, spaceId?: string | null) {
@@ -175,12 +198,13 @@ function ReviewCard({ botId, reviewId, running }: CardProps) {
   // Thread activity arrives over the live subscription; no polling or chat send.
   const lastSignal = useRef(running);
   const approved = review && !review.historical && review.status === "approved";
+  const applying = review && !review.historical && review.status === "applying";
   const pending = review && !review.historical && review.status === "pending";
   const canTimeRun = review && !review.historical && review.timedRunAvailable;
   useEffect(() => {
     if (busy || pending === null || running === undefined || running === lastSignal.current) return;
     lastSignal.current = running;
-    if (!approved && !(pending && !running)) return;
+    if (!approved && !applying && !(pending && !running)) return;
     let live = true;
     void api("review/" + reviewId, undefined, spaceId)
       .then((value) => {
@@ -213,7 +237,18 @@ function ReviewCard({ botId, reviewId, running }: CardProps) {
     return () => {
       live = false;
     };
-  }, [approved, pending, canTimeRun, botId, reviewId, review?.digest, spaceId, running, busy]);
+  }, [
+    approved,
+    applying,
+    pending,
+    canTimeRun,
+    botId,
+    reviewId,
+    review?.digest,
+    spaceId,
+    running,
+    busy,
+  ]);
   function changeDraftDelivery(current: Review, retire = false) {
     const offer = retire
       ? current.draftRetirement?.offer
@@ -635,7 +670,7 @@ function ReviewCard({ botId, reviewId, running }: CardProps) {
       </Trans>
     </p>
   );
-  if (review?.status === "approved")
+  if (review?.status === "approved" && review.review.purpose !== "bounded_exception")
     return (
       <section
         aria-label="Recorded policy change"
@@ -920,7 +955,11 @@ function ReviewCard({ botId, reviewId, running }: CardProps) {
           {details}
           {review.status !== "pending" && (
             <p role="status" className="text-body">
-              <Trans>Status: {review.status}</Trans>
+              {review.review.purpose === "bounded_exception" ? (
+                <ExceptionStatus status={review.status} />
+              ) : (
+                <Trans>Status: {review.status}</Trans>
+              )}
             </p>
           )}
           {review.status === "pending" && (

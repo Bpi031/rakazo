@@ -61,12 +61,14 @@ export {
 import {
   amendmentDigest,
   amendmentHelper,
+  applicationId,
   helperDigest,
   latestReview,
   priorityHelper,
   relaxationDigest,
   relaxationHelper,
   reviewHelperMatches,
+  reviewStatus,
   rosterCalendarHelper,
   sourceReviewHelper,
 } from "./policy-workflow-helpers.js";
@@ -81,6 +83,16 @@ export {
 
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 const workflowResult = z.record(z.string(), z.unknown());
+const appliedException = z.object({
+  status: z.literal("applied"),
+  decisionId: z.string().regex(/^decision_[a-f0-9]{24}$/),
+  ledgerSha256: hex,
+  policy: relative,
+  workingDirectory: cwd,
+  solveStarted: z.literal(false),
+  backgroundLedgerSupported: z.literal(false),
+  action: z.string().optional(),
+});
 type Data = z.infer<typeof workflowResult>;
 const reviewPayload = z.looseObject({
   review: z.looseObject({
@@ -142,11 +154,27 @@ function storedPayload<T extends z.ZodType>(schema: T, row: { id: string; payloa
   );
 }
 
+function applicationState(id: string, status: string) {
+  return {
+    id,
+    status,
+    solveStarted: false,
+    computeAllowanceGranted: false,
+    relaxationAuthorityGranted: false,
+    action:
+      status === "applied"
+        ? "The approved exception was applied. Do not apply it again."
+        : "Application already claimed; inspect its ledger and receipt. Never retry after an uncertain result.",
+  };
+}
+
 function staleTurn(id: string) {
   return {
     status: "stale",
     id,
     policyApprovalGranted: false,
+    relaxationAuthorityGranted: false,
+    computeAllowanceGranted: false,
     backgroundSupported: false,
     solveStarted: false,
   } as const;
@@ -222,8 +250,18 @@ export class PolicyWorkflow {
       throw new Error("An existing private manager computer is required");
     return { bot, scope };
   }
-  private async execute(actor: Actor, botId: string, input: Data) {
+  private async execute(
+    actor: Actor,
+    botId: string,
+    input: Data,
+    expectedComputerId?: string | null,
+  ) {
     const { bot } = await this.owned(actor, botId);
+    if (
+      expectedComputerId !== undefined &&
+      (!expectedComputerId || expectedComputerId !== bot.computerId || bot.computerSwitching)
+    )
+      throw new Error("Reviewed computer changed");
     const operation = z.string().parse(input.operation);
     const timeout =
       input.operation === "capture_amendment"
@@ -441,14 +479,12 @@ export class PolicyWorkflow {
       delegateHere && row.status === "approved"
         ? await readRosterRerunDelegation(this.deps.prisma, context.scope, row)
         : undefined;
+    const status = await reviewStatus(this.deps.prisma, row, payload.review.kind === "relaxation");
     return {
       id,
       botId: row.botId,
       digest: row.digest,
-      status:
-        row.status === "pending" && row.expiresAt && row.expiresAt.getTime() <= Date.now()
-          ? "expired"
-          : row.status,
+      status,
       expiresAt: row.expiresAt,
       approvalMode,
       historical: false as const,
@@ -456,7 +492,7 @@ export class PolicyWorkflow {
       ...(payload.review.purpose === "rule_change"
         ? { ruleChanges: ruleComparison(payload.review.snapshot, payload.review.ruleIds) }
         : {}),
-      timedRunAvailable: runOffered,
+      timedRunAvailable: runOffered && (status === "approved" || status === "pending"),
       runUnavailable: canRequestRun && !runOffered,
       runPhase:
         context && row.status === "approved" && bot.profile === "roster"
@@ -467,7 +503,7 @@ export class PolicyWorkflow {
           : undefined,
       maximumMinutes: maximumMinutes(),
       hints,
-      ...(delegateHere
+      ...(delegateHere && (status === "approved" || status === "pending")
         ? {
             rerunConsent: {
               grant: grant
@@ -481,9 +517,9 @@ export class PolicyWorkflow {
             },
           }
         : {}),
-      // Some older exception receipts set this flag on rejection. Keep the audit row intact.
+      // The stored decision is history, not a fresh grant to apply an exception.
       receipt:
-        payload.receipt?.decision === "reject"
+        payload.receipt && (status !== "approved" || payload.receipt.decision === "reject")
           ? { ...payload.receipt, relaxationAuthorityGranted: false }
           : (payload.receipt ?? null),
       solveStarted: false,
@@ -669,6 +705,15 @@ export class PolicyWorkflow {
     return rosterCaseMonth.parse(observed.value.month);
   }
 
+  private async stillCurrent(
+    run: Run,
+    actor: Actor,
+    { row, payload }: Awaited<ReturnType<PolicyWorkflow["load"]>>,
+  ) {
+    const context = await this.currentContext(this.deps.prisma, actor, row, payload.review);
+    return sameCheckpoint(run, context) && (!row.expiresAt || row.expiresAt.getTime() > Date.now());
+  }
+
   async ruleTaskEvidence(run: Run, id: string, ruleIds: string[]) {
     const actor = {
       userId: run.userId,
@@ -691,14 +736,7 @@ export class PolicyWorkflow {
     const fingerprint = reviewedRuleFingerprint(payload.review.snapshot.candidate, ruleIds);
     if (!fingerprint) return;
     const month = await this.captureReviewedMonth(actor, loaded, true);
-    if (
-      !sameCheckpoint(
-        run,
-        await this.currentContext(this.deps.prisma, actor, row, payload.review),
-      ) ||
-      (row.expiresAt && row.expiresAt.getTime() <= Date.now())
-    )
-      return;
+    if (!(await this.stillCurrent(run, actor, loaded))) return;
     return {
       month,
       ruleIds: live.ruleIds,
@@ -997,11 +1035,7 @@ export class PolicyWorkflow {
     id: string,
     { row, payload }: Awaited<ReturnType<PolicyWorkflow["load"]>>,
   ) {
-    const now = Date.now();
-    let status =
-      row.status !== "rejected" && row.expiresAt && row.expiresAt.getTime() <= now
-        ? "expired"
-        : row.status;
+    let status = await reviewStatus(this.deps.prisma, row, payload.review.kind === "relaxation");
     let fileRejection: PolicyFileRejection | undefined;
     if (status === "checked" && !managerChatPolicy()) status = "review_required";
     if (status === "approved" || status === "pending" || status === "checked") {
@@ -1066,6 +1100,12 @@ export class PolicyWorkflow {
               : status === "stale"
                 ? "The exact source, inputs or runtime changed. Check the current revision; do not adopt stale evidence or restart a solve."
                 : "Use the authenticated manager review card; do not ask for repeated chat consent or invent approval.",
+      ...(status === "expired"
+        ? { action: "This review expired. Do not apply it or start a solve." }
+        : {}),
+      ...(["applying", "needs_attention", "applied"].includes(status)
+        ? applicationState(id, status)
+        : {}),
       ...fileRejection?.agentResult(),
     };
   }
@@ -1256,11 +1296,13 @@ export class PolicyWorkflow {
       run.trigger === "user"
     ) {
       const timingHistory = await this.timingHistory(run, loaded);
+      if (!(await this.stillCurrent(run, actor, loaded))) return staleTurn(id);
       if (timingHistory) return { ...live, timingHistory };
     }
     if (!jobOut || !live.backgroundSupported) return live;
     const { computerId, snapshot } = payload.review;
     const report = await jobReport(this.deps, run, jobOut, computerId, snapshot.candidate);
+    if (!(await this.stillCurrent(run, actor, loaded))) return staleTurn(id);
     return { ...live, ...report };
   }
 
@@ -1339,20 +1381,24 @@ export class PolicyWorkflow {
       if (row.botId !== run.botId) throw new Error("Exact owned policy required");
       if (!sameCheckpoint(run, loaded.context))
         throw new Error("Exact owned policy branch required");
+      const live = await this.checkedStatus(actor, input.id, loaded);
+      if (["rejected", "expired", "stale", "verification_unavailable"].includes(live.status))
+        return { ...live, adopted: false, backgroundSupported: false };
       if (payload.review.kind !== "relaxation") {
-        const live = await this.status(actor, input.id);
-        if (live.status === "stale" || live.status === "verification_unavailable")
-          return { ...live, adopted: false, backgroundSupported: false };
         const checked =
           managerChatPolicy() && live.status === "checked" && payload.review.managerRequest;
         if (!checked && (live.status !== "approved" || payload.receipt?.decision !== "approve"))
           throw new Error("Manager decision required");
-        if (!(await this.reviewIncludesRuleTasks(run, actor, input.id)))
+        const coversTasks = await this.reviewIncludesRuleTasks(run, actor, input.id);
+        if (!(await this.stillCurrent(run, actor, loaded)))
+          return { ...staleTurn(input.id), adopted: false };
+        if (!coversTasks)
           return {
-            ...live,
+            ...staleTurn(input.id),
             status: "rule_changes_pending",
             adopted: false,
-            backgroundSupported: false,
+            action:
+              "Resolve outstanding rule changes before using this draft. No solve was started.",
           };
         // Source revisions are already separate drafts. Adoption never overwrites a baseline or active job.
         return {
@@ -1363,22 +1409,25 @@ export class PolicyWorkflow {
             "Use this exact checked .rost revision with its working directory for rost job start --background in a fresh output directory. Use only the manager-authorized unused allowance; register its token-free completion watch. Never copy or strip an existing relaxation ledger.",
         };
       }
-      const applyId = teamDigest({ reviewId: row.id, kind: "protected_apply" });
-      const existing = await this.deps.prisma.agentWorkbenchRecord.findUnique({
-        where: { id: applyId },
-      });
-      if (existing)
-        return {
-          id: input.id,
-          status: existing.status,
-          action:
-            "Application already claimed; inspect its ledger and receipt. Never retry after an uncertain result.",
-        };
-      const live = await this.status(actor, input.id);
-      if (live.status !== "approved" || !payload.receipt || payload.receipt.decision !== "approve")
+      const applyId = applicationId(row.id);
+      if (["applying", "needs_attention", "applied"].includes(live.status))
+        return applicationState(input.id, live.status);
+      if (live.status !== "approved" || payload.receipt?.decision !== "approve")
         throw new Error("Manager decision required");
+      const turn = { ...run, id: runId };
       await this.deps.prisma.$transaction(async (tx) => {
+        if (!(await lockCurrentTurn(tx, turn))) throw new Error("Inactive exception turn");
         await this.lockReview(tx, actor, loaded);
+        const claimed = await tx.agentWorkbenchRecord.updateMany({
+          where: {
+            id: row.id,
+            digest: row.digest,
+            status: "approved",
+            expiresAt: { gt: new Date() },
+          },
+          data: { status: "applying" },
+        });
+        if (claimed.count !== 1) throw new Error("Exception review changed");
         await tx.agentWorkbenchRecord.create({
           data: {
             id: applyId,
@@ -1393,38 +1442,55 @@ export class PolicyWorkflow {
           },
         });
       });
+      let result: z.infer<typeof appliedException> | undefined;
       try {
-        const result = await this.execute(actor, run.botId, {
-          ...payload.review.capture,
-          operation: "apply_relaxation",
-          snapshot: payload.review.snapshot,
-          receipt: payload.receipt,
-        });
-        await this.deps.prisma.agentWorkbenchRecord.updateMany({
-          where: { id: applyId, status: "applying" },
-          data: { status: "applied", payload: json(result.value) },
-        });
-        await this.deps.prisma.agentWorkbenchRecord.updateMany({
-          where: { id: row.id, status: "approved" },
-          data: { status: "applied" },
-        });
-        return {
-          id: row.id,
-          ...result.value,
-          deadlineUtc: payload.review.deadlineUtc,
-          computeAllowanceGranted: false,
-        };
+        const { value } = await this.execute(
+          actor,
+          run.botId,
+          {
+            ...payload.review.capture,
+            operation: "apply_relaxation",
+            snapshot: payload.review.snapshot,
+            receipt: payload.receipt,
+          },
+          payload.review.computerId,
+        );
+        const confirmed = appliedException.parse(value);
+        if (
+          confirmed.policy === payload.review.capture.policy &&
+          confirmed.workingDirectory === payload.review.capture.workingDirectory
+        )
+          result = confirmed;
       } catch {
-        await this.deps.prisma.agentWorkbenchRecord.updateMany({
-          where: { id: applyId, status: "applying" },
-          data: { status: "needs_attention" },
-        });
-        return {
-          id: row.id,
-          status: "needs_attention",
-          action: "Exact apply not confirmed. Inspect the ledger; no automatic retry or solve.",
-        };
+        // The ledger could already exist. Keep the claim even without a receipt.
       }
+      const state = await this.deps.prisma.$transaction(async (tx) => {
+        const active = await lockCurrentTurn(tx, turn);
+        const current =
+          active &&
+          (await this.currentContext(tx, actor, { ...row, status: "applying" }, payload.review));
+        const saved = await tx.agentWorkbenchRecord.updateMany({
+          where: { id: applyId, runId, digest: row.digest, status: "applying" },
+          data: result
+            ? { status: "applied", payload: json(result) }
+            : { status: "needs_attention" },
+        });
+        const status = result && saved.count === 1 ? "applied" : "needs_attention";
+        const settled = await tx.agentWorkbenchRecord.updateMany({
+          where: { id: row.id, digest: row.digest, status: "applying" },
+          data: { status },
+        });
+        if (settled.count !== 1) throw new Error("Exception application changed");
+        return current && sameCheckpoint(turn, current) ? status : "stale";
+      });
+      if (state === "stale") return staleTurn(input.id);
+      if (!result || state !== "applied") return applicationState(input.id, "needs_attention");
+      return {
+        id: row.id,
+        ...result,
+        deadlineUtc: payload.review.deadlineUtc,
+        computeAllowanceGranted: false,
+      };
     }
     const id = teamDigest({ runId, effectKey, kind: "policy-workflow" });
     if (input.operation === "amendment_review") {

@@ -41,6 +41,16 @@ type Lookup = {
   status?: string | { in: string[] };
 };
 const reviewed = z.object({ id: z.string() });
+const applied = {
+  status: "applied",
+  policy: request.policy,
+  workingDirectory: request.workingDirectory,
+  decisionId: "decision_" + "a".repeat(24),
+  ledgerSha256: "c".repeat(64),
+  solveStarted: false,
+  backgroundLedgerSupported: false,
+};
+let onApply: () => Promise<unknown>;
 let records: Map<string, Row>,
   service: PolicyWorkflow,
   snapshot: {
@@ -53,6 +63,7 @@ let records: Map<string, Row>,
   calls: string[];
 beforeEach(() => {
   calls = [];
+  onApply = async () => applied;
   generation = 0;
   records = new Map();
   const payload = {
@@ -170,11 +181,7 @@ beforeEach(() => {
       });
     yield {
       type: "stdout",
-      data: JSON.stringify(
-        input.operation === "apply_relaxation"
-          ? { status: "applied", solveStarted: false }
-          : snapshot,
-      ),
+      data: JSON.stringify(input.operation === "apply_relaxation" ? await onApply() : snapshot),
     };
     yield { type: "exit", code: 0 };
   });
@@ -198,6 +205,106 @@ it("requires an exact manager review before applying, with no password or solve"
   await service.agent("r", "retry", { operation: "apply", id: visible.id });
   expect(calls).toHaveLength(count);
   expect(calls.filter((c) => c === "apply_relaxation")).toHaveLength(1);
+});
+async function approveException() {
+  const { id } = reviewed.parse(await service.agent("r", "review", request));
+  const { digest } = await service.get(actor, id);
+  await service.decide(actor, id, digest, "approve");
+  return id;
+}
+
+it.each(["missing ledger", "wrong policy", "failed", "lost reply", "lost claim"] as const)(
+  "does not confirm or retry an uncertain exception: %s",
+  async (fault) => {
+    const id = await approveException();
+    const applyId = teamDigest({ reviewId: id, kind: "protected_apply" });
+    onApply = async () => {
+      if (fault === "lost reply") throw Error("interrupted");
+      if (fault === "failed") return { ...applied, status: "failed" };
+      if (fault === "wrong policy") return { ...applied, policy: "workspace/case/other.rost" };
+      if (fault === "missing ledger") return { ...applied, ledgerSha256: undefined };
+      records.get(applyId)!.status = "needs_attention";
+      return applied;
+    };
+    const apply = { operation: "apply", id };
+    expect(await service.agent("r", "apply", apply)).toMatchObject({
+      status: "needs_attention",
+      solveStarted: false,
+    });
+    expect(await service.status(actor, id)).toMatchObject({
+      status: "needs_attention",
+      policyApprovalGranted: false,
+      relaxationAuthorityGranted: false,
+    });
+    expect(await service.get(actor, id)).toMatchObject({
+      status: "needs_attention",
+      receipt: { decision: "approve", relaxationAuthorityGranted: false },
+    });
+    expect(await service.agent("r", "retry", apply)).toMatchObject({
+      status: "needs_attention",
+      solveStarted: false,
+    });
+    expect(calls.filter((c) => c === "apply_relaxation")).toHaveLength(1);
+  },
+);
+it("does not advertise an in-flight exception as unused or expire an applied decision", async () => {
+  const id = await approveException();
+  let during: unknown;
+  onApply = async () => {
+    during = await service.status(actor, id);
+    return applied;
+  };
+  await service.agent("r", "apply", { operation: "apply", id });
+  expect(during).toMatchObject({ status: "applying", relaxationAuthorityGranted: false });
+  records.get(id)!.expiresAt = new Date(0);
+  expect(await service.status(actor, id)).toMatchObject({
+    status: "applied",
+    relaxationAuthorityGranted: false,
+  });
+  expect(await service.get(actor, id)).toMatchObject({
+    status: "applied",
+    receipt: { relaxationAuthorityGranted: false },
+  });
+});
+it("shows an expired unused exception consistently without changing the approval receipt", async () => {
+  const id = await approveException();
+  records.get(id)!.expiresAt = new Date(0);
+  expect(await service.get(actor, id)).toMatchObject({
+    status: "expired",
+    receipt: { decision: "approve", relaxationAuthorityGranted: false },
+  });
+  expect(records.get(id)!.payload.receipt).toMatchObject({ relaxationAuthorityGranted: true });
+});
+it("does not pass an old branch's apply result to a restored checkpoint", async () => {
+  const id = await approveException();
+  onApply = async () => {
+    generation++;
+    return applied;
+  };
+  const result = await service.agent("r", "apply", { operation: "apply", id });
+  expect(result).toMatchObject({
+    status: "stale",
+    solveStarted: false,
+    computeAllowanceGranted: false,
+  });
+  expect(result).not.toHaveProperty("ledgerSha256");
+  expect(await service.get(actor, id)).toMatchObject({ historical: true });
+});
+it("does not offer a legacy approved review after a separate interrupted claim", async () => {
+  const id = await approveException();
+  const applyId = teamDigest({ reviewId: id, kind: "protected_apply" });
+  records.set(applyId, {
+    ...records.get(id)!,
+    id: applyId,
+    kind: "policy_relaxation_apply",
+    status: "needs_attention",
+  });
+  expect(await service.get(actor, id)).toMatchObject({ status: "needs_attention" });
+  expect(await service.agent("r", "repeat", { operation: "apply", id })).toMatchObject({
+    status: "needs_attention",
+    solveStarted: false,
+  });
+  expect(calls).not.toContain("apply_relaxation");
 });
 it("records no exception authority on a rejected review, including its stored receipt", async () => {
   const { id } = reviewed.parse(await service.agent("r", "review", request));
@@ -261,9 +368,12 @@ it.each(["source", "expiry", "rejection"])(
     );
     if (mode === "source") snapshot.baseline.sourceSha256 = "b".repeat(64);
     if (mode === "expiry") records.get(review.id)!.expiresAt = new Date(0);
-    await expect(
-      service.agent("r", "apply", { operation: "apply", id: review.id }),
-    ).rejects.toThrow();
+    expect(await service.agent("r", "apply", { operation: "apply", id: review.id })).toMatchObject({
+      status: mode === "source" ? "stale" : mode === "expiry" ? "expired" : "rejected",
+      relaxationAuthorityGranted: false,
+      computeAllowanceGranted: false,
+      solveStarted: false,
+    });
     expect(calls).not.toContain("apply_relaxation");
   },
 );
