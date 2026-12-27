@@ -30,9 +30,10 @@ import {
   createDb,
   createThreadMessage,
   loadRunHistoryMessages,
+  runAsTenant,
   withCheckpointWorkspaceWrite,
 } from "@rakazo/db";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, aroundEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { destroyBot } from "./bots/child-bots.js";
 import { CheckpointFiles, parseCheckpointFileManifest } from "./checkpoints/checkpoint-files.js";
 import { CheckpointService } from "./checkpoints/checkpoint-service.js";
@@ -120,6 +121,7 @@ describe.skipIf(!enabled).each(["dedicated", "team"] as const)(
       signal: AbortSignal.timeout(120_000),
     });
 
+    aroundEach((run) => runAsTenant(actor, run));
     beforeAll(async () => {
       prisma = db!.prisma;
       vi.stubEnv("TEAM_MANAGEMENT_ENABLED", "0");
@@ -207,7 +209,11 @@ describe.skipIf(!enabled).each(["dedicated", "team"] as const)(
       }
     });
 
-    async function bot(botId: string, requestedMode: "dedicated" | "team" = mode) {
+    async function bot(
+      botId: string,
+      requestedMode: "dedicated" | "team" = mode,
+      profile: "general" | "roster" = "general",
+    ) {
       const sharedHome = `${scope}-team`;
       const homeKey = requestedMode === "team" ? sharedHome : botId;
       const computerId = `${homeKey}-computer`;
@@ -240,6 +246,7 @@ describe.skipIf(!enabled).each(["dedicated", "team"] as const)(
           userId: actor.userId,
           spaceId: actor.spaceId,
           name: "Same name",
+          profile,
           color: "blue",
           instructions: `INSTRUCTIONS:${botId}`,
         },
@@ -289,7 +296,11 @@ describe.skipIf(!enabled).each(["dedicated", "team"] as const)(
         data: { state: "stopped", providerRef: null },
       });
       const offline = await service.status(actor, botId);
-      expect(offline).toMatchObject({ generation: online.generation, blocked: false, workspaceOffline: true });
+      expect(offline).toMatchObject({
+        generation: online.generation,
+        blocked: false,
+        workspaceOffline: true,
+      });
       expect(offline.revision).not.toBe(online.revision);
       const listing = await service.list(actor, botId);
       expect(listing.revision).toBe(offline.revision);
@@ -301,7 +312,9 @@ describe.skipIf(!enabled).each(["dedicated", "team"] as const)(
         data: { state: "running", providerRef: computer.providerRef },
       });
       expect(await service.status(actor, botId)).toEqual(online);
-      expect((await service.list(actor, botId)).checkpoints.map(({ id }) => id)).toContain(saved.id);
+      expect((await service.list(actor, botId)).checkpoints.map(({ id }) => id)).toContain(
+        saved.id,
+      );
     });
 
     it("deduplicates incremental files across the same Bot's branches without sharing another Bot's pool", async () => {
@@ -885,7 +898,7 @@ describe.skipIf(!enabled).each(["dedicated", "team"] as const)(
 
     it("fences an in-flight completion and workbook across an interrupted file restore", async () => {
       const id = `${scope}-completion-race`;
-      const { workspace, computer } = await bot(id);
+      const { workspace, computer } = await bot(id, mode, "roster");
       const report = path.join(workspace, "Roster.xlsx");
       await writeFile(report, "checkpoint workbook");
       const checkpoint = await save(id);

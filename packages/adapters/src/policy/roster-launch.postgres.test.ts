@@ -35,7 +35,7 @@ import {
 import { teamDigest } from "../teams/team-policy.js";
 import { PolicyWorkflow } from "./policy-workflow.js";
 import { helperDigest } from "./policy-workflow-helpers.js";
-import { queueRosterCard } from "./roster-card-queue.js";
+import { queueRosterCard, RosterRulesPendingError } from "./roster-card-queue.js";
 import type { RosterDraftVerifier } from "./roster-delivery.js";
 import {
   getRosterDeliveryOffer,
@@ -53,6 +53,13 @@ import { rosterLaunchSlotOccupied } from "./roster-launch-slot.js";
 import type { QualifiedRosterHost } from "./roster-native-launcher.js";
 import { nativeRosterLauncher } from "./roster-native-launcher.js";
 import { createRosterWatchRecovery } from "./roster-watch-recovery.js";
+import {
+  readRuleTasks,
+  ruleTaskBranch,
+  ruleTaskId,
+  ruleTaskScope,
+  ruleTasksBlockRun,
+} from "./rule-task-records.js";
 import { readRosterRerunDelegation, writeRosterRerunDelegation } from "./solve-memory.js";
 
 const url = process.env.ROST_USAGE_SMOKE_DATABASE_URL;
@@ -901,6 +908,208 @@ describe.skipIf(!url)("fenced delegated roster launch in PostgreSQL", () => {
       ).resolves.toMatchObject({
         rerunConsent: { grant: null },
       });
+    }));
+
+  it("drops a late review from a branch restored while the agent was checking the draft", () =>
+    withFixture(async ({ workflow, direct, execute, chat, prisma }) => {
+      const { runId } = await direct();
+      const check = execute.getMockImplementation()!;
+      execute.mockImplementationOnce(async function* (...args) {
+        yield* check(...args);
+        await prisma.thread.update({
+          where: { id: chat.threadId },
+          data: { checkpointBlocked: true },
+        });
+      });
+      await expect(
+        workflow.agent(runId, "late-review", {
+          operation: "review",
+          policy: "workspace/new.rost",
+          workingDirectory: "workspace",
+          baseline: "workspace/fixture.rost",
+          baselineWorkingDirectory: "workspace",
+          purpose: "new_policy",
+          reason: "Updated rules",
+        }),
+      ).rejects.toThrow("inactive checkpoint");
+      expect(
+        await prisma.agentWorkbenchRecord.count({ where: { runId, kind: "policy_owner_review" } }),
+      ).toBe(0);
+    }));
+
+  it.each(["approve", "reject"] as const)(
+    "does not save %s if the checkpoint changes during the file check",
+    (decision) =>
+      withFixture(async ({ pendingReview, workflow, chat, prisma, execute }) => {
+        const row = await pendingReview();
+        const actor = { ...chat, email: "", isDeploymentOwner: false };
+        const check = execute.getMockImplementation()!;
+        execute.mockImplementationOnce(async function* (...args) {
+          yield* check(...args);
+          await prisma.thread.update({
+            where: { id: chat.threadId },
+            data: { checkpointGeneration: { increment: 1 } },
+          });
+        });
+        await expect(workflow.decide(actor, row.id, row.digest, decision)).rejects.toThrow();
+        expect(
+          await prisma.agentWorkbenchRecord.findUniqueOrThrow({ where: { id: row.id } }),
+        ).toMatchObject({ status: "pending", payload: row.payload });
+        expect(await prisma.teamAudit.count({ where: { targetId: row.id } })).toBe(0);
+        expect(await workflow.get(actor, row.id)).toMatchObject({ historical: true });
+      }),
+  );
+
+  it("checks open rules at queue time and reopens the exact task after rejection", () =>
+    withFixture(async ({ workflow, pendingReview, chat, prisma, message }) => {
+      const row = await pendingReview();
+      const actor = { ...chat, email: "", isDeploymentOwner: false };
+      const scope = { ...chat, branchId: null, checkpointGeneration: 0 };
+      const source = await message("Update the January duty limit");
+      const input = {
+        id: row.id,
+        digest: row.digest,
+        botId: chat.botId,
+        requestId: randomUUID(),
+        minutes: 10,
+        approve: { confirmed: true as const },
+      };
+      const prepared = await workflow.prepareRosterRun(actor, input);
+      const id = ruleTaskId(scope, source.id);
+      const task = {
+        branch: ruleTaskBranch(scope),
+        messageId: source.id,
+        target: "monthly_roster",
+        from: "2027-01",
+        review: null,
+      };
+      await prisma.agentWorkbenchRecord.create({
+        data: {
+          ...ruleTaskScope(scope),
+          id,
+          payload: task,
+          digest: teamDigest(task),
+          status: "requested",
+        },
+      });
+      await expect(queueRosterCard(prisma, actor, input, prepared)).rejects.toBeInstanceOf(
+        RosterRulesPendingError,
+      );
+      const checked = await workflow.prepareRosterRun(actor, input);
+      expect(checked.ruleCheck?.month).toBe("2027-01");
+      await expect(queueRosterCard(prisma, actor, input, checked)).rejects.toBeInstanceOf(
+        RosterRulesPendingError,
+      );
+      expect(
+        await prisma.run.count({ where: { threadId: chat.threadId, trigger: "follow_up" } }),
+      ).toBe(0);
+      expect(await prisma.teamAudit.count({ where: { targetId: row.id } })).toBe(0);
+      const proof = {
+        review: row.id,
+        month: "2027-01",
+        ruleIds: ["duty_limit"],
+        fingerprint: "a".repeat(64),
+      };
+      const february = { ...proof, month: "2027-02", review: "b".repeat(64) };
+      const linked = { ...task, review: row.id, evidence: proof, earlierEvidence: [february] };
+      await prisma.agentWorkbenchRecord.update({
+        where: { id },
+        data: { payload: linked, digest: teamDigest(linked), status: "checked" },
+      });
+      expect(await ruleTasksBlockRun(prisma, scope, "2027-01", row.id)).toBe(false);
+      await workflow.decide(actor, row.id, row.digest, "reject");
+      const tasks = await readRuleTasks(prisma, scope);
+      expect(tasks.tasks[0]).toMatchObject({
+        status: "draft",
+        payload: { review: null, earlierEvidence: [february] },
+      });
+      expect(tasks.tasks[0]?.payload.evidence).toBeUndefined();
+      expect(await ruleTasksBlockRun(prisma, scope, "2027-01", row.id)).toBe(true);
+      expect(await ruleTasksBlockRun(prisma, scope, "2027-02", february.review)).toBe(false);
+    }));
+
+  it("allows one decision across two tabs and never queues an already rejected card", () =>
+    withFixture(async ({ workflow, pendingReview, chat, prisma, message }) => {
+      const row = await pendingReview();
+      const actor = { ...chat, email: "", isDeploymentOwner: false };
+      await message("Review the new rules.");
+      const input = {
+        id: row.id,
+        digest: row.digest,
+        botId: chat.botId,
+        requestId: randomUUID(),
+        minutes: 10,
+        approve: { confirmed: true as const },
+      };
+      const prepared = await workflow.prepareRosterRun(actor, input);
+      await workflow.decide(actor, row.id, row.digest, "reject");
+      await expect(queueRosterCard(prisma, actor, input, prepared)).rejects.toThrow();
+      expect(
+        await prisma.run.count({ where: { threadId: chat.threadId, trigger: "follow_up" } }),
+      ).toBe(0);
+      expect(await prisma.teamAudit.count({ where: { targetId: row.id } })).toBe(1);
+      expect(await workflow.status(actor, row.id)).toMatchObject({
+        status: "rejected",
+        policyApprovalGranted: false,
+      });
+    }));
+
+  it("does not resurrect an older approval after a newer rejection for the same file", () =>
+    withFixture(async ({ workflow, chat, prisma, direct }) => {
+      const actor = { ...chat, email: "", isDeploymentOwner: false };
+      const action = await direct();
+      const row = await prisma.agentWorkbenchRecord.findUniqueOrThrow({
+        where: { id: action.reviewId },
+      });
+      const lookup = () =>
+        workflow.current(actor, chat.botId, "workspace/fixture.rost", "workspace");
+      const { review } = row.payload as {
+        review: { capture: { policy: string; workingDirectory: string } };
+      };
+      const reject = async (policy: string) => {
+        const rejected = {
+          ...review,
+          capture: { ...review.capture, policy },
+          reason: "Another revision",
+        };
+        await prisma.agentWorkbenchRecord.create({
+          data: {
+            ...row,
+            id: teamDigest({ policy, run: action.runId }),
+            createdAt: new Date(row.createdAt.getTime() + 1),
+            digest: teamDigest(rejected),
+            status: "rejected",
+            payload: { review: rejected, receipt: { decision: "reject" } },
+          },
+        });
+      };
+      await reject("workspace/other.rost");
+      expect(await lookup()).toMatchObject({ status: "approved" });
+      await reject("workspace/fixture.rost");
+      expect(await lookup()).toMatchObject({
+        status: "rejected",
+        policyApprovalGranted: false,
+        solveStarted: false,
+      });
+      expect(await workflow.get(actor, row.id)).toMatchObject({ historical: true });
+      await expect(
+        workflow.agent(action.runId, "apply", { operation: "apply", id: row.id }),
+      ).rejects.toThrow();
+      const next = await workflow.agent(action.runId, "new-review", {
+        ...review.capture,
+        operation: "review",
+        purpose: "new_policy",
+        reason: "Revised after feedback",
+      });
+      expect(next).toMatchObject({ status: "rejected", policyApprovalGranted: false });
+      const revised = await workflow.agent(action.runId, "corrected-review", {
+        ...review.capture,
+        policy: "workspace/corrected.rost",
+        operation: "review",
+        purpose: "new_policy",
+        reason: "Apply requested corrections",
+      });
+      expect(revised).toMatchObject({ status: "pending", policyApprovalGranted: false });
     }));
 
   it("records browser approval and dated consent once, then lets the manager revoke it", () =>

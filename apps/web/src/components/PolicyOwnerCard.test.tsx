@@ -205,6 +205,19 @@ it("records approval and requests the selected duration without a second chat qu
   expect(rpc.threads.followUp).not.toHaveBeenCalled();
   expect(host.textContent).toContain("Run requested");
 });
+it("keeps a blocked rule review pending without a chat follow-up or a second request", async () => {
+  fetcher.mockResolvedValueOnce(timed());
+  await render();
+  await confirm();
+  await enterMinutes("15");
+  fetcher.mockResolvedValueOnce(Response.json({ code: "ROSTER_RULES_PENDING" }, { status: 409 }));
+  await act(async () => button("Approve and run").click());
+  expect(host.textContent).toContain("rule changes still need review");
+  expect(host.textContent).not.toContain("Policy change recorded");
+  expect(button("Reject").disabled).toBe(false);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(rpc.threads.followUp).not.toHaveBeenCalled();
+});
 it("distinguishes a busy job from a queued approval and keeps the chosen duration", async () => {
   fetcher.mockResolvedValueOnce(timed());
   await render();

@@ -98,6 +98,8 @@ function database() {
         userId: "u",
         spaceId: "s",
         botId: "b",
+        branchId: "main",
+        checkpointGeneration: 0,
         ...sourceMessage,
       }),
     },
@@ -110,8 +112,10 @@ function database() {
       findFirstOrThrow: vi.fn(async () => ({ id: "m" })),
     },
     routine: { findFirst: async (): Promise<unknown> => null, findMany: async () => [] },
+    $executeRaw: vi.fn(async () => 1),
+    $queryRaw: vi.fn(async () => [{ id: "t" }]),
     agentWorkbenchRecord: {
-      findFirst: async () => null,
+      findFirst: async ({ where }: { where: Lookup }) => (row?.kind === where.kind ? row : null),
       findMany: async ({ where }: { where: Lookup }) =>
         row && row.kind === where.kind && row.kind === "policy_owner_review" ? [row] : [],
       findUnique: async ({ where }: { where: Lookup }) => (row?.id === where.id ? row : null),
@@ -119,14 +123,20 @@ function database() {
         where,
       }: {
         where: Lookup;
-      }): Promise<Row | { payload: { status: string; snapshot: unknown }; digest: string }> => {
+      }): Promise<
+        Row | { runId?: string; payload: { status: string; snapshot: unknown }; digest: string }
+      > => {
         if (
           where.kind === "policy_diagnosis" &&
           where.id === "d".repeat(64) &&
           where.userId === "u" &&
           where.spaceId === "s"
         )
-          return { payload: structuredClone(diagnosis), digest: teamDigest(diagnosis) };
+          return {
+            runId: "diagnosed",
+            payload: structuredClone(diagnosis),
+            digest: teamDigest(diagnosis),
+          };
         if (!row || where.userId !== row.userId || where.spaceId !== row.spaceId)
           throw Error("private");
         return structuredClone(row);
@@ -478,6 +488,8 @@ it("manager chat still requires a private manager and a direct owned message for
     userId: "u",
     spaceId: "s",
     botId: "b",
+    branchId: "main",
+    checkpointGeneration: 0,
   });
   await expect(service.agent("run", "routine", input)).rejects.toThrow("direct");
   db.run.findUniqueOrThrow = async () => ({
@@ -486,6 +498,8 @@ it("manager chat still requires a private manager and a direct owned message for
     userId: "u",
     spaceId: "s",
     botId: "b",
+    branchId: "main",
+    checkpointGeneration: 0,
   });
   await expect(service.agent("run", "no-message", input)).rejects.toThrow("message");
   expect(row).toBeNull();
@@ -745,6 +759,8 @@ it("allows only explicit finite diagnosis in direct turns; never offers solve", 
     userId: "u",
     spaceId: "s",
     botId: "b",
+    branchId: "main",
+    checkpointGeneration: 0,
   });
   await expect(service.agent("run", "another", input)).rejects.toThrow("direct");
 });
@@ -1006,9 +1022,21 @@ it("does not rerun a claimed diagnosis after a lost response", async () => {
   await service.agent("run", "effect", request);
   expect(execute.mock.calls.length).toBe(count);
 });
+it("does not turn a matching diagnosis from an inactive checkpoint into a correction", async () => {
+  db.run.findFirst.mockResolvedValueOnce(null);
+  await expect(
+    service.agent("run", "restored", {
+      ...input,
+      purpose: "model_correction",
+      diagnosisId: "d".repeat(64),
+    }),
+  ).rejects.toThrow("checkpoint branch");
+  expect(row).toBeNull();
+});
 it("binds a correction to exact native diagnosis evidence, not a different baseline", async () => {
   const evidence = { status: "infeasible", snapshot: structuredClone(snapshot.baseline) };
   db.agentWorkbenchRecord.findFirstOrThrow = async () => ({
+    runId: "diagnosed",
     payload: evidence,
     digest: teamDigest(evidence),
   });

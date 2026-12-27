@@ -81,6 +81,7 @@ function suggestedLimit(review: Review) {
   return String(Math.min(max, Math.max(1, hint)));
 }
 class RosterBusyError extends Error {}
+class RosterRulesPendingError extends Error {}
 async function api(path: string, body?: unknown, spaceId?: string | null) {
   const response = await fetch("/api/policy-workflow/" + path, {
     method: body ? "POST" : "GET",
@@ -88,8 +89,11 @@ async function api(path: string, body?: unknown, spaceId?: string | null) {
     headers: withSpaceHeaders(body ? { "content-type": "application/json" } : {}, spaceId),
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  if (path === "run" && response.status === 409 && (await response.json()).code === "ROSTER_BUSY")
-    throw new RosterBusyError();
+  if (path === "run" && response.status === 409) {
+    const { code } = await response.json();
+    if (code === "ROSTER_BUSY") throw new RosterBusyError();
+    if (code === "ROSTER_RULES_PENDING") throw new RosterRulesPendingError();
+  }
   if (!response.ok) throw new Error("Review unavailable or changed");
   return response.json();
 }
@@ -101,7 +105,7 @@ export function PolicyOwnerCard(props: CardProps) {
 function ReviewCard({ botId, reviewId, running }: CardProps) {
   const [review, setReview] = useState<Review | null>(null);
   const [confirmed, setConfirmed] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<React.ReactNode>("");
   const [duration, setDuration] = useState("");
   const [delegateMinutes, setDelegateMinutes] = useState<number | null>(null);
   const [queued, setQueued] = useState<false | "waiting" | "requested" | "ended">(false);
@@ -387,9 +391,13 @@ function ReviewCard({ botId, reviewId, running }: CardProps) {
       } catch (error) {
         if (scope.isCurrent())
           setError(
-            error instanceof RosterBusyError
-              ? "Another request or roster job is active. No new run was queued."
-              : "Request not confirmed. Check the review and existing run before retrying.",
+            error instanceof RosterRulesPendingError ? (
+              <Trans>Some rule changes still need review. No new run was queued.</Trans>
+            ) : error instanceof RosterBusyError ? (
+              "Another request or roster job is active. No new run was queued."
+            ) : (
+              "Request not confirmed. Check the review and existing run before retrying."
+            ),
           );
       }
     });

@@ -102,6 +102,44 @@ export async function readRuleTasks(prisma: RuleTaskStore, run: TaskRun) {
       return [];
     return [{ ...row, status: status.data, payload: parsed.data }];
   });
+  // A task may have been linked while the draft was still awaiting a
+  // decision. Resolve rejections on read, including late or replayed links.
+  const refs = new Set<string>();
+  for (const { payload } of tasks) {
+    if (payload.review) refs.add(payload.review);
+    if (payload.evidence) refs.add(payload.evidence.review);
+    for (const proof of payload.earlierEvidence ?? []) refs.add(proof.review);
+  }
+  if (refs.size) {
+    const rejected = new Set(
+      (
+        await prisma.agentWorkbenchRecord.findMany({
+          where: {
+            ...ruleTaskScope(run),
+            kind: "policy_owner_review",
+            status: "rejected",
+            id: { in: [...refs] },
+          },
+          select: { id: true },
+        })
+      ).map((row) => row.id),
+    );
+    for (const task of tasks) {
+      const { payload } = task;
+      if (payload.earlierEvidence)
+        payload.earlierEvidence = payload.earlierEvidence.filter(
+          (proof) => !rejected.has(proof.review),
+        );
+      if (
+        (payload.review && rejected.has(payload.review)) ||
+        (payload.evidence && rejected.has(payload.evidence.review))
+      ) {
+        payload.review = null;
+        delete payload.evidence;
+        task.status = "draft";
+      }
+    }
+  }
   return {
     tasks,
     incomplete: rows.length !== tasks.length || rows.length > 128,
@@ -127,7 +165,7 @@ export function taskEvidenceFor(task: RuleTaskPayload, month: string) {
 export async function ruleTasksBlockRun(
   prisma: RuleTaskStore,
   run: TaskRun,
-  month: string,
+  month: string | undefined,
   id: string,
   reviewedCandidate?: unknown,
 ) {
@@ -135,7 +173,9 @@ export async function ruleTasksBlockRun(
   return (
     incomplete ||
     tasks.some(({ payload }) => {
-      if (!affectsMonthlyRoster(payload) || !appliesTo(payload, month)) return false;
+      if (!affectsMonthlyRoster(payload)) return false;
+      if (!month) return true;
+      if (!appliesTo(payload, month)) return false;
       const proof = taskEvidenceFor(payload, month);
       return (
         !proof ||

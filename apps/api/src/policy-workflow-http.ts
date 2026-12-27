@@ -5,6 +5,7 @@ import {
   policyOwnerDecision,
   queueRosterCard,
   RosterBusyError,
+  RosterRulesPendingError,
   rosterDelegationRequest,
   rosterPreferenceRequest,
   rosterRunRequest,
@@ -228,6 +229,14 @@ export function mountPolicyWorkflow(
     } catch (error) {
       if (error instanceof RosterUnavailableError)
         return c.json({ code: "ROSTER_RUNTIME_UNAVAILABLE", error: error.message }, 409);
+      if (error instanceof RosterRulesPendingError)
+        return c.json(
+          {
+            code: "ROSTER_RULES_PENDING",
+            error: "Resolve outstanding rule changes before running this roster.",
+          },
+          409,
+        );
       if (error instanceof RosterBusyError)
         return c.json(
           { code: "ROSTER_BUSY", error: "Another request or a watched job is active." },

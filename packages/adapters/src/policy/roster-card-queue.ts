@@ -10,7 +10,10 @@ import { teamDigest } from "../teams/team-policy.js";
 import type { PolicyWorkflow } from "./policy-workflow.js";
 import { rosterLaunchSlotOccupied } from "./roster-launch-slot.js";
 
+import { ruleTasksBlockRun } from "./rule-task-records.js";
+
 export class RosterBusyError extends Error {}
+export class RosterRulesPendingError extends Error {}
 
 type Prepare = PolicyWorkflow["prepareRosterRun"];
 
@@ -142,6 +145,16 @@ export async function queueRosterCard(
       }))
     )
       throw new RosterBusyError();
+    if (
+      await ruleTasksBlockRun(
+        tx,
+        scope,
+        approval.ruleCheck?.month,
+        input.id,
+        approval.ruleCheck?.candidate,
+      )
+    )
+      throw new RosterRulesPendingError();
     if (input.approve && !approval.recordApproval) throw new Error("Approval changed");
     await approval.recordApproval?.(tx);
     const task = await tx.task.create({

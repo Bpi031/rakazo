@@ -1,3 +1,4 @@
+import { RosterRulesPendingError } from "@rakazo/adapters";
 import { currentDbContext } from "@rakazo/db";
 import { Hono } from "hono";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -87,6 +88,23 @@ it("admits only a same-origin manager confirmation to recover the exact saved dr
   expect(await result.json()).toEqual({ status: "recorded", requestId: body.requestId });
   expect(resume).toHaveBeenCalledWith(identity, body);
   expect(requestRun).not.toHaveBeenCalled();
+  expect(service.decide).not.toHaveBeenCalled();
+});
+it("reports a rule conflict separately from an uncertain run", async () => {
+  requestRun.mockRejectedValueOnce(new RosterRulesPendingError());
+  const blocked = await post(
+    {
+      id: input.id,
+      digest: input.digest,
+      botId: "bot",
+      minutes: 10,
+      requestId: "c15af216-c1f7-4900-a319-3409daa07891",
+    },
+    {},
+    "run",
+  );
+  expect(blocked.status).toBe(409);
+  expect(await blocked.json()).toMatchObject({ code: "ROSTER_RULES_PENDING" });
   expect(service.decide).not.toHaveBeenCalled();
 });
 it("accepts only a bounded, authenticated request to run an exact approval", async () => {

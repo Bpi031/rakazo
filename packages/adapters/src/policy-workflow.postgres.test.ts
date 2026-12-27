@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { SandboxProvider } from "@rakazo/adapter-kit";
-import { createDb, runAsTenant } from "@rakazo/db";
+import { asSystem, createDb, runAsTenant } from "@rakazo/db";
 import { describe, expect, it } from "vitest";
 import { PolicyWorkflow } from "./policy/policy-workflow.js";
 
@@ -24,47 +24,8 @@ describe.skipIf(!url)("Policy receipts with isolated PostgreSQL", () => {
       candidate: { sourceSha256: "a".repeat(64) },
       inputs: [] as string[],
     };
-    // Only identity lookup and numerical transport are synthetic; JSON persistence,
-    // audit writes, transactions and compare-and-set use real PostgreSQL.
-    const db = {
-      agentWorkbenchRecord: prisma.agentWorkbenchRecord,
-      routine: prisma.routine,
-      teamAudit: prisma.teamAudit,
-      $transaction: prisma.$transaction.bind(prisma),
-      spaceMember: { findUnique: async () => ({ organizationId: id, member: { role: "admin" } }) },
-      teamMemberControl: { findUnique: async () => null },
-      bot: {
-        findFirstOrThrow: async () => ({
-          computerId: id,
-          computer: {
-            id,
-            kind: "docker",
-            scope: "dedicated",
-            state: "running",
-            providerRef: id,
-            homeKey: id,
-          },
-        }),
-      },
-      run: {
-        findFirst: async ({ where }: { where: { id?: string } }) =>
-          where.id === id
-            ? {
-                threadId: id,
-                branchId: null,
-                checkpointGeneration: 0,
-                thread: { activeBranchId: null, checkpointGeneration: 0, checkpointBlocked: false },
-              }
-            : null,
-        findUniqueOrThrow: async () => ({
-          status: "running",
-          trigger: "user",
-          userId: id,
-          spaceId: id,
-          botId: id,
-        }),
-      },
-    };
+    const root = asSystem(prisma);
+    const owner = { userId: id, spaceId: id, botId: id };
     const sandbox: Pick<SandboxProvider, "execute"> = {
       async *execute(_computer, request) {
         calls++;
@@ -80,10 +41,49 @@ describe.skipIf(!url)("Policy receipts with isolated PostgreSQL", () => {
         yield { type: "exit", code: 0 };
       },
     };
-    const service = new PolicyWorkflow({ prisma: db as unknown as typeof prisma, sandbox });
+    const service = new PolicyWorkflow({ prisma, sandbox });
     try {
-      await prisma.organization.create({ data: { id, name: id, slug: id, createdAt: new Date() } });
+      await root.organization.create({ data: { id, name: id, slug: id, createdAt: new Date() } });
+      await root.space.create({ data: { id, organizationId: id, name: "Policy fixture" } });
+      await root.user.create({ data: { id, name: "Fixture", email: id + "@example.invalid" } });
+      await root.member.create({
+        data: { id, organizationId: id, userId: id, role: "admin", createdAt: new Date() },
+      });
+      await root.spaceMember.create({
+        data: { id, organizationId: id, userId: id, spaceId: id, createdAt: new Date() },
+      });
       await runAsTenant(actor, async () => {
+        await prisma.computer.create({
+          data: {
+            id,
+            userId: id,
+            spaceId: id,
+            scope: "dedicated",
+            scopeKey: id,
+            homeKey: id,
+            kind: "docker",
+            state: "running",
+            providerRef: id,
+          },
+        });
+        await prisma.bot.create({
+          data: {
+            id,
+            userId: id,
+            spaceId: id,
+            name: "Fixture",
+            color: "blue",
+            profile: "roster",
+            computerId: id,
+          },
+        });
+        await prisma.thread.create({ data: { id, ...owner } });
+        const task = await prisma.task.create({
+          data: { ...owner, threadId: id, prompt: "fixture", status: "running" },
+        });
+        await prisma.run.create({
+          data: { id, ...owner, threadId: id, taskId: task.id, trigger: "user", status: "running" },
+        });
         const review = await service.agent(id, "review", {
           operation: "review",
           baseline: "workspace/old.rost",
@@ -138,9 +138,10 @@ describe.skipIf(!url)("Policy receipts with isolated PostgreSQL", () => {
         expect(await prisma.agentWorkbenchRecord.count({ where: { runId: id } })).toBe(2);
       });
     } finally {
-      await prisma.agentWorkbenchRecord.deleteMany({ where: { runId: id } });
-      await prisma.teamAudit.deleteMany({ where: { organizationId: id } });
-      await prisma.organization.deleteMany({ where: { id } });
+      await root.agentWorkbenchRecord.deleteMany({ where: { runId: id } });
+      await root.teamAudit.deleteMany({ where: { organizationId: id } });
+      await root.organization.deleteMany({ where: { id } });
+      await root.user.deleteMany({ where: { id } });
       await prisma.$disconnect();
       await pool.end();
     }

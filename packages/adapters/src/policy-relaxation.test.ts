@@ -26,6 +26,7 @@ type Row = {
   userId: string;
   spaceId: string;
   botId: string;
+  runId?: string;
   kind: string;
   status: string;
   payload: Record<string, unknown>;
@@ -48,9 +49,11 @@ let records: Map<string, Row>,
     expiresAt: string;
   },
   execute: ReturnType<typeof vi.fn<SandboxProvider["execute"]>>,
+  generation: number,
   calls: string[];
 beforeEach(() => {
   calls = [];
+  generation = 0;
   records = new Map();
   const payload = {
     deadlineUtc: Date.now() / 1000 + 3600,
@@ -68,6 +71,7 @@ beforeEach(() => {
     spaceId: "s",
     botId: "b",
     kind: "rost_conflict_loop",
+    runId: "diagnosed",
     status: "waiting_decision",
     payload,
     digest: teamDigest(payload),
@@ -92,15 +96,35 @@ beforeEach(() => {
         },
       }),
     },
+    $executeRaw: vi.fn(async () => 1),
+    $queryRaw: vi.fn(async () => [{ id: "t" }]),
     run: {
+      findFirst: async ({ where }: { where: { id: string } }) =>
+        where.id === "diagnosed" && generation !== 0
+          ? null
+          : {
+              threadId: "t",
+              branchId: "main",
+              checkpointGeneration: 0,
+              thread: {
+                activeBranchId: "main",
+                checkpointGeneration: generation,
+                checkpointBlocked: false,
+              },
+            },
       findUniqueOrThrow: async () => ({
         status: "running",
         trigger: "follow_up",
+        threadId: "t",
+        branchId: "main",
+        checkpointGeneration: generation,
         ...actor,
         botId: "b",
       }),
     },
     agentWorkbenchRecord: {
+      findFirst: async ({ where }: { where: Lookup }) =>
+        [...records.values()].find((row) => row.kind === where.kind),
       findUnique: async ({ where }: { where: Lookup }) => records.get(where.id),
       findFirstOrThrow: async ({ where }: { where: Lookup }) => {
         const row = records.get(where.id);
@@ -174,6 +198,24 @@ it("requires an exact manager review before applying, with no password or solve"
   await service.agent("r", "retry", { operation: "apply", id: visible.id });
   expect(calls).toHaveLength(count);
   expect(calls.filter((c) => c === "apply_relaxation")).toHaveLength(1);
+});
+it("does not spend review time on a conflict from the previous checkpoint", async () => {
+  generation++;
+  await expect(service.agent("r", "restore", request)).rejects.toThrow("checkpoint branch");
+  expect(calls).toHaveLength(0);
+  expect(records.get(flowId)?.status).toBe("waiting_decision");
+});
+it("keeps a pre-restore exception as history, not authority to modify the restored policy", async () => {
+  const { id } = reviewed.parse(await service.agent("r", "review", request));
+  const review = await service.get(actor, id);
+  await service.decide(actor, id, review.digest, "approve");
+  generation++;
+  expect(await service.get(actor, id)).toMatchObject({
+    historical: true,
+    policyApprovalGranted: false,
+  });
+  await expect(service.agent("r", "apply", { operation: "apply", id })).rejects.toThrow();
+  expect(calls).not.toContain("apply_relaxation");
 });
 it.each(["source", "expiry", "rejection"])(
   "refuses %s change before exact application",

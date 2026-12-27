@@ -17,10 +17,11 @@ import {
   createDb,
   createThreadMessage,
   loadRunHistoryMessages,
+  runAsTenant,
   searchHistory,
   withCheckpointRestoreLock,
 } from "@rakazo/db";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, aroundAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { destroyBot } from "./bots/child-bots.js";
 import type { CheckpointFileManifest } from "./checkpoints/checkpoint-files.js";
 import { CheckpointService } from "./checkpoints/checkpoint-service.js";
@@ -66,6 +67,7 @@ postgres("checkpoint recovery with migrated PostgreSQL", () => {
     return { version: 1, entries, digest };
   };
 
+  aroundAll((run) => runAsTenant(actor, run));
   beforeAll(async () => {
     const db = createDb(connection!, { poolMax: 4 });
     prisma = db.prisma;
