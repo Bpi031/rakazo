@@ -171,14 +171,16 @@ function ReviewCard({ botId, reviewId, running }: CardProps) {
       live = false;
     };
   }, [botId, reviewId, spaceId]);
-  // Thread activity already arrives over the live subscription. Only the current
-  // approved card refreshes on a run transition; there is no polling or chat send.
+  // Reconcile decisions at turn end as well as tracking existing runs.
+  // Thread activity arrives over the live subscription; no polling or chat send.
   const lastSignal = useRef(running);
   const approved = review && !review.historical && review.status === "approved";
+  const pending = review && !review.historical && review.status === "pending";
+  const canTimeRun = review && !review.historical && review.timedRunAvailable;
   useEffect(() => {
-    if (busy || running === undefined || running === lastSignal.current) return;
+    if (busy || pending === null || running === undefined || running === lastSignal.current) return;
     lastSignal.current = running;
-    if (!approved) return;
+    if (!approved && !(pending && !running)) return;
     let live = true;
     void api("review/" + reviewId, undefined, spaceId)
       .then((value) => {
@@ -189,6 +191,19 @@ function ReviewCard({ botId, reviewId, running }: CardProps) {
           value.digest !== review?.digest
         )
           return;
+        if (
+          pending &&
+          (value.historical ||
+            value.status !== "pending" ||
+            value.timedRunAvailable !== canTimeRun ||
+            value.hints?.currentForReruns === false)
+        ) {
+          setConfirmed(false);
+          setDelegateMinutes(null);
+          requestId.current = null;
+          edited.current = false;
+          setDuration(suggestedLimit(value));
+        }
         setReview(value);
         if (!value.hints?.activeRun && value.runPhase) setQueued(false);
       })
@@ -198,7 +213,7 @@ function ReviewCard({ botId, reviewId, running }: CardProps) {
     return () => {
       live = false;
     };
-  }, [approved, botId, reviewId, review?.digest, spaceId, running, busy]);
+  }, [approved, pending, canTimeRun, botId, reviewId, review?.digest, spaceId, running, busy]);
   function changeDraftDelivery(current: Review, retire = false) {
     const offer = retire
       ? current.draftRetirement?.offer
@@ -402,9 +417,11 @@ function ReviewCard({ botId, reviewId, running }: CardProps) {
       }
     });
   }
+  function canDecide() {
+    return !busy && confirmed && Date.parse(review?.expiresAt ?? "") > Date.now();
+  }
   function decide(decision: "approve" | "reject", approveOnly = false) {
-    if (!review || review.historical || review.status !== "pending" || busy || !confirmed) return;
-    if (decision === "approve" && !(Date.parse(review.expiresAt ?? "") > Date.now())) return;
+    if (!review || review.historical || review.status !== "pending" || !canDecide()) return;
     const withRun =
       decision === "approve" && !approveOnly && review.timedRunAvailable && duration !== "";
     if (withRun) return requestRun(review, true);
@@ -944,14 +961,10 @@ function ReviewCard({ botId, reviewId, running }: CardProps) {
                     type="button"
                     className="max-sm:w-full"
                     disabled={
-                      busy ||
-                      !confirmed ||
-                      (review.timedRunAvailable &&
-                        (!validDuration ||
-                          review.hints?.activeRun ||
-                          review.hints?.currentForReruns === false)) ||
-                      !review.expiresAt ||
-                      Date.parse(review.expiresAt) <= Date.now()
+                      !canDecide() ||
+                      !validDuration ||
+                      review.hints?.activeRun ||
+                      review.hints?.currentForReruns === false
                     }
                     onClick={() => void decide("approve")}
                   >
@@ -963,12 +976,7 @@ function ReviewCard({ botId, reviewId, running }: CardProps) {
                   type="button"
                   className="max-sm:flex-1"
                   variant={duration ? "ghost" : "default"}
-                  disabled={
-                    busy ||
-                    !confirmed ||
-                    !review.expiresAt ||
-                    Date.parse(review.expiresAt) <= Date.now()
-                  }
+                  disabled={!canDecide()}
                   onClick={() => decide("approve", true)}
                 >
                   <Trans>Approve only</Trans>
@@ -977,7 +985,7 @@ function ReviewCard({ botId, reviewId, running }: CardProps) {
                   type="button"
                   variant="outline"
                   className="max-sm:flex-1"
-                  disabled={busy || !confirmed}
+                  disabled={!canDecide()}
                   onClick={() => void decide("reject")}
                 >
                   <X size={16} />

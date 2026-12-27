@@ -155,11 +155,12 @@ async function stored(db: Pick<PrismaClient, "agentWorkbenchRecord">, scope: Sco
   return { ...parsed.data, updatedAt: row.updatedAt };
 }
 
-export async function latestApproval(
+async function latestRosterReview(
   db: Pick<PrismaClient, "agentWorkbenchRecord">,
-  scope: Scope,
+  scope: Owner,
   id: string,
   digest: string,
+  status: "approved" | "pending",
 ) {
   const latest = await db.agentWorkbenchRecord.findFirst({
     where: { ...owner(scope), kind: "policy_owner_review" },
@@ -169,9 +170,18 @@ export async function latestApproval(
   return (
     latest?.id === id &&
     latest.digest === digest &&
-    latest.status === "approved" &&
+    latest.status === status &&
     (!latest.expiresAt || latest.expiresAt > new Date())
   );
+}
+
+export function latestApproval(
+  db: Pick<PrismaClient, "agentWorkbenchRecord">,
+  scope: Owner,
+  id: string,
+  digest: string,
+) {
+  return latestRosterReview(db, scope, id, digest, "approved");
 }
 
 function delegationKey(scope: Scope, reviewId: string) {
@@ -458,7 +468,9 @@ export async function runHints(
         take: 20,
         select: { jobWatch: true },
       }),
-      showRerun ? latestApproval(db, scope, row.id, row.digest) : undefined,
+      !caller && (row.status === "approved" || row.status === "pending")
+        ? latestRosterReview(db, scope, row.id, row.digest, row.status)
+        : undefined,
       showRerun
         ? db.run.findFirst({
             where: {

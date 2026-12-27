@@ -598,6 +598,45 @@ it("chooses a finite limit from matching completions, displays it and submits on
   expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body)).minutes).toBe(10);
   expect(rpc.threads.followUp).not.toHaveBeenCalled();
 });
+it.each(["historical", "rejected", "older", "unchanged"])(
+  "refreshes a pending decision at turn end: %s",
+  async (outcome) => {
+    const show = (running: boolean) =>
+      act(async () =>
+        root.render(<PolicyOwnerCard botId="b" reviewId={row.id} running={running} />),
+      );
+    fetcher.mockResolvedValueOnce(timed());
+    await show(true);
+    await confirm();
+    expect(button("Approve and run").disabled).toBe(false);
+    fetcher.mockResolvedValueOnce(
+      Response.json({
+        ...row,
+        timedRunAvailable: outcome !== "older",
+        hints: { currentForReruns: outcome !== "older" },
+        ...(outcome === "historical" ? { historical: true, recordedStatus: "pending" } : {}),
+        ...(outcome === "rejected" ? { status: "rejected" } : {}),
+      }),
+    );
+    await show(false);
+    if (outcome === "unchanged") {
+      expect(button("Approve and run").disabled).toBe(false);
+    } else {
+      expect(button("Approve and run")).toBeUndefined();
+      if (outcome === "older") {
+        expect(button("Approve only").disabled).toBe(true);
+        expect(button("Reject").disabled).toBe(true);
+        await confirm();
+        expect(button("Reject").disabled).toBe(false);
+      } else {
+        expect(button("Reject")).toBeUndefined();
+      }
+    }
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(rpc.threads.followUp).not.toHaveBeenCalled();
+  },
+);
+
 it("renders direct run progress on thread activity without sending another turn", async () => {
   const event = async (running: boolean, runPhase: string) => {
     fetcher.mockResolvedValueOnce(
@@ -633,7 +672,11 @@ it("never continues when approval fails or the review has expired", async () => 
   await act(async () =>
     host.querySelector<HTMLButtonElement>('[aria-label="Refresh approval"]')!.click(),
   );
+  await confirm();
   expect(button("Approve only").disabled).toBe(true);
+  expect(button("Reject").disabled).toBe(true);
+  await act(async () => button("Reject").click());
+  expect(fetcher).toHaveBeenCalledTimes(3);
 });
 it("never leaks another bot review and never resumes automatically after approval", async () => {
   fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ ...row, botId: "other" })));

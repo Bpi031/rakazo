@@ -407,9 +407,11 @@ export class PolicyWorkflow {
             ),
           )
         : undefined;
+    const runOffered =
+      timedRunAvailable && (row.status !== "pending" || hints?.currentForReruns !== false);
     const delegateHere =
       includeDelegation &&
-      timedRunAvailable &&
+      runOffered &&
       context &&
       this.allowsDelegation(context.scope, row.digest) &&
       bot.profile === "roster" &&
@@ -433,8 +435,8 @@ export class PolicyWorkflow {
       ...(payload.review.purpose === "rule_change"
         ? { ruleChanges: ruleComparison(payload.review.snapshot, payload.review.ruleIds) }
         : {}),
-      timedRunAvailable,
-      runUnavailable: canRequestRun && !timedRunAvailable,
+      timedRunAvailable: runOffered,
+      runUnavailable: canRequestRun && !runOffered,
       runPhase:
         context && row.status === "approved" && bot.profile === "roster"
           ? await bestEffort(

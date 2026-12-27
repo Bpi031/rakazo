@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { PolicyWorkflow } from "@rakazo/adapters";
+import type { Prisma } from "@rakazo/db";
 import {
   asSystem,
   createDb,
@@ -42,7 +43,25 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL).each
           startedAt: new Date(),
         },
       });
-      const recordApproval = vi.fn(async () => {}).mockRejectedValueOnce(new Error("stale review"));
+      const reviewId = randomUUID().replaceAll("-", "").repeat(2);
+      const digest = "b".repeat(64);
+      const recordApproval = vi
+        .fn(async (tx: Prisma.TransactionClient) => {
+          await tx.agentWorkbenchRecord.create({
+            data: {
+              id: reviewId,
+              digest,
+              spaceId,
+              userId,
+              botId,
+              runId: author.id,
+              kind: "policy_owner_review",
+              status: "approved",
+              payload: {},
+            },
+          });
+        })
+        .mockRejectedValueOnce(new Error("stale review"));
       const reviewBranch = {
         threadId,
         branchId: author.branchId,
@@ -69,8 +88,8 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL).each
       );
       const input = {
         botId,
-        id: "a".repeat(64),
-        digest: "b".repeat(64),
+        id: reviewId,
+        digest,
         requestId: randomUUID(),
         minutes: 60,
         approve: {
@@ -172,6 +191,7 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL).each
       expect(recordApproval).toHaveBeenCalledTimes(2);
       expect(enqueue).toHaveBeenCalledOnce();
     } finally {
+      await prisma.agentWorkbenchRecord.deleteMany({ where: { spaceId, userId, botId } });
       await prisma.messagingIdentity.deleteMany({ where: { address } });
       await prisma.organization.deleteMany({ where: { id: spaceId } });
       await prisma.user.deleteMany({ where: { id: userId } });

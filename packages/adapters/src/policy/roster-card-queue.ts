@@ -11,6 +11,7 @@ import type { PolicyWorkflow } from "./policy-workflow.js";
 import { rosterLaunchSlotOccupied } from "./roster-launch-slot.js";
 
 import { ruleTasksBlockRun } from "./rule-task-records.js";
+import { latestApproval } from "./solve-memory.js";
 
 export class RosterBusyError extends Error {}
 export class RosterRulesPendingError extends Error {}
@@ -157,6 +158,10 @@ export async function queueRosterCard(
       throw new RosterRulesPendingError();
     if (input.approve && !approval.recordApproval) throw new Error("Approval changed");
     await approval.recordApproval?.(tx);
+    // Match the worker's latest-review check before committing either the decision or the run.
+    if (!(await latestApproval(tx, owner, input.id, input.digest))) {
+      throw new Error("Roster review changed");
+    }
     const task = await tx.task.create({
       data: { ...owner, threadId, prompt: "Approved roster run", status: "queued" },
     });

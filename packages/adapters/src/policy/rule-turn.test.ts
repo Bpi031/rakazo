@@ -369,6 +369,74 @@ it("rejects a replayed approval when the draft is no longer current", async () =
   );
   expect(await ruleTurnSummary(ctx)).toContain("Draft only");
 });
+it("replaces the previous month range and ignores duplicate steering messages", async () => {
+  const { ctx, upsert } = fixture();
+  await beginRuleTurn(ctx, "first", "Add a standby rule for January 2027 only.");
+  await beginRuleTurn(ctx, "next", "Change the standby rule from February 2027 onward.");
+  expect(ctx.state.ruleTurn?.task?.from).toBe("2027-02");
+  expect(ctx.state.ruleTurn?.task?.through).toBeUndefined();
+  await beginRuleTurn(ctx, "limit", "This month only");
+  expect(upsert.mock.lastCall![0].create.payload).toMatchObject({
+    messageId: "first",
+    from: "2027-02",
+    through: "2027-02",
+    revisions: ["next", "limit"],
+  });
+  await beginRuleTurn(ctx, "next", "Change the standby rule from February 2027 onward.");
+  expect(upsert).toHaveBeenCalledTimes(3);
+});
+
+it("does not apply a completed approval check to a correction made while waiting", async () => {
+  const { ctx, upsert } = fixture();
+  await beginRuleTurn(ctx, "first", "Change the minimum staff rule from January 2027 onward");
+  await trackRuleResult(ctx, ctx.state.ruleTurn, "policy_workflow", review, checked);
+  ctx.state.ruleTurn!.task!.evidence = {
+    review: checked.id,
+    month: "2027-01",
+    ruleIds: checked.ruleIds,
+    fingerprint: "c".repeat(64),
+  };
+  vi.spyOn(PolicyWorkflow.prototype, "turnStatus").mockImplementation(
+    vi.fn(async () => {
+      await beginRuleTurn(ctx, "limit", "This month only");
+      return checked;
+    }),
+  );
+  expect(await ruleTurnSummary(ctx)).toContain("still open");
+  expect(upsert.mock.lastCall![0].create).toMatchObject({
+    status: "draft",
+    payload: {
+      from: "2027-01",
+      through: "2027-01",
+      review: null,
+      revisions: ["limit"],
+    },
+  });
+  expect(upsert.mock.lastCall![0].create.payload.evidence).toBeUndefined();
+});
+
+it("keeps a rejected rule open even when a replayed approval had earlier job evidence", async () => {
+  const { ctx, upsert } = fixture();
+  await beginRuleTurn(ctx, "message", "Change the weekend B quota");
+  await trackRuleResult(ctx, ctx.state.ruleTurn, "policy_workflow", review, checked);
+  ctx.state.ruleTurn!.task!.evidence = {
+    review: checked.id,
+    month: "2027-01",
+    ruleIds: checked.ruleIds,
+    fingerprint: "b".repeat(64),
+  };
+  await trackRuleResult(ctx, ctx.state.ruleTurn, "policy_workflow", watched, validated);
+  vi.spyOn(PolicyWorkflow.prototype, "turnStatus").mockImplementation(
+    vi.fn().mockResolvedValue({ ...checked, status: "rejected" }),
+  );
+  expect(await ruleTurnSummary(ctx)).toContain("Revision rejected");
+  expect(upsert.mock.lastCall![0].create).toMatchObject({
+    status: "draft",
+    payload: { review: null },
+  });
+  expect(upsert.mock.lastCall![0].create.payload.evidence).toBeUndefined();
+});
+
 it("reports a matching job even during a rule edit, never a different review", async () => {
   const { ctx } = fixture();
   await beginRuleTurn(ctx, "message", "Change the weekend B quota");

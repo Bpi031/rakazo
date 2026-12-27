@@ -77,12 +77,20 @@ export function appliesTo(task: Pick<RuleTaskPayload, "from" | "through">, month
 
 type RuleTaskStore = Pick<Prisma.TransactionClient, "agentWorkbenchRecord">;
 
-export async function readRuleTasks(prisma: RuleTaskStore, run: TaskRun) {
+export async function readRuleTasks(prisma: RuleTaskStore, run: TaskRun, replayMessageId?: string) {
   const branch = ruleTaskBranch(run);
   const rows = await prisma.agentWorkbenchRecord.findMany({
     where: {
       ...ruleTaskScope(run),
-      status: { in: [...taskStatus] },
+      // A replay must distinguish a withdrawn request from a message never seen before.
+      ...(replayMessageId
+        ? {
+            OR: [
+              { id: ruleTaskId(run, replayMessageId) },
+              { payload: { path: ["revisions"], array_contains: [replayMessageId] } },
+            ],
+          }
+        : { status: { in: [...taskStatus] } }),
       payload: { path: ["branch"], equals: branch },
     },
     select: { id: true, status: true, payload: true, digest: true },
@@ -91,10 +99,11 @@ export async function readRuleTasks(prisma: RuleTaskStore, run: TaskRun) {
   });
   const tasks = rows.flatMap((row) => {
     const parsed = taskPayload.safeParse(row.payload);
-    const status = z.enum(taskStatus).safeParse(row.status);
+    const status = z.enum([...taskStatus, "withdrawn"]).safeParse(row.status);
     if (
       !parsed.success ||
       !status.success ||
+      (status.data === "withdrawn" && !replayMessageId) ||
       parsed.data.branch !== branch ||
       row.id !== ruleTaskId(run, parsed.data.messageId) ||
       row.digest !== teamDigest(row.payload)
