@@ -62,9 +62,11 @@ import {
   amendmentDigest,
   amendmentHelper,
   helperDigest,
+  latestReview,
   priorityHelper,
   relaxationDigest,
   relaxationHelper,
+  reviewHelperMatches,
   rosterCalendarHelper,
   sourceReviewHelper,
 } from "./policy-workflow-helpers.js";
@@ -107,10 +109,20 @@ const reviewPayload = z.looseObject({
 });
 const diagnosisPayload = z.looseObject({
   status: z.string().optional(),
+  exitCode: z.number().int().nullable().optional(),
+  policyModelStatus: z.string().nullable().optional(),
   snapshot: z.unknown().optional(),
   requestDigest: hex.optional(),
   request: z.unknown().optional(),
 });
+// Older receipts omit the proof summary. Never override contrary evidence.
+function provedDiagnosis(evidence: z.infer<typeof diagnosisPayload>) {
+  return (
+    evidence.status === "infeasible" &&
+    (evidence.exitCode === undefined || evidence.exitCode === 0) &&
+    (evidence.policyModelStatus === undefined || evidence.policyModelStatus === "infeasible")
+  );
+}
 const conflictReviewPayload = z.looseObject({
   diagnosisId: z.string(),
   deadlineUtc: z.number().finite(),
@@ -130,36 +142,23 @@ function storedPayload<T extends z.ZodType>(schema: T, row: { id: string; payloa
   );
 }
 
-// A negative decision is part of the review history too. Do not skip it
-// when looking up the current draft, or mix exceptions with source edits.
-function latestReview(
-  db: Pick<PrismaClient, "agentWorkbenchRecord">,
-  actor: Actor,
-  botId: string,
-  capture: { policy: string; workingDirectory: string },
-  relaxation = false,
-) {
-  const exception = { payload: { path: ["review", "purpose"], equals: "bounded_exception" } };
-  return db.agentWorkbenchRecord.findFirst({
-    where: {
-      userId: actor.userId,
-      spaceId: actor.spaceId,
-      botId,
-      kind: "policy_owner_review",
-      AND: [
-        { payload: { path: ["review", "capture", "policy"], equals: capture.policy } },
-        {
-          payload: {
-            path: ["review", "capture", "workingDirectory"],
-            equals: capture.workingDirectory,
-          },
-        },
-        relaxation ? exception : { NOT: exception },
-      ],
-    },
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    select: { id: true, digest: true, status: true },
-  });
+function staleTurn(id: string) {
+  return {
+    status: "stale",
+    id,
+    policyApprovalGranted: false,
+    backgroundSupported: false,
+    solveStarted: false,
+  } as const;
+}
+
+function sameCheckpoint(run: Run, context: Awaited<ReturnType<typeof reviewScope>>) {
+  return (
+    !!context &&
+    context.scope.threadId === run.threadId &&
+    context.scope.branchId === run.branchId &&
+    context.scope.checkpointGeneration === run.checkpointGeneration
+  );
 }
 
 function activeBranch(run: Run) {
@@ -304,13 +303,14 @@ export class PolicyWorkflow {
     const payload = storedPayload(reviewPayload, row);
     if (row.digest !== teamDigest(payload.review))
       throw new Error("Review identity/version changed");
-    const helperCurrent =
-      payload.review.helperDigest ===
-      (payload.review.kind === "relaxation"
+    const helperCurrent = reviewHelperMatches(
+      payload.review.helperDigest,
+      payload.review.kind === "relaxation"
         ? relaxationDigest()
         : payload.review.kind === "amendment"
           ? amendmentDigest()
-          : helperDigest());
+          : helperDigest(),
+    );
     const context = helperCurrent
       ? await this.currentContext(db, actor, row, payload.review)
       : undefined;
@@ -679,22 +679,7 @@ export class PolicyWorkflow {
     const loaded = await this.load(actor, id);
     const { row, payload } = loaded;
     if (row.botId !== run.botId || !row.runId || payload.review.purpose !== "rule_change") return;
-    if (
-      row.runId !== run.id &&
-      !(await this.deps.prisma.run.findFirst({
-        where: {
-          id: row.runId,
-          spaceId: run.spaceId,
-          userId: run.userId,
-          botId: run.botId,
-          threadId: run.threadId,
-          branchId: run.branchId,
-          checkpointGeneration: run.checkpointGeneration,
-        },
-        select: { id: true },
-      }))
-    )
-      return;
+    if (!sameCheckpoint(run, loaded.context)) return;
     const live = await this.checkedStatus(actor, id, loaded);
     if (
       !["pending", "checked", "approved"].includes(live.status) ||
@@ -705,8 +690,17 @@ export class PolicyWorkflow {
       return;
     const fingerprint = reviewedRuleFingerprint(payload.review.snapshot.candidate, ruleIds);
     if (!fingerprint) return;
+    const month = await this.captureReviewedMonth(actor, loaded, true);
+    if (
+      !sameCheckpoint(
+        run,
+        await this.currentContext(this.deps.prisma, actor, row, payload.review),
+      ) ||
+      (row.expiresAt && row.expiresAt.getTime() <= Date.now())
+    )
+      return;
     return {
-      month: await this.captureReviewedMonth(actor, loaded, true),
+      month,
       ruleIds: live.ruleIds,
       status: live.status,
       fingerprint,
@@ -1194,7 +1188,7 @@ export class PolicyWorkflow {
       });
     };
   }
-  async current(actor: Actor, botId: string, policy: string, workingDirectory: string) {
+  async current(actor: Actor, botId: string, policy: string, workingDirectory: string, run?: Run) {
     await this.owned(actor, botId);
     if (managerChatPolicy())
       return {
@@ -1212,6 +1206,7 @@ export class PolicyWorkflow {
       try {
         const loaded = await this.load(actor, row.id, true);
         if (loaded.current) {
+          if (run && !sameCheckpoint(run, loaded.context)) return staleTurn(row.id);
           const status = await this.checkedStatus(actor, row.id, loaded);
           return status.status === "approved" ? { ...status, reusedApproval: true } : status;
         }
@@ -1244,6 +1239,7 @@ export class PolicyWorkflow {
     const loaded = await this.load(actor, id);
     const { row, payload } = loaded;
     if (row.botId !== run.botId) throw new Error("Exact owned policy required");
+    if (!sameCheckpoint(run, loaded.context)) return staleTurn(id);
     if (
       expected &&
       (id !== expected.id ||
@@ -1321,7 +1317,7 @@ export class PolicyWorkflow {
     if (input.operation === "conflict_status") return readRostConflictStatus(this.deps, run);
     if (input.operation === "status") return this.turnStatus(run, input.id, input.jobOut);
     if (input.operation === "current")
-      return this.current(actor, run.botId, input.policy, input.workingDirectory);
+      return this.current(actor, run.botId, input.policy, input.workingDirectory, run);
     if (!["user", "follow_up"].includes(run.trigger))
       throw new Error("Diagnosis/review requires a direct user request, not a timer");
     if (
@@ -1341,12 +1337,7 @@ export class PolicyWorkflow {
       const loaded = await this.load(actor, input.id);
       const { row, payload } = loaded;
       if (row.botId !== run.botId) throw new Error("Exact owned policy required");
-      if (
-        !loaded.context ||
-        loaded.context.scope.threadId !== run.threadId ||
-        loaded.context.scope.branchId !== run.branchId ||
-        loaded.context.scope.checkpointGeneration !== run.checkpointGeneration
-      )
+      if (!sameCheckpoint(run, loaded.context))
         throw new Error("Exact owned policy branch required");
       if (payload.review.kind !== "relaxation") {
         const live = await this.status(actor, input.id);
@@ -1460,7 +1451,7 @@ export class PolicyWorkflow {
         const evidence = storedPayload(diagnosisPayload, diagnosis);
         if (
           diagnosis.digest !== teamDigest(evidence) ||
-          evidence.status !== "infeasible" ||
+          !provedDiagnosis(evidence) ||
           teamDigest(evidence.snapshot) !== teamDigest(snapshot.baseline)
         )
           throw new Error("Amendment baseline must match the exact server-held diagnosis");
@@ -1471,6 +1462,7 @@ export class PolicyWorkflow {
           run.botId,
           input.baseline,
           input.baselineWorkingDirectory,
+          run,
         );
         if (baseline.status !== "approved" || !("id" in baseline) || !baseline.id)
           throw new Error(
@@ -1684,7 +1676,10 @@ export class PolicyWorkflow {
           ...result,
           id,
           status: existing.status,
-          diagnosisStatus: result?.status,
+          diagnosisStatus:
+            result?.status === "infeasible" && !provedDiagnosis(result)
+              ? "diagnosis_indeterminate"
+              : result?.status,
           solveStarted: false,
           computeAllowanceGranted: false,
           action: "Diagnosis already attempted. Read its saved evidence; no automatic retry.",
@@ -1743,11 +1738,14 @@ export class PolicyWorkflow {
     if (existing) {
       const {
         row,
+        context,
         payload: { review },
       } = await this.load(actor, id);
+      if (!sameCheckpoint(run, context)) return staleTurn(id);
       if (
         row.botId !== run.botId ||
         review.purpose !== input.purpose ||
+        (review.diagnosisId ?? null) !== (input.diagnosisId ?? null) ||
         teamDigest(review.capture) !== teamDigest(capture) ||
         (input.purpose === "rule_change" && !sameRuleSet(review.ruleIds, input.ruleIds))
       )
@@ -1811,7 +1809,7 @@ export class PolicyWorkflow {
       const evidence = storedPayload(diagnosisPayload, diagnosis);
       if (
         diagnosis.digest !== teamDigest(evidence) ||
-        evidence.status !== "infeasible" ||
+        !provedDiagnosis(evidence) ||
         teamDigest(evidence.snapshot) !== teamDigest(snapshot.baseline)
       )
         throw new Error("Diagnosis is not current proved-infeasible baseline evidence");
@@ -1881,12 +1879,14 @@ export class PolicyWorkflow {
       const prior = loaded.payload.review;
       if (
         loaded.current &&
-        prior.helperDigest === extra.helperDigest &&
+        typeof extra.helperDigest === "string" &&
+        reviewHelperMatches(prior.helperDigest, extra.helperDigest) &&
         prior.computerId === computerId &&
         prior.purpose === purpose &&
         teamDigest(prior.capture) === teamDigest(capture) &&
         teamDigest(prior.snapshot) === teamDigest(snapshot)
       ) {
+        if (!sameCheckpoint(run, loaded.context)) return staleTurn(row.id);
         const live = await this.checkedStatus(actor, row.id, loaded);
         if (live.status !== "expired")
           return { ...live, reusedApproval: live.status === "approved", reusedReview: true };

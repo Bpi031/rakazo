@@ -11,6 +11,26 @@ import tempfile
 import time
 
 
+def diagnosis_status(evidence, exit_code):
+    control = evidence.get('control', {})
+    status = control.get('status')
+    if (evidence.get('schema') not in ('rost/response/v1', 'rost/infeasibility-diagnosis/v1')
+            or evidence.get('artifact_kind') != 'diagnostic_only' or control.get('command') != 'diagnose'):
+        raise ValueError('Missing or unsupported Rost diagnosis report')
+    if status == 'diagnosis_indeterminate' and exit_code in (0, 2):
+        return status
+    if exit_code != 0:
+        raise ValueError('Rost diagnosis did not complete successfully')
+    expected = {'infeasible': 'infeasible', 'not_infeasible': 'feasible'}.get(status)
+    if (not expected or evidence.get('status') != status
+            or evidence.get('proof', {}).get('policy_model_status') != expected):
+        raise ValueError('Rost diagnosis result does not match its proof')
+    # A proved infeasible model need not have a completed conflict search.
+    if control.get('workflow_state') == 'diagnosis_indeterminate':
+        return 'diagnosis_indeterminate'
+    return status
+
+
 def run(request, library):
     work = library['Workbench']()
     checked = library['checked_path']
@@ -92,7 +112,7 @@ def run(request, library):
             import resource
             def limit_output():
                 resource.setrlimit(resource.RLIMIT_FSIZE, (32 * 1024**2, 32 * 1024**2))
-            process = subprocess.Popen([work.rost, 'diagnose', str(source), '--solver', 'gurobi', '--time-limit', str(seconds),
+            process = subprocess.Popen([work.rost, 'diagnose', str(source), '--time-limit', str(seconds),
                 '--output', str(output / 'diagnosis.json')], cwd=cwd, stdout=log, stderr=log,
                 start_new_session=True, preexec_fn=limit_output)
             try:
@@ -113,8 +133,8 @@ def run(request, library):
         file = output / 'diagnosis.json'
         raw = read(file, 16 * 1024**2) if file.exists() else None
         evidence = json.loads(raw) if raw else {}
-        control = evidence.get('control', {})
-        return {'status': control.get('status', 'indeterminate'), 'exitCode': process.returncode,
+        return {'status': diagnosis_status(evidence, process.returncode), 'exitCode': process.returncode,
+                'policyModelStatus': evidence.get('proof', {}).get('policy_model_status'),
                 'evidencePath': str(file.relative_to(work.root)) if raw else None,
                 'evidenceSha256': sha(raw) if raw else None, 'sourceSha256': before['sourceSha256'],
                 'snapshot': before,

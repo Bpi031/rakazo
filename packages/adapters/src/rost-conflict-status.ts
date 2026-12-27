@@ -2,6 +2,7 @@ import type { SandboxProvider } from "@rakazo/adapter-kit";
 import type { PrismaClient } from "@rakazo/db";
 import { Prisma, readJsonColumn } from "@rakazo/db";
 import { z } from "zod";
+import { latestReview } from "./policy/policy-workflow-helpers.js";
 import {
   observeRostJob,
   RostJobObservationError,
@@ -136,7 +137,7 @@ export async function readRostConflictStatus(deps: Deps, run: Run) {
   )
     throw new Error("Conflict checkpoint job changed");
   // Read the decision rather than copying it into the diagnostic evidence.
-  const review =
+  const linked =
     existing.status === "reviewed"
       ? await deps.prisma.agentWorkbenchRecord.findFirst({
           where: {
@@ -144,9 +145,20 @@ export async function readRostConflictStatus(deps: Deps, run: Run) {
             kind: "policy_owner_review",
             payload: { path: ["review", "flowId"], equals: id },
           },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
           select: { id: true, status: true, expiresAt: true },
         })
       : null;
+  // Older flows lack a policy location. For linked exceptions, distinguish
+  // the recorded outcome from a decision that still applies to this file.
+  const target = z
+    .object({ policy: z.string(), workingDirectory: z.string() })
+    .safeParse(payload.diagnosis);
+  const review =
+    linked && target.success
+      ? await latestReview(deps.prisma, scope, run.botId, target.data, true)
+      : linked;
+  const superseded = linked && review?.id !== linked.id;
   const expired =
     review &&
     ["pending", "approved"].includes(review.status) &&
@@ -155,8 +167,15 @@ export async function readRostConflictStatus(deps: Deps, run: Run) {
   return {
     ...payload,
     id,
-    status: existing.status === "reviewed" && !review ? "needs_attention" : existing.status,
-    ...(review ? { reviewId: review.id, reviewStatus: expired ? "expired" : review.status } : {}),
+    status:
+      existing.status === "reviewed" && (!review || superseded)
+        ? "needs_attention"
+        : existing.status,
+    ...(superseded
+      ? { reviewStatus: "superseded" }
+      : review
+        ? { reviewId: review.id, reviewStatus: expired ? "expired" : review.status }
+        : {}),
     policyApprovalGranted: false,
     relaxationAuthorityGranted: false,
     solveStarted: false,

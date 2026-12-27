@@ -532,6 +532,23 @@ it("reuses a source approval across turns without another card or password", asy
   });
   expect(db.teamAudit.create).toHaveBeenCalledTimes(1);
 });
+it("does not reuse another thread's current policy or supersede it from a stale turn", async () => {
+  const review = await proposed();
+  await service.decide(actor, review.id, review.digest, "approve");
+  const original = db.run.findUniqueOrThrow;
+  db.run.findUniqueOrThrow = async () => ({ ...(await original()), threadId: "elsewhere" });
+  for (const args of [
+    { operation: "current", policy: input.policy, workingDirectory: input.workingDirectory },
+    input,
+  ]) {
+    expect(await service.agent("another", "same", args)).toMatchObject({
+      status: "stale",
+      policyApprovalGranted: false,
+      solveStarted: false,
+    });
+    expect(row!.id).toBe(review.id);
+  }
+});
 it("uses explicit person-amendment review, never disguises it as correction", async () => {
   const { purpose, ...paths } = input;
   const request = {
@@ -584,22 +601,26 @@ it("does not turn a technical approval-check failure into another approval deman
     solveStarted: false,
   });
 });
-it("does not duplicate a pending identical amendment review", async () => {
-  const { purpose, ...paths } = input;
-  const request = {
-    ...paths,
-    operation: "amendment_review",
-    diagnosisId: "d".repeat(64),
-    changes: [{ ruleId: "quota", personId: "Scott", action: "quota", value: 3 }],
-  };
-  const first = revision.pick({ id: true }).parse(await service.agent("r", "first", request));
-  expect(await service.agent("r2", "second", request)).toMatchObject({
-    id: first.id,
-    status: "pending",
-    reusedReview: true,
-    policyApprovalGranted: false,
-  });
-});
+it.each([false, true])(
+  "reuses an identical pending amendment (prior helper: %s)",
+  async (prior) => {
+    const { purpose, ...paths } = input;
+    const request = {
+      ...paths,
+      operation: "amendment_review",
+      diagnosisId: "d".repeat(64),
+      changes: [{ ruleId: "quota", personId: "Scott", action: "quota", value: 3 }],
+    };
+    const first = revision.pick({ id: true }).parse(await service.agent("r", "first", request));
+    if (prior) usePriorHelper("amendment");
+    expect(await service.agent("r2", "second", request)).toMatchObject({
+      id: first.id,
+      status: "pending",
+      reusedReview: true,
+      policyApprovalGranted: false,
+    });
+  },
+);
 it("rejects an unbound or substituted amendment baseline", async () => {
   const { purpose, ...paths } = input;
   const request = {
@@ -697,6 +718,38 @@ it("rejects nonmanagers, wrong users/spaces, tampering and stale decisions", asy
   role = "admin";
   row!.payload.review!.reason = "tampered";
   await expect(service.get(actor, review.id)).rejects.toThrow("identity");
+});
+function usePriorHelper(kind: "source" | "amendment") {
+  row!.payload.review!.helperDigest =
+    kind === "source"
+      ? "c6e0d3db3681d5137604b5a5cc42471a6428966b9315b37b9a5b472f46202bf7"
+      : "233ec3a610c64eacbc2637665213e31d12ae5e3f89caaba6f7bb483f522625c5";
+  row!.digest = teamDigest(row!.payload.review);
+}
+
+it.each(["approve", "reject"] as const)(
+  "preserves %s across the diagnosis-only upgrade",
+  async (choice) => {
+    const review = await proposed();
+    usePriorHelper("source");
+    const digest = row!.digest;
+    await service.decide(actor, review.id, digest, choice);
+    const approved = choice === "approve";
+    expect(await service.agent("later", "same", input)).toMatchObject({
+      id: review.id,
+      status: approved ? "approved" : "rejected",
+      policyApprovalGranted: approved,
+      reusedReview: true,
+    });
+    expect(row!.digest).toBe(digest);
+    snapshot.inputs.push({ sha256: "e".repeat(64) });
+    expect(await service.status(actor, review.id)).toMatchObject({ policyApprovalGranted: false });
+  },
+);
+it("does not accept an amendment helper for a regular review across upgrades", async () => {
+  const review = await proposed();
+  usePriorHelper("amendment");
+  await expect(service.status(actor, review.id)).rejects.toThrow("version changed");
 });
 it("shows an old approval as history without reviving its authority", async () => {
   const review = await proposed();
@@ -918,6 +971,24 @@ it("keeps timing advisory and derives before/after facts from the checked public
     status: "pending",
   });
 });
+it("does not count a task as covered if the manager rejects it during the month check", async () => {
+  ruleSnapshots();
+  await service.agent("run", "multi", multiEdit);
+  const run = { ...(await db.run.findUniqueOrThrow()), id: "run" } as Parameters<
+    PolicyWorkflow["turnStatus"]
+  >[0];
+  const getBot = db.bot.findFirstOrThrow;
+  db.bot.findFirstOrThrow = async (options) => ({ ...(await getBot(options)), profile: "roster" });
+  execute.mockImplementation(async function* (_, request) {
+    const { operation } = JSON.parse(Buffer.from(request.argv[4]!, "base64").toString());
+    const month = operation === "capture_roster_month";
+    if (month) row!.status = "rejected";
+    yield { type: "stdout", data: JSON.stringify(month ? { month: "2027-01" } : snapshot) };
+    yield { type: "exit", code: 0 };
+  });
+  expect(await service.ruleTaskEvidence(run, row!.id, multiEdit.ruleIds)).toBeUndefined();
+  expect(row!.status).toBe("rejected");
+});
 it("binds the final turn status to the requested draft, baseline, owner and rule list", async () => {
   ruleSnapshots();
   await service.agent("run", "multi", multiEdit);
@@ -938,6 +1009,13 @@ it("binds the final turn status to the requested draft, baseline, owner and rule
   expect(await service.turnStatus(run, id, undefined, expected)).toMatchObject({
     status: "pending",
   });
+  for (const other of [{ threadId: "other" }, { branchId: "other" }, { checkpointGeneration: 1 }]) {
+    expect(await service.turnStatus({ ...run, ...other }, id, undefined, expected)).toMatchObject({
+      status: "stale",
+      policyApprovalGranted: false,
+      solveStarted: false,
+    });
+  }
   for (const delta of [
     { policy: "workspace/case/v3.rost" },
     { baseline: "workspace/case/other.rost" },
@@ -1024,6 +1102,22 @@ it("recovers a failed diagnosis without repeating it or returning internal reque
   expect(replay).not.toHaveProperty("request");
   expect(execute).toHaveBeenCalledTimes(1);
 });
+it("does not repeat or report a failed legacy process as a conflict on replay", async () => {
+  const args = {
+    operation: "diagnose",
+    policy: input.policy,
+    workingDirectory: input.workingDirectory,
+    seconds: 30,
+  };
+  await service.agent("run", "prior", args);
+  Object.assign(row!.payload, { status: "infeasible", exitCode: 1 });
+  row!.digest = teamDigest(row!.payload);
+  expect(await service.agent("run", "prior", args)).toMatchObject({
+    diagnosisStatus: "diagnosis_indeterminate",
+    solveStarted: false,
+  });
+  expect(execute).toHaveBeenCalledTimes(1);
+});
 it("does not replay one policy's diagnosis for another policy or allowance", async () => {
   const args = {
     operation: "diagnose",
@@ -1093,6 +1187,36 @@ it("does not rerun a claimed diagnosis after a lost response", async () => {
   const count = execute.mock.calls.length;
   await service.agent("run", "effect", request);
   expect(execute.mock.calls.length).toBe(count);
+});
+it.each([{ exitCode: 1 }, { exitCode: null }, { policyModelStatus: "unknown" }])(
+  "rejects contradictory saved diagnosis evidence %o",
+  async (invalid) => {
+    Object.assign(diagnosis, invalid);
+    const { purpose, ...paths } = input;
+    for (const action of [
+      { operation: "review", purpose: "model_correction" },
+      {
+        operation: "amendment_review",
+        changes: [{ ruleId: "quota", personId: "Scott", action: "exclude" }],
+      },
+    ]) {
+      await expect(
+        service.agent("run", "conflict", { ...paths, ...action, diagnosisId: "d".repeat(64) }),
+      ).rejects.toThrow("baseline");
+      expect(row).toBeNull();
+    }
+  },
+);
+it("does not replay a correction against a different diagnosis on the same effect", async () => {
+  const args = { ...input, purpose: "model_correction", diagnosisId: "d".repeat(64) };
+  await service.agent("run", "correction", args);
+  expect(
+    await service.agent("run", "correction", { ...args, diagnosisId: "f".repeat(64) }),
+  ).toMatchObject({
+    status: "revision_required",
+    policyApprovalGranted: false,
+    solveStarted: false,
+  });
 });
 it("does not turn a matching diagnosis from an inactive checkpoint into a correction", async () => {
   db.run.findFirst.mockResolvedValueOnce(null);

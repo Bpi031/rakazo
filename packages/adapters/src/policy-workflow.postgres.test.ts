@@ -224,7 +224,30 @@ describe.skipIf(!url)("Policy receipts with isolated PostgreSQL", () => {
         expect(await service.agent(id, "again", proposal)).toMatchObject({
           status: "already_attempted",
         });
-        expect(calls).toBe(afterDecision);
+        const newer = { ...evidence, diagnosisId: teamDigest({ id, kind: "next" }) };
+        const nextFlowId = teamDigest({ id, kind: "next-flow" });
+        await prisma.agentWorkbenchRecord.create({
+          data: {
+            ...owner,
+            id: nextFlowId,
+            runId: id,
+            kind: "rost_conflict_loop",
+            status: "waiting_decision",
+            payload: newer,
+            digest: teamDigest(newer),
+          },
+        });
+        expect(
+          await service.agent(id, "new-review", { ...proposal, flowId: nextFlowId }),
+        ).toMatchObject({ status: "pending" });
+        const superseded = await service.agent(id, "status", { operation: "conflict_status" });
+        expect(superseded).toMatchObject({
+          status: "needs_attention",
+          reviewStatus: "superseded",
+          solveStarted: false,
+        });
+        expect(superseded).not.toHaveProperty("reviewId");
+        expect(calls).toBe(afterDecision + 1);
       });
     } finally {
       await root.agentWorkbenchRecord.deleteMany({ where: { runId: id } });

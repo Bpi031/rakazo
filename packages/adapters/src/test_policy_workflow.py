@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 HERE = Path(__file__).parent
 
@@ -33,6 +34,7 @@ class PolicyWorkflowTests(unittest.TestCase):
         class FakeWorkbench:
             root = owner.root
             version = 'a' * 64
+            rost = '/fixture/rost'
 
             def inspect(self, policy, cwd):
                 raw = base.read_file(base.checked_path(self.root, policy))
@@ -83,6 +85,65 @@ class PolicyWorkflowTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 workflow.run({'operation': 'diagnose', 'seconds': seconds}, self.library)
         self.assertEqual(self.commands, [])
+
+    def diagnose(self, report, exit_code=0):
+        def start(argv, **kwargs):
+            self.diagnosis_argv = argv
+            if report is not None:
+                Path(argv[argv.index('--output') + 1]).write_text(json.dumps(report))
+            return Mock(returncode=exit_code)
+
+        request = {**self.request, 'operation': 'diagnose', 'seconds': 17, 'id': '1' * 64}
+        with patch.object(workflow.subprocess, 'Popen', side_effect=start) as popen:
+            try:
+                return workflow.run(request, self.library)
+            finally:
+                popen.assert_called_once()
+
+    def proof(self):
+        return {'schema': 'rost/response/v1', 'artifact_kind': 'diagnostic_only',
+                'status': 'infeasible', 'proof': {'policy_model_status': 'infeasible'},
+                'control': {'command': 'diagnose', 'status': 'infeasible'}}
+
+    def test_diagnosis_delegates_runtime_selection_and_keeps_the_budget(self):
+        result = self.diagnose(self.proof())
+        self.assertEqual(self.diagnosis_argv, [
+            '/fixture/rost', 'diagnose', str(self.root / 'workspace/new.rost'),
+            '--time-limit', '17', '--output',
+            str(self.root / 'workspace/rost-diagnoses' / ('1' * 64) / 'diagnosis.json')])
+        self.assertEqual(result['status'], 'infeasible')
+        self.assertFalse(result['solveStarted'])
+
+    def test_unsuccessful_process_cannot_publish_infeasibility(self):
+        with self.assertRaises(ValueError):
+            self.diagnose(self.proof(), 1)
+
+    def test_conflicting_proof_cannot_publish_infeasibility(self):
+        with self.assertRaises(ValueError):
+            self.diagnose({**self.proof(), 'proof': {'policy_model_status': 'feasible'}})
+
+    def test_missing_report_is_not_proof(self):
+        with self.assertRaisesRegex(ValueError, 'diagnosis report'):
+            self.diagnose(None)
+
+    def test_feasible_diagnosis_is_not_a_rule_conflict(self):
+        report = {'schema': 'rost/infeasibility-diagnosis/v1', 'artifact_kind': 'diagnostic_only',
+                  'status': 'not_infeasible', 'proof': {'policy_model_status': 'feasible'},
+                  'control': {'command': 'diagnose', 'status': 'not_infeasible'}}
+        self.assertEqual(self.diagnose(report)['status'], 'not_infeasible')
+
+    def test_incomplete_diagnosis_does_not_support_a_correction(self):
+        evidence = self.proof()
+        evidence['control']['workflow_state'] = 'diagnosis_indeterminate'
+        result = self.diagnose(evidence)
+        self.assertEqual(result['status'], 'diagnosis_indeterminate')
+        self.assertEqual(result['policyModelStatus'], 'infeasible')
+
+    def test_diagnostic_timeout_remains_indeterminate(self):
+        report = {'schema': 'rost/infeasibility-diagnosis/v1', 'artifact_kind': 'diagnostic_only',
+                  'status': 'diagnosis_indeterminate',
+                  'control': {'command': 'diagnose', 'status': 'diagnosis_indeterminate'}}
+        self.assertEqual(self.diagnose(report, 2)['status'], 'diagnosis_indeterminate')
 
     def test_unknown_incomplete_or_unbound_manifest_is_rejected(self):
         command = self.library['Workbench'].command

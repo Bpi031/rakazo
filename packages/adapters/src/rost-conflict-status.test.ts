@@ -138,6 +138,32 @@ it.each(["pending", "approved", "rejected", "applied", "expired"])(
   },
 );
 
+it("uses the rejection if a pending decision changes during conflict lookup", async () => {
+  const payload = {
+    out,
+    binding,
+    deadlineUtc,
+    diagnosis: { policy: "workspace/rules.rost", workingDirectory: "workspace" },
+  };
+  readCheckpoint.mockResolvedValue({
+    ...scope,
+    runId: "source",
+    kind: "rost_conflict_loop",
+    payload,
+    digest: teamDigest(payload),
+    status: "reviewed",
+  });
+  const id = "f".repeat(64);
+  readDecision
+    .mockResolvedValueOnce({ id, status: "pending", expiresAt: null })
+    .mockResolvedValueOnce({ id, status: "rejected", expiresAt: null });
+  expect(await readRostConflictStatus(deps, run)).toMatchObject({
+    reviewId: id,
+    reviewStatus: "rejected",
+    policyApprovalGranted: false,
+  });
+});
+
 it("does not attach a pre-restore diagnosis when the same job is watched again", async () => {
   const restored = { ...observation, checkpointGeneration: 2 };
   findWatch.mockResolvedValue({
