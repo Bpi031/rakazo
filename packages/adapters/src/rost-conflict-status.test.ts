@@ -34,12 +34,16 @@ let role: string;
 let deps: Parameters<typeof readRostConflictStatus>[0];
 const execute = vi.fn();
 const readCheckpoint = vi.fn();
+const readDecision = vi.fn();
+const readSource = vi.fn();
 const findWatch = vi.fn();
 
 beforeEach(() => {
   role = "admin";
   vi.clearAllMocks();
   readCheckpoint.mockResolvedValue(null);
+  readSource.mockResolvedValue({ id: "source" });
+  readDecision.mockResolvedValue(null);
   findWatch.mockResolvedValue({
     id: "watch",
     jobWatch: { schema: "rost/job-watch/v1", out, ...observation },
@@ -50,7 +54,8 @@ beforeEach(() => {
       spaceMember: { findUnique: async () => ({ organizationId: "org", member: { role } }) },
       teamMemberControl: { findUnique: async () => null },
       routine: { findFirst: findWatch },
-      agentWorkbenchRecord: { findUnique: readCheckpoint },
+      run: { findFirst: readSource },
+      agentWorkbenchRecord: { findUnique: readCheckpoint, findFirst: readDecision },
     } as unknown as Parameters<typeof readRostConflictStatus>[0]["prisma"],
     sandbox: { execute } as unknown as Parameters<typeof readRostConflictStatus>[0]["sandbox"],
   };
@@ -101,6 +106,59 @@ it.each([
   vi.mocked(observeRostJob).mockResolvedValue({ ...observation, outcome });
   expect(await readRostConflictStatus(deps, run)).toMatchObject({ status: "no_current_conflict" });
   expect(readCheckpoint).not.toHaveBeenCalled();
+});
+
+it.each(["pending", "approved", "rejected", "applied", "expired"])(
+  "reports the %s decision separately from a conflict and never grants authority",
+  async (outcome) => {
+    const payload = { out, binding, deadlineUtc };
+    readCheckpoint.mockResolvedValue({
+      ...scope,
+      runId: "source",
+      kind: "rost_conflict_loop",
+      payload,
+      digest: teamDigest(payload),
+      status: "reviewed",
+    });
+    readDecision.mockResolvedValue({
+      id: "e".repeat(64),
+      status: outcome === "expired" ? "pending" : outcome,
+      expiresAt: new Date(outcome === "expired" ? 0 : Date.now() + 60_000),
+    });
+    expect(await readRostConflictStatus(deps, run)).toMatchObject({
+      status: "reviewed",
+      reviewId: "e".repeat(64),
+      reviewStatus: outcome,
+      policyApprovalGranted: false,
+      relaxationAuthorityGranted: false,
+      computeAllowanceGranted: false,
+      solveStarted: false,
+    });
+    expect(execute).not.toHaveBeenCalled();
+  },
+);
+
+it("does not attach a pre-restore diagnosis when the same job is watched again", async () => {
+  const restored = { ...observation, checkpointGeneration: 2 };
+  findWatch.mockResolvedValue({
+    id: "again",
+    jobWatch: { schema: "rost/job-watch/v1", out, ...restored },
+  });
+  vi.mocked(observeRostJob).mockResolvedValueOnce(restored);
+  const payload = { binding, out, deadlineUtc, diagnosis: { evidencePath: "workspace/old.json" } };
+  readCheckpoint.mockResolvedValue({
+    ...scope,
+    kind: "rost_conflict_loop",
+    runId: "prior",
+    status: "reviewed",
+    payload,
+    digest: teamDigest(payload),
+  });
+  readSource.mockResolvedValue(null);
+  const result = await readRostConflictStatus(deps, { ...run, checkpointGeneration: 2 });
+  expect(result).toMatchObject({ status: "no_current_conflict" });
+  expect(result).not.toHaveProperty("diagnosis");
+  expect(readDecision).not.toHaveBeenCalled();
 });
 
 it("does not mistake a lost observation for infeasibility", async () => {

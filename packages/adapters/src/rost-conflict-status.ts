@@ -19,6 +19,7 @@ type Run = {
   threadId: string;
   trigger: string;
   routineId: string | null;
+  branchId?: string | null;
   checkpointGeneration?: number | null;
 };
 const ConflictIdentity = z.looseObject(
@@ -38,7 +39,11 @@ export async function readRostConflictStatus(deps: Deps, run: Run) {
   const scope = { userId: run.userId, spaceId: run.spaceId, botId: run.botId };
   if (!managerRole((await memberScope(deps.prisma, scope.userId, scope.spaceId)).role))
     return inactive;
-  const thread = { ...scope, threadId: run.threadId };
+  const thread = {
+    ...scope,
+    threadId: run.threadId,
+    checkpointGeneration: run.checkpointGeneration ?? 0,
+  };
   const routine = run.routineId
     ? await deps.prisma.routine.findFirst({ where: { ...thread, id: run.routineId } })
     : await deps.prisma.routine.findFirst({
@@ -99,6 +104,25 @@ export async function readRostConflictStatus(deps: Deps, run: Run) {
     existing.digest !== teamDigest(existing.payload)
   )
     throw new Error("Conflict checkpoint changed");
+  // Job bindings can survive a restore. The source of a diagnosis must still
+  // belong to this branch. Unlinked pre-checkpoint history is read-only.
+  if (existing.runId) {
+    const source = await deps.prisma.run.findFirst({
+      where: {
+        ...thread,
+        id: existing.runId,
+        checkpointGeneration: generation,
+        branchId: run.branchId,
+        thread: {
+          activeBranchId: run.branchId,
+          checkpointGeneration: generation,
+          checkpointBlocked: false,
+        },
+      },
+      select: { id: true },
+    });
+    if (!source) return inactive;
+  } else if (generation !== 0) return inactive;
   const payload = readJsonColumn(
     ConflictIdentity,
     existing.payload,
@@ -111,10 +135,30 @@ export async function readRostConflictStatus(deps: Deps, run: Run) {
     payload.deadlineUtc !== watch.deadlineUtc
   )
     throw new Error("Conflict checkpoint job changed");
+  // Read the decision rather than copying it into the diagnostic evidence.
+  const review =
+    existing.status === "reviewed"
+      ? await deps.prisma.agentWorkbenchRecord.findFirst({
+          where: {
+            ...scope,
+            kind: "policy_owner_review",
+            payload: { path: ["review", "flowId"], equals: id },
+          },
+          select: { id: true, status: true, expiresAt: true },
+        })
+      : null;
+  const expired =
+    review &&
+    ["pending", "approved"].includes(review.status) &&
+    review.expiresAt &&
+    review.expiresAt.getTime() <= Date.now();
   return {
     ...payload,
     id,
-    status: existing.status,
+    status: existing.status === "reviewed" && !review ? "needs_attention" : existing.status,
+    ...(review ? { reviewId: review.id, reviewStatus: expired ? "expired" : review.status } : {}),
+    policyApprovalGranted: false,
+    relaxationAuthorityGranted: false,
     solveStarted: false,
     computeAllowanceGranted: false,
   };

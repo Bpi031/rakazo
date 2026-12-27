@@ -199,6 +199,37 @@ it("requires an exact manager review before applying, with no password or solve"
   expect(calls).toHaveLength(count);
   expect(calls.filter((c) => c === "apply_relaxation")).toHaveLength(1);
 });
+it("records no exception authority on a rejected review, including its stored receipt", async () => {
+  const { id } = reviewed.parse(await service.agent("r", "review", request));
+  const before = await service.get(actor, id);
+  await service.decide(actor, id, before.digest, "reject");
+  const stored = records.get(id)!.payload.receipt;
+  expect(stored).toMatchObject({ decision: "reject", relaxationAuthorityGranted: false });
+  // Old deployments stamped the flag from the review kind, even for rejections.
+  const legacy = { ...(stored as object), relaxationAuthorityGranted: true };
+  records.get(id)!.payload.receipt = legacy;
+  expect(await service.get(actor, id)).toMatchObject({
+    status: "rejected",
+    receipt: {
+      decision: "reject",
+      relaxationAuthorityGranted: false,
+      computeAllowanceGranted: false,
+    },
+  });
+  expect(records.get(id)!.payload.receipt).toMatchObject({ relaxationAuthorityGranted: true });
+  expect(calls).not.toContain("apply_relaxation");
+});
+it("reports failed exception capture without leaving a conflict reviewing forever", async () => {
+  execute.mockImplementation(async function* () {
+    yield { type: "exit", code: 1 };
+  });
+  expect(await service.agent("r", "capture", request)).toMatchObject({ status: "needs_attention" });
+  expect(records.get(flowId)?.status).toBe("needs_attention");
+  expect(await service.agent("r", "repeat", request)).toMatchObject({
+    status: "already_attempted",
+  });
+  expect(execute).toHaveBeenCalledTimes(1);
+});
 it("does not spend review time on a conflict from the previous checkpoint", async () => {
   generation++;
   await expect(service.agent("r", "restore", request)).rejects.toThrow("checkpoint branch");

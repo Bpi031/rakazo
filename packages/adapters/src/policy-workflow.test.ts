@@ -1010,6 +1010,78 @@ it("refuses a correction without native diagnosis, or with unrelated static evid
     }),
   ).rejects.toThrow("baseline");
 });
+it("recovers a failed diagnosis without repeating it or returning internal request data", async () => {
+  rejectHelper("Synthetic diagnostic failure");
+  const args = {
+    operation: "diagnose",
+    policy: input.policy,
+    workingDirectory: input.workingDirectory,
+    seconds: 30,
+  };
+  expect(await service.agent("run", "failed", args)).toMatchObject({ status: "failed" });
+  const replay = await service.agent("run", "failed", args);
+  expect(replay).toMatchObject({ status: "failed", solveStarted: false });
+  expect(replay).not.toHaveProperty("request");
+  expect(execute).toHaveBeenCalledTimes(1);
+});
+it("does not replay one policy's diagnosis for another policy or allowance", async () => {
+  const args = {
+    operation: "diagnose",
+    policy: input.policy,
+    workingDirectory: input.workingDirectory,
+    seconds: 30,
+  };
+  await service.agent("run", "same", args);
+  for (const changed of [{ policy: "workspace/case/other.rost" }, { seconds: 31 }])
+    await expect(service.agent("run", "same", { ...args, ...changed })).rejects.toThrow("identity");
+  expect(execute).toHaveBeenCalledTimes(1);
+});
+it("does not claim numerical work on an inactive checkpoint", async () => {
+  db.run.findFirst.mockResolvedValueOnce(null);
+  await expect(
+    service.agent("run", "restore", {
+      operation: "diagnose",
+      policy: input.policy,
+      workingDirectory: input.workingDirectory,
+      seconds: 30,
+    }),
+  ).rejects.toThrow("checkpoint");
+  expect(execute).not.toHaveBeenCalled();
+  expect(row).toBeNull();
+});
+it("does not return infeasibility when the checkpoint changes during diagnosis", async () => {
+  execute.mockImplementation(async function* () {
+    db.run.findFirst.mockResolvedValueOnce(null);
+    yield { type: "stdout", data: JSON.stringify({ status: "infeasible", snapshot: {} }) };
+    yield { type: "exit", code: 0 };
+  });
+  const result = await service.agent("run", "restore", {
+    operation: "diagnose",
+    policy: input.policy,
+    workingDirectory: input.workingDirectory,
+    seconds: 30,
+  });
+  expect(result).toMatchObject({ status: "stale", solveStarted: false });
+  expect(row?.status).not.toBe("completed");
+});
+it.each(["running", "failed"])("keeps a legacy %s claim spent after reconnect", async (status) => {
+  const request = {
+    operation: "diagnose",
+    policy: input.policy,
+    workingDirectory: input.workingDirectory,
+    seconds: 30,
+  };
+  await service.agent("run", "legacy", request);
+  Object.assign(row!, { status, payload: { request }, digest: teamDigest(request) });
+  const result = await service.agent("run", "legacy", request);
+  expect(result).toMatchObject({ status, solveStarted: false });
+  expect(result).not.toHaveProperty("request");
+  await expect(service.agent("run", "legacy", { ...request, seconds: 60 })).rejects.toThrow(
+    "identity",
+  );
+  expect(execute).toHaveBeenCalledTimes(1);
+});
+
 it("does not rerun a claimed diagnosis after a lost response", async () => {
   const request = {
     operation: "diagnose",

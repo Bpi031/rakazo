@@ -108,6 +108,8 @@ const reviewPayload = z.looseObject({
 const diagnosisPayload = z.looseObject({
   status: z.string().optional(),
   snapshot: z.unknown().optional(),
+  requestDigest: hex.optional(),
+  request: z.unknown().optional(),
 });
 const conflictReviewPayload = z.looseObject({
   diagnosisId: z.string(),
@@ -174,6 +176,14 @@ function activeBranch(run: Run) {
       checkpointBlocked: false,
     },
   };
+}
+
+async function lockCurrentTurn(tx: Prisma.TransactionClient, run: Run) {
+  await checkpointThreadLock(tx, run.threadId);
+  return tx.run.findFirst({
+    where: { id: run.id, ...activeBranch(run), status: "running" },
+    select: { id: true },
+  });
 }
 
 export class PolicyWorkflow {
@@ -325,10 +335,14 @@ export class PolicyWorkflow {
       return;
     return reviewScope(db, row, review.computerId);
   }
-  private async requireConflictBranch(run: Run, evidenceRunId: string | null) {
+  private async requireConflictBranch(
+    run: Run,
+    evidenceRunId: string | null,
+    db: Prisma.TransactionClient = this.deps.prisma,
+  ) {
     if (
       !evidenceRunId ||
-      !(await this.deps.prisma.run.findFirst({
+      !(await db.run.findFirst({
         where: { id: evidenceRunId, ...activeBranch(run) },
         select: { id: true },
       }))
@@ -341,16 +355,23 @@ export class PolicyWorkflow {
     review: Data,
     status: "pending" | "checked",
     expiresAt: Date | null,
+    reservation?: { claimId: string; flowId: string },
   ) {
     await this.deps.prisma.$transaction(async (tx) => {
-      await checkpointThreadLock(tx, run.threadId);
-      if (
-        !(await tx.run.findFirst({
-          where: { id: run.id, ...activeBranch(run), status: "running" },
-          select: { id: true },
-        }))
-      )
+      if (!(await lockCurrentTurn(tx, run)))
         throw new Error("Review belongs to an inactive checkpoint or turn");
+      if (reservation) {
+        const claimed = await tx.agentWorkbenchRecord.updateMany({
+          where: { id: reservation.claimId, runId: run.id, status: "running" },
+          data: { status: "completed" },
+        });
+        const flow = await tx.agentWorkbenchRecord.updateMany({
+          where: { id: reservation.flowId, status: "reviewing" },
+          data: { status: "reviewed" },
+        });
+        if (claimed.count !== 1 || flow.count !== 1)
+          throw new Error("Conflict reservation changed");
+      }
       await tx.agentWorkbenchRecord.create({
         data: {
           id,
@@ -460,7 +481,11 @@ export class PolicyWorkflow {
             },
           }
         : {}),
-      receipt: payload.receipt ?? null,
+      // Some older exception receipts set this flag on rejection. Keep the audit row intact.
+      receipt:
+        payload.receipt?.decision === "reject"
+          ? { ...payload.receipt, relaxationAuthorityGranted: false }
+          : (payload.receipt ?? null),
       solveStarted: false,
     };
   }
@@ -1134,7 +1159,8 @@ export class PolicyWorkflow {
             ? "exact_native_relaxation"
             : "exact_native_source_revision",
         contractApprovalGranted: false,
-        relaxationAuthorityGranted: initial.payload.review.kind === "relaxation",
+        relaxationAuthorityGranted:
+          decision === "approve" && initial.payload.review.kind === "relaxation",
         computeAllowanceGranted: false,
       };
       const changed = await tx.agentWorkbenchRecord.updateMany({
@@ -1502,46 +1528,48 @@ export class PolicyWorkflow {
         Date.now() / 1000 + input.seconds + 240 >= value.deadlineUtc
       )
         throw new Error("Current diagnosed policy and unused review allowance required");
-      await this.requireConflictBranch(run, flow.runId);
       const claimId = teamDigest({
         flowId: input.flowId,
         proposal: input.proposal,
         kind: "relaxation_review",
       });
-      if (
-        await this.deps.prisma.agentWorkbenchRecord.findUnique({
-          where: { id: claimId },
-        })
-      )
+      const reserved = await this.deps.prisma.$transaction(async (tx) => {
+        if (!(await lockCurrentTurn(tx, { ...run, id: runId })))
+          throw new Error("Inactive conflict checkpoint branch");
+        await this.requireConflictBranch(run, flow.runId, tx);
+        if (await tx.agentWorkbenchRecord.findUnique({ where: { id: claimId } })) return false;
+        const claim = await tx.agentWorkbenchRecord.updateMany({
+          where: {
+            id: flow.id,
+            digest: flow.digest,
+            status: { in: ["needs_choice", "waiting_decision"] },
+          },
+          data: { status: "reviewing" },
+        });
+        if (claim.count !== 1)
+          throw new Error(
+            "This conflict already has a review reservation; inspect it before further work",
+          );
+        await tx.agentWorkbenchRecord.create({
+          data: {
+            id: claimId,
+            userId: actor.userId,
+            spaceId: actor.spaceId,
+            botId: run.botId,
+            runId,
+            kind: "policy_review_reservation",
+            status: "running",
+            digest: teamDigest(input),
+            payload: json(input),
+          },
+        });
+        return true;
+      });
+      if (!reserved)
         return {
           status: "already_attempted",
           action: "Inspect existing review evidence; never automatically repeat numerical review.",
         };
-      const claim = await this.deps.prisma.agentWorkbenchRecord.updateMany({
-        where: {
-          id: flow.id,
-          digest: flow.digest,
-          status: { in: ["needs_choice", "waiting_decision"] },
-        },
-        data: { status: "reviewing" },
-      });
-      if (claim.count !== 1)
-        throw new Error(
-          "This conflict already has a review reservation; inspect it before further work",
-        );
-      await this.deps.prisma.agentWorkbenchRecord.create({
-        data: {
-          id: claimId,
-          userId: actor.userId,
-          spaceId: actor.spaceId,
-          botId: run.botId,
-          runId,
-          kind: "policy_review_reservation",
-          status: "running",
-          digest: teamDigest(input),
-          payload: json(input),
-        },
-      });
       const capture = {
         operation: "capture_relaxation",
         policy: input.policy,
@@ -1562,6 +1590,7 @@ export class PolicyWorkflow {
           reason: input.reason,
           purpose: "bounded_exception",
           author: "agent:" + run.botId + ":" + runId,
+          flowId: flow.id,
           diagnosisId: value.diagnosisId,
           deadlineUtc: value.deadlineUtc,
           createdAt: new Date().toISOString(),
@@ -1574,11 +1603,8 @@ export class PolicyWorkflow {
           new Date(
             Math.min(Date.parse(z.string().parse(snapshot.expiresAt)), Date.now() + 86400_000),
           ),
+          { claimId, flowId: flow.id },
         );
-        await this.deps.prisma.agentWorkbenchRecord.updateMany({
-          where: { id: claimId, status: "running" },
-          data: { status: "completed" },
-        });
         return {
           id,
           status: "pending",
@@ -1586,9 +1612,16 @@ export class PolicyWorkflow {
             "Exact bounded exception review posted. Wait for the signed-in manager; no password re-entry or solve.",
         };
       } catch {
-        await this.deps.prisma.agentWorkbenchRecord.updateMany({
-          where: { id: claimId, status: "running" },
-          data: { status: "failed" },
+        await this.deps.prisma.$transaction(async (tx) => {
+          const failed = await tx.agentWorkbenchRecord.updateMany({
+            where: { id: claimId, runId, status: "running" },
+            data: { status: "failed" },
+          });
+          if (failed.count === 1)
+            await tx.agentWorkbenchRecord.updateMany({
+              where: { id: flow.id, digest: flow.digest, status: "reviewing" },
+              data: { status: "needs_attention" },
+            });
         });
         return {
           status: "needs_attention",
@@ -1598,64 +1631,95 @@ export class PolicyWorkflow {
       }
     }
     if (input.operation === "diagnose") {
-      // Claim before invoking native work. A lost response is not permission to rerun.
-      const existing = await this.deps.prisma.agentWorkbenchRecord.findUnique({
-        where: { id },
+      // Serialize duplicate effects with restore, never hold a lock during numerical work.
+      const requestDigest = teamDigest(input);
+      const marker = { requestDigest };
+      const existing = await this.deps.prisma.$transaction(async (tx) => {
+        if (!(await lockCurrentTurn(tx, { ...run, id: runId })))
+          throw new Error("Diagnosis belongs to an inactive checkpoint or turn");
+        const prior = await tx.agentWorkbenchRecord.findUnique({ where: { id } });
+        if (prior) return prior;
+        await tx.agentWorkbenchRecord.create({
+          data: {
+            id,
+            userId: actor.userId,
+            spaceId: actor.spaceId,
+            botId: run.botId,
+            runId,
+            kind: "policy_diagnosis",
+            status: "running",
+            digest: teamDigest(marker),
+            payload: json(marker),
+          },
+        });
       });
       if (existing) {
+        const {
+          snapshot: _snapshot,
+          request,
+          requestDigest: original,
+          ...summary
+        } = storedPayload(diagnosisPayload, existing);
+        // Older interrupted claims stored {request} but hashed the inner input.
+        const legacyClaim =
+          request !== undefined &&
+          original === undefined &&
+          (existing.status === "running" || existing.status === "failed") &&
+          existing.digest === requestDigest &&
+          teamDigest(request) === requestDigest;
         if (
           existing.userId !== run.userId ||
           existing.spaceId !== run.spaceId ||
           existing.botId !== run.botId ||
+          existing.runId !== runId ||
           existing.kind !== "policy_diagnosis" ||
-          existing.digest !== teamDigest(existing.payload)
+          (!legacyClaim &&
+            (existing.digest !== teamDigest(existing.payload) ||
+              (original !== undefined && original !== requestDigest)))
         )
           throw new Error("Diagnosis checkpoint identity changed");
-        const { snapshot: _snapshot, ...summary } = storedPayload(diagnosisPayload, existing);
+        // An unbound historical result is still a spent attempt, not proof for this request.
+        const result = original && existing.status === "completed" ? summary : undefined;
         return {
-          ...summary,
+          ...result,
           id,
           status: existing.status,
-          diagnosisStatus: summary.status,
+          diagnosisStatus: result?.status,
+          solveStarted: false,
+          computeAllowanceGranted: false,
           action: "Diagnosis already attempted. Read its saved evidence; no automatic retry.",
         };
       }
-      await this.deps.prisma.agentWorkbenchRecord.create({
-        data: {
-          id,
-          userId: actor.userId,
-          spaceId: actor.spaceId,
-          botId: run.botId,
-          runId,
-          kind: "policy_diagnosis",
-          status: "running",
-          digest: teamDigest(input),
-          payload: json({ request: input }),
-        },
-      });
       let value: Data;
       try {
         value = (await this.execute(actor, run.botId, { ...input, id })).value;
       } catch {
         await this.deps.prisma.agentWorkbenchRecord.updateMany({
-          where: { id, status: "running" },
+          where: { id, runId, digest: teamDigest(marker), status: "running" },
           data: { status: "failed" },
         });
         return {
           id,
           status: "failed",
+          solveStarted: false,
+          computeAllowanceGranted: false,
           action:
             "Inspect the owned diagnosis evidence. Failure is not infeasibility; no automatic retry.",
         };
       }
-      await this.deps.prisma.agentWorkbenchRecord.updateMany({
-        where: { id, status: "running" },
-        data: {
-          status: "completed",
-          payload: json(value),
-          digest: teamDigest(value),
-        },
+      const completed = await this.deps.prisma.$transaction(async (tx) => {
+        const live = await lockCurrentTurn(tx, { ...run, id: runId });
+        const payload = { ...value, requestDigest };
+        const changed = await tx.agentWorkbenchRecord.updateMany({
+          where: { id, runId, status: "running", digest: teamDigest(marker) },
+          data: live
+            ? { status: "completed", payload: json(payload), digest: teamDigest(payload) }
+            : { status: "stale" },
+        });
+        return !!live && changed.count === 1;
       });
+      if (!completed)
+        return { id, status: "stale", solveStarted: false, computeAllowanceGranted: false };
       const { snapshot: _snapshot, ...summary } = value;
       return {
         ...summary,

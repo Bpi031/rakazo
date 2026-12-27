@@ -3,6 +3,7 @@ import type { SandboxProvider } from "@rakazo/adapter-kit";
 import { asSystem, createDb, runAsTenant } from "@rakazo/db";
 import { describe, expect, it } from "vitest";
 import { PolicyWorkflow } from "./policy/policy-workflow.js";
+import { teamDigest } from "./teams/team-policy.js";
 
 const url = process.env.ROST_USAGE_SMOKE_DATABASE_URL;
 describe.skipIf(!url)("Policy receipts with isolated PostgreSQL", () => {
@@ -19,6 +20,11 @@ describe.skipIf(!url)("Policy receipts with isolated PostgreSQL", () => {
       isDeploymentOwner: false,
     };
     let calls = 0;
+    const watch = {
+      binding: teamDigest({ id }),
+      deadlineUtc: Math.floor(Date.now() / 1000) + 3600,
+    };
+    const expiresAt = new Date(Date.now() + 3600000).toISOString();
     const snapshot = {
       baseline: { sourceSha256: "b".repeat(64) },
       candidate: { sourceSha256: "a".repeat(64) },
@@ -27,7 +33,15 @@ describe.skipIf(!url)("Policy receipts with isolated PostgreSQL", () => {
     const root = asSystem(prisma);
     const owner = { userId: id, spaceId: id, botId: id };
     const sandbox: Pick<SandboxProvider, "execute"> = {
-      async *execute(_computer, request) {
+      async *execute(_computer, request, context) {
+        if (context.traceId === "rost-job-observe") {
+          yield {
+            type: "stdout",
+            data: JSON.stringify({ ...watch, status: "completed", outcome: "proven_infeasible" }),
+          };
+          yield { type: "exit", code: 0 };
+          return;
+        }
         calls++;
         const input = JSON.parse(Buffer.from(request.argv.at(-2)!, "base64").toString());
         yield {
@@ -35,7 +49,7 @@ describe.skipIf(!url)("Policy receipts with isolated PostgreSQL", () => {
           data: JSON.stringify(
             input.operation === "diagnose"
               ? { status: "indeterminate", solveStarted: false }
-              : snapshot,
+              : { ...snapshot, expiresAt },
           ),
         };
         yield { type: "exit", code: 0 };
@@ -131,11 +145,86 @@ describe.skipIf(!url)("Policy receipts with isolated PostgreSQL", () => {
           workingDirectory: "workspace",
           seconds: 1,
         };
-        await service.agent(id, "diagnosis", request);
+        const before = calls;
+        const attempts = await Promise.all([
+          service.agent(id, "diagnosis", request),
+          service.agent(id, "diagnosis", request),
+        ]);
+        expect(calls).toBe(before + 1);
+        expect(attempts).toContainEqual(expect.objectContaining({ status: "indeterminate" }));
         const count = calls;
         await service.agent(id, "diagnosis", request);
         expect(calls).toBe(count);
         expect(await prisma.agentWorkbenchRecord.count({ where: { runId: id } })).toBe(2);
+
+        const flowId = teamDigest({ ...owner, binding: watch.binding, kind: "rost_conflict_loop" });
+        const evidence = {
+          ...watch,
+          out: "case/job",
+          diagnosisId: teamDigest({ id, kind: "diagnosis" }),
+          diagnosis: {
+            policy: request.policy,
+            workingDirectory: request.workingDirectory,
+            status: "infeasible",
+            evidenceSha256: "e".repeat(64),
+          },
+        };
+        await prisma.routine.create({
+          data: {
+            ...owner,
+            threadId: id,
+            name: "Synthetic completed watch",
+            prompt: "",
+            crons: [],
+            jobWatch: {
+              ...watch,
+              schema: "rost/job-watch/v1",
+              out: evidence.out,
+              computerId: id,
+              checkpointGeneration: 0,
+            },
+          },
+        });
+        await prisma.agentWorkbenchRecord.create({
+          data: {
+            ...owner,
+            id: flowId,
+            runId: id,
+            kind: "rost_conflict_loop",
+            status: "waiting_decision",
+            payload: evidence,
+            digest: teamDigest(evidence),
+          },
+        });
+        const proposal = {
+          ...request,
+          operation: "relaxation_review",
+          flowId,
+          proposal: "workspace/change.rostrelax",
+          reason: "Synthetic exception",
+        };
+        const pending = await service.agent(id, "exception", proposal);
+        if (!("id" in pending) || typeof pending.id !== "string")
+          throw new Error("Missing exception review");
+        const card = await service.get(actor, pending.id);
+        expect(await service.agent(id, "status", { operation: "conflict_status" })).toMatchObject({
+          status: "reviewed",
+          reviewId: card.id,
+          reviewStatus: "pending",
+          computeAllowanceGranted: false,
+        });
+        await service.decide(actor, card.id, card.digest, "reject");
+        const afterDecision = calls;
+        expect(await service.agent(id, "status", { operation: "conflict_status" })).toMatchObject({
+          reviewId: card.id,
+          reviewStatus: "rejected",
+          relaxationAuthorityGranted: false,
+          solveStarted: false,
+        });
+        expect(await service.agent(id, "again", proposal)).toMatchObject({
+          status: "already_attempted",
+        });
+        expect(calls).toBe(afterDecision);
       });
     } finally {
       await root.agentWorkbenchRecord.deleteMany({ where: { runId: id } });
