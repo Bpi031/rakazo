@@ -60,7 +60,7 @@ import {
   ruleTaskScope,
   ruleTasksBlockRun,
 } from "./rule-task-records.js";
-import { beginRuleTurn, ruleTurnSummary } from "./rule-turn.js";
+import { beginRuleTurn, handleRuleTask, ruleTurnSummary } from "./rule-turn.js";
 import { readRosterRerunDelegation, writeRosterRerunDelegation } from "./solve-memory.js";
 
 const url = process.env.ROST_USAGE_SMOKE_DATABASE_URL;
@@ -1011,7 +1011,7 @@ describe.skipIf(!url)("fenced delegated roster launch in PostgreSQL", () => {
         ruleIds: ["duty_limit"],
         fingerprint: "a".repeat(64),
       };
-      const february = { ...proof, month: "2027-02", review: "b".repeat(64) };
+      const february = { ...proof, month: "2027-02", review: teamDigest({ id, month: "2027-02" }) };
       const linked = { ...task, review: row.id, evidence: proof, earlierEvidence: [february] };
       await prisma.agentWorkbenchRecord.update({
         where: { id },
@@ -1019,6 +1019,18 @@ describe.skipIf(!url)("fenced delegated roster launch in PostgreSQL", () => {
       });
       expect(await ruleTasksBlockRun(prisma, scope, "2027-01", row.id)).toBe(false);
       await workflow.decide(actor, row.id, row.digest, "reject");
+      const febReview = {
+        capture: { policy: "workspace/february.rost", workingDirectory: "workspace" },
+        purpose: "rule_change",
+      };
+      await prisma.agentWorkbenchRecord.create({
+        data: {
+          ...row,
+          id: february.review,
+          digest: teamDigest(febReview),
+          payload: { review: febReview },
+        },
+      });
       const tasks = await readRuleTasks(prisma, scope);
       expect(tasks.tasks[0]).toMatchObject({
         status: "draft",
@@ -1027,6 +1039,11 @@ describe.skipIf(!url)("fenced delegated roster launch in PostgreSQL", () => {
       expect(tasks.tasks[0]?.payload.evidence).toBeUndefined();
       expect(await ruleTasksBlockRun(prisma, scope, "2027-01", row.id)).toBe(true);
       expect(await ruleTasksBlockRun(prisma, scope, "2027-02", february.review)).toBe(false);
+      await prisma.agentWorkbenchRecord.update({
+        where: { id: february.review },
+        data: { expiresAt: new Date(0) },
+      });
+      expect(await ruleTasksBlockRun(prisma, scope, "2027-02", february.review)).toBe(true);
     }));
 
   it.each(["pending", "approved"] as const)(
@@ -1078,6 +1095,130 @@ describe.skipIf(!url)("fenced delegated roster launch in PostgreSQL", () => {
             { status: "rejected" },
           );
         }
+      }),
+  );
+
+  it.each(["direct", "steered", "changed-owner"])(
+    "corrects a rejected request without duplicating the Codex task: %s",
+    (mode) =>
+      withFixture(async ({ workflow, pendingReview, chat, direct, bot, prisma, message }) => {
+        const review = await pendingReview();
+        const original = await message("Set the duty limit from January 2027");
+        const text =
+          mode === "direct"
+            ? "Change the duty rule for January 2027 only"
+            : "Change the duty rule from January 2027 onward";
+        const action = await direct(text);
+        const run = await prisma.run.findUniqueOrThrow({ where: { id: action.runId } });
+        const ctx = {
+          run,
+          bot,
+          runId: run.id,
+          thread: { groupId: null },
+          source: { messagingChannelRun: false },
+          tools: { offered: [{ name: "policy_workflow" }] },
+          state: {},
+          deps: { prisma },
+          secrets: [],
+        } as unknown as RunContext;
+        const id = ruleTaskId(run, original.id);
+        const payload = {
+          branch: ruleTaskBranch(run),
+          messageId: original.id,
+          target: "monthly_roster",
+          from: "2027-01",
+          review: review.id,
+          evidence: {
+            review: review.id,
+            month: "2027-01",
+            ruleIds: ["limit"],
+            fingerprint: "a".repeat(64),
+          },
+        };
+        await prisma.agentWorkbenchRecord.create({
+          data: {
+            ...ruleTaskScope(run),
+            id,
+            status: "checked",
+            payload,
+            digest: teamDigest(payload),
+          },
+        });
+        await workflow.decide(
+          { ...chat, email: "", isDeploymentOwner: false },
+          review.id,
+          review.digest,
+          "reject",
+        );
+        await beginRuleTurn(ctx, action.sourceMessageId, text);
+        const revisions = [action.sourceMessageId];
+        if (mode !== "direct") {
+          const steering = await message("This month only");
+          await beginRuleTurn(ctx, steering.id, "This month only");
+          revisions.push(steering.id);
+        }
+        const plan = {
+          operation: "plan",
+          target: "monthly_roster",
+          taskId: id,
+          from: "2027-01",
+          through: "2027-01",
+          waitingInputs: false,
+        };
+        if (mode === "changed-owner") {
+          await prisma.agentWorkbenchRecord.update({
+            where: { id: ruleTaskId(run, action.sourceMessageId) },
+            data: { runId: null },
+          });
+          expect(await handleRuleTask(ctx, plan)).toMatchObject({ status: "rule_task_changed" });
+          expect(
+            await prisma.agentWorkbenchRecord.findUniqueOrThrow({ where: { id } }),
+          ).toMatchObject({ status: "checked", payload });
+          return;
+        }
+        if (mode === "steered") {
+          expect(await handleRuleTask(ctx, { ...plan, through: undefined })).toMatchObject({
+            status: "scope_conflict",
+          });
+        }
+        expect(await handleRuleTask(ctx, plan)).toMatchObject({ status: "open", taskId: id });
+        const { tasks } = await readRuleTasks(prisma, run);
+        expect(tasks).toHaveLength(1);
+        expect(tasks[0]).toMatchObject({
+          id,
+          status: "draft",
+          payload: {
+            messageId: original.id,
+            revisions,
+            through: "2027-01",
+            review: null,
+          },
+        });
+        expect(tasks[0]?.payload.evidence).toBeUndefined();
+        expect(await ruleTasksBlockRun(prisma, run, "2027-01", review.id)).toBe(true);
+        expect(await ruleTasksBlockRun(prisma, run, "2027-02", review.id)).toBe(false);
+        expect(
+          await workflow.status({ ...chat, email: "", isDeploymentOwner: false }, review.id),
+        ).toMatchObject({ status: "rejected", policyApprovalGranted: false });
+        ctx.state.ruleTurn = undefined;
+        await beginRuleTurn(ctx, revisions.at(-1)!, mode === "direct" ? text : "This month only");
+        expect(ctx.state.ruleTurn).toMatchObject({
+          messageId: original.id,
+          task: { revisions, through: "2027-01" },
+        });
+        expect(await handleRuleTask(ctx, { ...plan, through: undefined })).toMatchObject({
+          status: "scope_conflict",
+        });
+        expect(await ruleTasksBlockRun(prisma, run, "2027-02", review.id)).toBe(false);
+        expect(await handleRuleTask(ctx, plan)).toMatchObject({ status: "open", taskId: id });
+        expect(await handleRuleTask(ctx, { operation: "list", month: "2027-01" })).toMatchObject({
+          tasks: [
+            {
+              instruction: "Set the duty limit from January 2027",
+              followUps: mode === "direct" ? [text] : [text, "This month only"],
+            },
+          ],
+        });
       }),
   );
 

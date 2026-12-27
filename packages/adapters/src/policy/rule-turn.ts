@@ -29,6 +29,7 @@ import {
   ruleTaskBranch,
   ruleTaskId,
   ruleTaskScope,
+  statusForMonth,
   taskEvidenceFor,
   taskPayload,
 } from "./rule-task-records.js";
@@ -196,14 +197,15 @@ async function pendingTaskReminder(
 ) {
   const { tasks, incomplete } = await readRuleTasks(ctx.deps.prisma, ctx.run);
   if (incomplete) return "Policy tasks need reconciliation before any new roster launch.";
-  const open = tasks.filter(
-    ({ status, payload }) =>
+  const open = tasks.filter((task) => {
+    const { payload } = task;
+    return (
       (!month || appliesTo(payload, month)) &&
       (resume ||
         (payload.target !== "export" && (payload.target !== "ward_allocation" || includeWard))) &&
-      (["draft", "scheduled", "recorded", "requested"].includes(status) ||
-        (month != null && payload.target === "monthly_roster" && !taskEvidenceFor(payload, month))),
-  );
+      ["draft", "scheduled", "recorded", "requested"].includes(statusForMonth(task, month))
+    );
+  });
   if (!open.length) return;
   const [task] = open;
   if (resume && task && open.length === 1) {
@@ -212,7 +214,7 @@ async function pendingTaskReminder(
       intent: "edit",
       task: task.payload,
       caseMonth: month,
-      draft: task.status === "draft",
+      draft: statusForMonth(task, month) === "draft",
       recorded: task.status === "recorded",
     };
   }
@@ -300,23 +302,33 @@ export async function handleRuleTask(ctx: RunContext, raw: unknown) {
   if (request.operation === "plan") {
     if (edit.intent === "notes" || edit.readOnlyRequested || edit.review)
       return { status: "not_a_new_policy_request" };
-    const prior = request.taskId
-      ? await readRuleTasks(ctx.deps.prisma, ctx.run).then(({ tasks, incomplete }) =>
-          !incomplete
-            ? tasks.find(
-                ({ id, status }) =>
-                  id === request.taskId && status !== "checked" && status !== "approved",
-              )
-            : undefined,
-        )
-      : undefined;
+    const records = request.taskId ? await readRuleTasks(ctx.deps.prisma, ctx.run) : undefined;
+    if (records?.incomplete) return { status: "task_history_needs_reconciliation" };
+    const prior = records?.tasks.find(
+      ({ id, status }) => id === request.taskId && status !== "checked" && status !== "approved",
+    );
     if (request.taskId && !prior) return { status: "open_task_not_found" };
     if (edit !== ctx.state.ruleTurn) return { status: "rule_task_changed" };
     const existing = prior?.payload ?? edit.task;
+    const joining = prior && prior.payload.messageId !== edit.messageId;
+    const followUp = joining
+      ? records?.tasks.find(({ payload }) => payload.messageId === edit.messageId)
+      : undefined;
     if (
-      (existing?.target && existing.target !== request.target) ||
-      (!prior && existing?.from && existing.from !== request.from) ||
-      (!prior && existing?.through && existing.through !== request.through)
+      followUp &&
+      (followUp.payload.review ||
+        followUp.payload.evidence ||
+        !["requested", "draft", "scheduled", "recorded"].includes(followUp.storedStatus))
+    )
+      return { status: "rule_task_changed" };
+    // A replay can supply the original task ID. It still has to honor
+    // the manager's most recent scope, including a one-month end date.
+    const scope = edit.task;
+    if (
+      (prior?.payload.target && prior.payload.target !== request.target) ||
+      (scope?.target && scope.target !== request.target) ||
+      (scope?.from && scope.from !== request.from) ||
+      (scope?.through && scope.through !== request.through)
     )
       return {
         status: "scope_conflict",
@@ -328,8 +340,8 @@ export async function handleRuleTask(ctx: RunContext, raw: unknown) {
       ? [
           ...new Set([
             ...(existing?.revisions ?? []),
-            ...(edit.task?.revisions ?? []),
             edit.messageId,
+            ...(edit.task?.revisions ?? []),
           ]),
         ].filter((id) => id !== messageId)
       : existing?.revisions;
@@ -347,29 +359,39 @@ export async function handleRuleTask(ctx: RunContext, raw: unknown) {
     const status = request.waitingInputs ? "scheduled" : "draft";
     if (prior) {
       const payload = value.data;
-      const updated = await ctx.deps.prisma.$transaction(async (tx) => {
-        const saved = await tx.agentWorkbenchRecord.updateMany({
-          where: {
-            ...ruleTaskScope(ctx.run),
-            id: prior.id,
-            status: prior.status,
-            digest: prior.digest,
-          },
-          data: { status, payload, digest: teamDigest(payload) },
-        });
-        if (saved.count !== 1) return false;
-        if (messageId !== edit.messageId)
-          await tx.agentWorkbenchRecord.updateMany({
+      const changed = new Error("Rule follow-up changed during merge");
+      const updated = await ctx.deps.prisma
+        .$transaction(async (tx) => {
+          const saved = await tx.agentWorkbenchRecord.updateMany({
             where: {
               ...ruleTaskScope(ctx.run),
-              id: ruleTaskId(ctx.run, edit.messageId),
-              status: "requested",
-              runId: ctx.runId,
+              id: prior.id,
+              status: prior.storedStatus,
+              digest: prior.digest,
             },
-            data: { status: "withdrawn" },
+            data: { status, payload, digest: teamDigest(payload) },
           });
-        return true;
-      });
+          if (saved.count !== 1) return false;
+          if (followUp) {
+            const merged = await tx.agentWorkbenchRecord.updateMany({
+              where: {
+                ...ruleTaskScope(ctx.run),
+                id: followUp.id,
+                digest: followUp.digest,
+                status: followUp.storedStatus,
+                runId: ctx.runId,
+              },
+              data: { status: "withdrawn" },
+            });
+            // Roll back the prior edit too if another turn changed this message.
+            if (merged.count !== 1) throw changed;
+          }
+          return true;
+        })
+        .catch((error: unknown) => {
+          if (error === changed) return false;
+          throw error;
+        });
       if (!updated || edit !== ctx.state.ruleTurn) return { status: "rule_task_changed" };
     }
     edit.messageId = messageId;
@@ -421,7 +443,12 @@ export async function handleRuleTask(ctx: RunContext, raw: unknown) {
       },
     };
     const updated = await ctx.deps.prisma.agentWorkbenchRecord.updateMany({
-      where: { ...ruleTaskScope(ctx.run), id: task.id, digest: task.digest },
+      where: {
+        ...ruleTaskScope(ctx.run),
+        id: task.id,
+        digest: task.digest,
+        status: task.storedStatus,
+      },
       data: {
         payload,
         digest: teamDigest(payload),
@@ -475,16 +502,20 @@ export async function handleRuleTask(ctx: RunContext, raw: unknown) {
   );
   return {
     status: "recorded_tasks",
-    tasks: selected.map(({ id, status, payload }) => ({
-      id,
-      status,
-      instruction: texts.get(payload.messageId) ?? null,
-      followUps: payload.revisions?.flatMap((id) => texts.get(id) ?? []),
-      target: payload.target ?? "unspecified",
-      from: payload.from,
-      through: payload.through,
-      verifiedMonth: payload.evidence?.month,
-    })),
+    tasks: selected.map((task) => {
+      const { id, payload } = task;
+      return {
+        id,
+        status: statusForMonth(task, request.month),
+        instruction: texts.get(payload.messageId) ?? null,
+        followUps: payload.revisions?.flatMap((id) => texts.get(id) ?? []),
+        target: payload.target ?? "unspecified",
+        from: payload.from,
+        through: payload.through,
+        verifiedMonth: (request.month ? taskEvidenceFor(payload, request.month) : payload.evidence)
+          ?.month,
+      };
+    }),
   };
 }
 
@@ -644,6 +675,8 @@ export async function ruleTurnSummary(ctx: RunContext) {
     if (watched === "unverified") return jobSummary();
     return jobSummary((await currentReview(ctx, watched.id, watched.jobOut))?.revisionEvidence);
   }
+  if (edit.caseMonth && edit.task?.evidence && edit.caseMonth !== edit.task.evidence.month)
+    return "**Rule change still open.** The checked draft is for another month.";
   if (edit.review) {
     const jobOut =
       watched && watched !== "unverified" && watched.id === edit.review.id

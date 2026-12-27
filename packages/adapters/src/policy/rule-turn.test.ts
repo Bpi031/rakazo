@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { RunContext } from "../runs/assembly/run-context.js";
 import type { ToolCall } from "../runs/tools/run-tool-gate.js";
 import { managedToolHandlers, managedTools } from "../runs/tools/run-tools-managed.js";
+import { teamDigest } from "../teams/team-policy.js";
 import { PolicyWorkflow } from "./policy-workflow.js";
 import { reviewedRuleFingerprint } from "./rule-delta.js";
 import type { RuleTurn } from "./rule-intent.js";
@@ -722,6 +723,10 @@ it("links only exact verified rule IDs and month; stale or another review cannot
     policyApprovalGranted: false,
   });
   expect(updateMany).toHaveBeenCalledOnce();
+  const decision = { id: link.review, status: "pending", expiresAt: new Date(Date.now() + 60000) };
+  findMany.mockImplementation(({ where }) =>
+    where.kind === "policy_owner_review" ? [decision] : [row],
+  );
   expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-02", link.review)).toBe(false);
   expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-02", "b".repeat(64))).toBe(true);
   expect(await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-03", link.review)).toBe(true);
@@ -732,8 +737,88 @@ it("links only exact verified rule IDs and month; stale or another review cannot
   expect(
     await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-02", "b".repeat(64), different),
   ).toBe(true);
+  findMany.mockImplementation(({ where }) => (where.kind === "policy_owner_review" ? [] : [row]));
+  expect(
+    await ruleTasksBlockRun(ctx.deps.prisma, ctx.run, "2027-02", "b".repeat(64), candidate),
+  ).toBe(true);
 });
 
+it("does not relink a task withdrawn during verification even if its payload stayed identical", async () => {
+  const { ctx, findMany, upsert } = fixture();
+  await beginRuleTurn(ctx, "feb", sundayRule);
+  const row = upsert.mock.lastCall![0].create;
+  findMany.mockResolvedValue([{ ...row }]);
+  const updateMany = vi.fn(async ({ where, data }) => {
+    if (where.status && where.status !== row.status) return { count: 0 };
+    Object.assign(row, data);
+    return { count: 1 };
+  });
+  Object.assign(ctx.deps.prisma.agentWorkbenchRecord, { updateMany });
+  vi.spyOn(PolicyWorkflow.prototype, "ruleTaskEvidence").mockImplementationOnce(async () => {
+    row.status = "withdrawn";
+    return {
+      status: "approved",
+      month: "2027-02",
+      ruleIds: ["limit"],
+      fingerprint: "b".repeat(64),
+    };
+  });
+  expect(
+    await handleRuleTask(ctx, {
+      operation: "verify",
+      taskId: row.id,
+      review: "a".repeat(64),
+      ruleIds: ["limit"],
+    }),
+  ).toMatchObject({ status: "rule_task_changed" });
+  expect(row.status).toBe("withdrawn");
+});
+
+it("reports only the requested month's evidence, even when a different month was approved last", async () => {
+  const { ctx, findMany, upsert } = fixture();
+  await beginRuleTurn(ctx, "feb", sundayRule);
+  const saved = upsert.mock.lastCall![0].create;
+  const proof = {
+    month: "2027-03",
+    ruleIds: ["limit"],
+    review: "a".repeat(64),
+    fingerprint: "b".repeat(64),
+  };
+  const payload = {
+    ...saved.payload,
+    review: proof.review,
+    evidence: proof,
+    earlierEvidence: [{ ...proof, month: "2027-02", review: "c".repeat(64) }],
+  };
+  findMany.mockImplementation(async ({ where }) =>
+    where.kind === "policy_owner_review"
+      ? [{ id: proof.review }, { id: "c".repeat(64) }]
+      : [{ ...saved, payload, status: "approved", digest: teamDigest(payload) }],
+  );
+  Object.assign(ctx.deps.prisma, { message: { findMany: async () => [] } });
+  const list = (month: string) => handleRuleTask(ctx, { operation: "list", month });
+  expect(await list("2027-02")).toMatchObject({
+    tasks: [{ status: "checked", verifiedMonth: "2027-02" }],
+  });
+  expect(await list("2027-03")).toMatchObject({
+    tasks: [{ status: "approved", verifiedMonth: "2027-03" }],
+  });
+  expect(await list("2027-04")).toMatchObject({
+    tasks: [{ status: "draft", verifiedMonth: undefined }],
+  });
+  ctx.state.ruleTurn = undefined;
+  expect(await beginRuleTurn(ctx, "resume", "Continue the April 2027 rule edit")).toContain(
+    "unchecked",
+  );
+  const recheck = vi.spyOn(PolicyWorkflow.prototype, "ruleTaskEvidence").mockResolvedValue({
+    status: "approved",
+    month: proof.month,
+    fingerprint: proof.fingerprint,
+    ruleIds: proof.ruleIds,
+  });
+  expect(await ruleTurnSummary(ctx)).toContain("still open");
+  expect(recheck).not.toHaveBeenCalled();
+});
 it("claims at most one correction for the recorded request across turns", async () => {
   const { ctx, findMany, upsert } = fixture();
   await beginRuleTurn(ctx, "march", "Add a hard weekend G rule");

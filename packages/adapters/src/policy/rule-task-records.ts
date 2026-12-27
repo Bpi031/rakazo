@@ -109,10 +109,12 @@ export async function readRuleTasks(prisma: RuleTaskStore, run: TaskRun, replayM
       row.digest !== teamDigest(row.payload)
     )
       return [];
-    return [{ ...row, status: status.data, payload: parsed.data }];
+    // The effective status can change on read after rejection. Writes must
+    // still compare against the exact stored status as well as the digest.
+    return [{ ...row, storedStatus: status.data, status: status.data, payload: parsed.data }];
   });
-  // A task may have been linked while the draft was still awaiting a
-  // decision. Resolve rejections on read, including late or replayed links.
+  // A link can outlive its review. Recheck all referenced months in one
+  // lookup. Missing, expired and rejected reviews cannot clear a task.
   const refs = new Set<string>();
   for (const { payload } of tasks) {
     if (payload.review) refs.add(payload.review);
@@ -120,13 +122,16 @@ export async function readRuleTasks(prisma: RuleTaskStore, run: TaskRun, replayM
     for (const proof of payload.earlierEvidence ?? []) refs.add(proof.review);
   }
   if (refs.size) {
-    const rejected = new Set(
+    const usable = new Set(
       (
         await prisma.agentWorkbenchRecord.findMany({
           where: {
             ...ruleTaskScope(run),
             kind: "policy_owner_review",
-            status: "rejected",
+            OR: [
+              { status: { in: ["pending", "approved", "checked"] }, expiresAt: { gt: new Date() } },
+              { status: { in: ["approved", "checked"] }, expiresAt: null },
+            ],
             id: { in: [...refs] },
           },
           select: { id: true },
@@ -134,14 +139,15 @@ export async function readRuleTasks(prisma: RuleTaskStore, run: TaskRun, replayM
       ).map((row) => row.id),
     );
     for (const task of tasks) {
+      if (task.status === "withdrawn") continue;
       const { payload } = task;
       if (payload.earlierEvidence)
-        payload.earlierEvidence = payload.earlierEvidence.filter(
-          (proof) => !rejected.has(proof.review),
+        payload.earlierEvidence = payload.earlierEvidence.filter((proof) =>
+          usable.has(proof.review),
         );
       if (
-        (payload.review && rejected.has(payload.review)) ||
-        (payload.evidence && rejected.has(payload.evidence.review))
+        (payload.review && !usable.has(payload.review)) ||
+        (payload.evidence && !usable.has(payload.evidence.review))
       ) {
         payload.review = null;
         delete payload.evidence;
@@ -167,6 +173,20 @@ export function taskEvidenceFor(task: RuleTaskPayload, month: string) {
   return task.evidence?.month === month
     ? task.evidence
     : task.earlierEvidence?.find((evidence) => evidence.month === month);
+}
+
+export function statusForMonth(
+  {
+    status,
+    payload,
+  }: { status: (typeof taskStatus)[number] | "withdrawn"; payload: RuleTaskPayload },
+  month?: string,
+) {
+  if (!month || payload.target !== "monthly_roster" || payload.evidence?.month === month)
+    return status;
+  // A prior link records a check for that month, not the latest month's approval.
+  if (taskEvidenceFor(payload, month)) return "checked";
+  return status === "approved" || status === "checked" ? "draft" : status;
 }
 
 // Match a same-month receipt to the exact review or to unchanged executable
