@@ -93,6 +93,7 @@ const ComposerBody = memo(function Composer({
   fileInputRef,
   onAttachmentPick,
   onRemoveAttachment,
+  onShareWorkbook,
   onSend,
   reportDraft,
   onStop,
@@ -133,6 +134,7 @@ const ComposerBody = memo(function Composer({
   fileInputRef: RefObject<HTMLInputElement | null>;
   onAttachmentPick: (files: FileList | readonly File[] | null) => boolean;
   onRemoveAttachment: (attachment: PendingAttachment) => void;
+  onShareWorkbook?: (attachment: PendingAttachment, share: boolean) => void;
   onSend: (
     text: string,
     mentions: ComposerMention[],
@@ -714,10 +716,10 @@ const ComposerBody = memo(function Composer({
       ) : null}
       <PendingAttachmentChips
         attachments={pendingAttachments}
-        onRemove={(attachment) => {
-          markEdited();
-          onRemoveAttachment(attachment);
-        }}
+        sending={sending}
+        onEdit={markEdited}
+        onShareWorkbook={onShareWorkbook}
+        onRemove={onRemoveAttachment}
       />
       {mentionPickerOpen ? (
         <MentionPicker

@@ -93,39 +93,62 @@ export async function answerToolQuestion(
   },
 ): Promise<{ threadId: string; seq: number } | undefined> {
   await contentEncryptionOf(prisma)?.ring.all(input.spaceId);
-  const seq = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-    const found = await lockedQuestion(tx, input);
-    if (!found) throw new ToolQuestionAnswerError("This question is no longer open");
-    const { message, block } = found;
-    const run = await tx.run.findFirst({
-      where: { id: message.runId ?? "", spaceId: input.spaceId },
-      select: { userId: true, status: true },
-    });
-    // The answer goes to the run's own tool call, so only that run's user gives it.
-    if (!run || run.userId !== input.userId)
-      throw new ToolQuestionAnswerError("This question is no longer open");
-    const now = input.now ?? new Date();
-    if (
-      block.status !== "pending" ||
-      run.status !== "running" ||
-      Date.parse(block.expiresAt) <= now.getTime()
-    )
-      throw new ToolQuestionAnswerError("This question is no longer open");
-    let next: ToolQuestionBlock;
-    if (input.action === "accept") {
-      const checked = checkToolQuestionValues(block.question.fields, input.values ?? {});
-      if (!checked.ok) throw new ToolQuestionAnswerError(checked.reason, "BAD_REQUEST");
-      next = {
-        ...block,
-        status: "accepted",
-        sealedValues: sealTo(block.publicKey, JSON.stringify(checked.values)),
-      };
-    } else {
-      next = { ...block, status: "declined" };
-    }
-    return writeQuestion(tx, input, message, next);
-  }, THREAD_LOCK_TRANSACTION_OPTIONS);
+  const seq = await prisma.$transaction(
+    (tx) => answerInTransaction(tx, input),
+    THREAD_LOCK_TRANSACTION_OPTIONS,
+  );
   return seq === undefined ? undefined : { threadId: input.threadId, seq };
+}
+
+// A contact review is accepted only inside the transaction that applies the reviewed rows.
+// The ordinary answer route can decline it, but an empty "accept" must not close the card.
+export async function acceptContactReview(
+  tx: Prisma.TransactionClient,
+  ref: QuestionRef & { userId: string; requestId: string; runId: string },
+) {
+  return answerInTransaction(tx, { ...ref, action: "accept" }, ref);
+}
+
+async function answerInTransaction(
+  tx: Prisma.TransactionClient,
+  input: Parameters<typeof answerToolQuestion>[1],
+  contact?: { requestId: string; runId: string },
+) {
+  const found = await lockedQuestion(tx, input);
+  if (!found) throw new ToolQuestionAnswerError("This question is no longer open");
+  const { message, block } = found;
+  const run = await tx.run.findFirst({
+    where: { id: message.runId ?? "", spaceId: input.spaceId },
+    select: { userId: true, status: true },
+  });
+  // The answer goes to the run's own tool call, so only that run's user gives it.
+  if (!run || run.userId !== input.userId)
+    throw new ToolQuestionAnswerError("This question is no longer open");
+  const now = input.now ?? new Date();
+  if (
+    block.status !== "pending" ||
+    run.status !== "running" ||
+    Date.parse(block.expiresAt) <= now.getTime()
+  )
+    throw new ToolQuestionAnswerError("This question is no longer open");
+  let next: ToolQuestionBlock;
+  if (input.action === "accept") {
+    if (
+      block.question.contactReview?.requestId !== contact?.requestId ||
+      (contact && message.runId !== contact.runId)
+    )
+      throw new ToolQuestionAnswerError("Review the contact changes in this conversation");
+    const checked = checkToolQuestionValues(block.question.fields, input.values ?? {});
+    if (!checked.ok) throw new ToolQuestionAnswerError(checked.reason, "BAD_REQUEST");
+    next = {
+      ...block,
+      status: "accepted",
+      sealedValues: sealTo(block.publicKey, JSON.stringify(checked.values)),
+    };
+  } else {
+    next = { ...block, status: "declined" };
+  }
+  return writeQuestion(tx, input, message, next);
 }
 
 /**

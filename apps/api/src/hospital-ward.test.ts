@@ -151,7 +151,7 @@ describe("ward publication batches", () => {
     });
     expect(archived.filename).toMatch(/^Historical - /);
     expect(records.get(`ward-batch:${month}:${a.batchId}`)).toMatchObject({
-      doctors: [{ corpId: "D1", name: "Alex Example" }],
+      doctors: [{ corpId: "D1", name: "Alex Example", participation: "In", monthConfirmed: false }],
       author: "secretary",
     });
     expect((await view()).history).toHaveLength(2);
@@ -211,6 +211,17 @@ describe("ward publication batches", () => {
       batchId: expect.any(String),
       revision: expect.any(Number),
     });
+  });
+
+  it("keeps participation unconfirmed when only the team has been saved", async () => {
+    const { state, publish, view } = fixture();
+    expect((await view()).doctors[0]).toMatchObject({ participation: "", monthConfirmed: false });
+    const row = { team: "A", priority: "", eligibleCall: "", participation: "" } as const;
+    state.months[month] = { [person.id]: row };
+    expect((await view()).doctors[0]).toMatchObject({ ...row, monthConfirmed: false });
+    await expect(publish("partial", false)).rejects.toThrow(/participation/);
+    state.months[month][person.id] = { ...row, participation: "In" };
+    await expect(publish("confirmed", false)).resolves.toMatchObject({ ok: true });
   });
 
   it("rejects altered stored files and safely expires a legacy handoff without a batch", async () => {

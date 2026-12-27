@@ -1,5 +1,10 @@
-import type { CallRequestManagerView, DirectoryView, HospitalResult } from "@rakazo/contracts";
-import { hospitalActions, leaveDayPart, leaveMonthDates } from "@rakazo/contracts";
+import type { HospitalResult } from "@rakazo/contracts";
+import {
+  hospitalActions,
+  leaveDayPart,
+  leaveMonthDates,
+  rosterParticipation,
+} from "@rakazo/contracts";
 import { isRosterRequest } from "../../lib/call-requests";
 import { encodeCsv } from "../../lib/csv";
 
@@ -33,7 +38,7 @@ function compactAvailability(days: ReadonlyMap<number, number>, monthLength: num
   return labels.join(", ");
 }
 
-type PlannedLeave = HospitalResult<"plannedLeave">;
+type Supplement = HospitalResult<"supplement">;
 type Omitted = {
   contacts: number;
   monthly: number;
@@ -45,12 +50,17 @@ type DutyLabel = { day: number; kind: string };
 
 export function buildScheduleSupplement(
   month: string,
-  directory: Pick<DirectoryView, "spaceId" | "doctors" | "monthly">,
-  leave: Pick<PlannedLeave, "spaceId" | "entries">,
-  duty: CallRequestManagerView,
+  directory: Supplement["directory"],
+  leave: Supplement["leave"],
+  duty: Supplement["duty"],
 ):
   | { ok: false; reason: "scope-mismatch" | "ambiguous-doctors" }
-  | { ok: true; csv: string; omitted: Omitted } {
+  | {
+      ok: true;
+      csv: string;
+      omitted: Omitted;
+      defaulted: { id: string; name: string; corpId: string }[];
+    } {
   if (
     !isSupplementMonth(month) ||
     !directory.spaceId ||
@@ -122,10 +132,12 @@ export function buildScheduleSupplement(
     else requests.set(key, { day, kind });
     dutyById.set(doctorId, requests);
   }
+  const defaulted: { id: string; name: string; corpId: string }[] = [];
   const csv = encodeCsv([
     headings,
     ...doctors.map(({ id, corpId, name, position }) => {
       const monthly = Object.hasOwn(directory.monthly, id) ? directory.monthly[id] : undefined;
+      if (!monthly?.participation) defaulted.push({ id, name, corpId });
       const requests = [...(dutyById.get(id)?.values() ?? [])]
         .sort((a, b) => a.day - b.day || a.kind.localeCompare(b.kind))
         .map(({ day, kind }) => `${day}-${kind}`)
@@ -137,11 +149,11 @@ export function buildScheduleSupplement(
         position,
         monthly?.team ?? "",
         monthly?.priority ?? "",
-        monthly?.participation ?? "",
+        rosterParticipation(monthly?.participation),
         days ? compactAvailability(days, dates.length) : "",
         requests,
       ];
     }),
   ]);
-  return { ok: true, csv, omitted };
+  return { ok: true, csv, omitted, defaulted };
 }

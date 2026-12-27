@@ -13,6 +13,7 @@ import {
   attachmentMaxCount,
   attachmentSizeLabel,
   isAttachmentImageMimeType,
+  isXlsxAttachment,
   messageTextFits,
   THREAD_MESSAGE_TEXT_MAX_LENGTH,
 } from "@rakazo/contracts";
@@ -65,6 +66,7 @@ type RetryTarget = ({ botId: string; groupId?: never } | { groupId: string; botI
  */
 export function useComposerActions({
   rpc,
+  hospitalInstalled,
   pageSession,
   activeId,
   inGroup,
@@ -86,6 +88,7 @@ export function useComposerActions({
   flushPendingBrowserNotifications,
 }: {
   rpc: ReturnType<typeof createSpaceRpc>;
+  hospitalInstalled?: boolean;
   /** The chat's open page, whose card a message sent from it replies to. */
   pageSession: PageSession;
   activeId: string | undefined;
@@ -158,7 +161,7 @@ export function useComposerActions({
   const setSendError = useCallback((message: string | null) => {
     setSendFailure(message === null ? null : { message, imageConfirmation: false });
   }, []);
-  const uploadedSendArtifacts = useRef(new Map<string, WeakMap<File, string>>());
+  const uploadedSendArtifacts = useRef(new Map<string, WeakMap<PendingAttachment, string>>());
   const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dismissedRunErrorIds, setDismissedRunErrorIds] =
@@ -402,6 +405,14 @@ export function useComposerActions({
     revokePendingAttachmentPreviews([attachment]);
     setPendingAttachments((current) => current.filter((item) => item.id !== attachment.id));
   }, []);
+  const setWorkbookSharing = useCallback((attachment: PendingAttachment, share: boolean) => {
+    if (sendingRef.current) return;
+    // A change of scope must never replay a previous upload on retry.
+    const replacement = { ...attachment, uploadId: newClientId(), shareWorkbookWithBot: share };
+    setPendingAttachments((current) =>
+      current.map((item) => (item === attachment ? replacement : item)),
+    );
+  }, []);
   /** A deleted chat's files can never be sent: drop them and release their previews. */
   const discardThreadAttachments = useCallback((threadKey: string) => {
     setPendingAttachments((current) => {
@@ -441,6 +452,18 @@ export function useComposerActions({
       );
       const groupTarget = plan.rerouteGroupId ?? initialGroupTarget;
       const botTarget = reroutedToGroup ? undefined : initialBotTarget;
+      if (
+        reroutedToGroup &&
+        !initialGroupTarget &&
+        hospitalInstalled &&
+        attachments.some(
+          ({ file, shareWorkbookWithBot }) =>
+            !shareWorkbookWithBot && isXlsxAttachment(file.name, file.type),
+        )
+      ) {
+        setSendError(t`Send Contact List workbooks in a private chat.`);
+        return false;
+      }
       if (
         plan.shouldSend &&
         (groupTarget || botsRef.current.find((bot) => bot.id === botTarget)?.notifyOnFinish)
@@ -533,10 +556,11 @@ export function useComposerActions({
         }
         const artifactIds: string[] = [];
         const uploaded =
-          uploadedSendArtifacts.current.get(clientNonce) ?? new WeakMap<File, string>();
+          uploadedSendArtifacts.current.get(clientNonce) ??
+          new WeakMap<PendingAttachment, string>();
         uploadedSendArtifacts.current.set(clientNonce, uploaded);
         for (const pending of attachments) {
-          const existing = uploaded.get(pending.file);
+          const existing = uploaded.get(pending);
           if (existing) {
             artifactIds.push(existing);
             continue;
@@ -551,7 +575,7 @@ export function useComposerActions({
           // (an edited draft) gets back the artifact this upload already made.
           // Scoped to the target: a retry rerouted to a group uploads afresh
           // rather than replaying another chat's artifact.
-          const uploadNonce = `attachment:${groupTarget ?? botTarget}:${pending.id}`;
+          const uploadNonce = `attachment:${groupTarget ?? botTarget}:${pending.uploadId ?? pending.id}`;
           const artifact = await rpc.artifacts.create(
             groupTarget
               ? {
@@ -567,9 +591,12 @@ export function useComposerActions({
                   mimeType,
                   contentBase64,
                   clientNonce: uploadNonce,
+                  ...(hospitalInstalled && isXlsxAttachment(pending.file.name, mimeType)
+                    ? { shareWorkbookWithBot: pending.shareWorkbookWithBot === true }
+                    : {}),
                 },
           );
-          uploaded.set(pending.file, artifact.id);
+          uploaded.set(pending, artifact.id);
           artifactIds.push(artifact.id);
         }
         const payload = {
@@ -651,6 +678,8 @@ export function useComposerActions({
       flushPendingBrowserNotifications,
       navigate,
       pendingAttachments,
+      hospitalInstalled,
+      setSendError,
       sending,
       t,
       i18n.locale,
@@ -733,6 +762,7 @@ export function useComposerActions({
 
   return {
     activePendingAttachments,
+    setWorkbookSharing: hospitalInstalled && !inGroup ? setWorkbookSharing : undefined,
     attachmentNotice,
     fileInputRef,
     onAttachmentPick,

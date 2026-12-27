@@ -51,6 +51,7 @@ import {
   RUN_DRAIN_MS,
   RunJobPublisher,
   RunStarter,
+  recordWorkbookAccess,
   resolveDeploymentModel,
   ScriptedAgentRuntime,
   SpaceMemoryProviderResolver,
@@ -368,7 +369,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   });
   const connectors = createConnectorRuntime(
     runtimeEnv,
-    { prisma, secrets, events, jobs },
+    { prisma, secrets, events, jobs, artifacts },
     {
       network: remoteConnectors,
       composio: composioOverride,
@@ -653,6 +654,8 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     : undefined;
   const routerDeps: RouterDeps = {
     callRequests,
+    recordWorkbookAccess: (tx, row, share) =>
+      recordWorkbookAccess(tx, row, env.encryptionKey, share),
     organizationLoginBrowser: await organizationLoginBrowser(env.encryptionKey),
     // Only computers people paired: nothing clears a routine's "Use my computer" when this
     // server's own screen is turned off and on again.
@@ -851,10 +854,9 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       app,
       {
         prisma,
+        events,
         actor: sessionActor,
-        email,
         secret: env.encryptionKey,
-        domain: env.hospitalEmailDomain,
       },
       env,
     );

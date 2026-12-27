@@ -54,7 +54,41 @@ export const ToolQuestionFieldSchema = z.discriminatedUnion("type", [
 ]);
 export type ToolQuestionField = z.infer<typeof ToolQuestionFieldSchema>;
 
+// Suggestions only. The manager reviews the actual sheet and source columns in chat.
+const sourceColumn = z.string().trim().min(1).max(128).optional();
+export const contactLayout = z.strictObject({
+  sheet: z.string().trim().min(1).max(128).optional(),
+  headerRow: z.number().int().min(1).max(1_048_576).optional(),
+  columns: z
+    .strictObject({
+      name: sourceColumn,
+      alias: sourceColumn,
+      position: sourceColumn,
+      specialty: sourceColumn,
+      corpId: sourceColumn,
+      priority: sourceColumn,
+      eligibleCall: sourceColumn,
+      participation: sourceColumn,
+      team: sourceColumn,
+    })
+    .optional(),
+});
+export type ContactLayout = z.infer<typeof contactLayout>;
+export type ContactColumn = keyof NonNullable<ContactLayout["columns"]>;
+
 export const ToolQuestionSchema = z.object({
+  contactReview: z
+    .strictObject({
+      requestId: z.uuid(),
+      month: z
+        .string()
+        .regex(/^20\d\d-(0[1-9]|1[0-2])$/)
+        .optional(),
+      artifactId: z.string().min(1).max(200).optional(),
+      fileName: z.string().min(1).max(512).optional(),
+      layout: contactLayout.optional(),
+    })
+    .optional(),
   /** The integration that asked, by the name the person gave it. */
   source: z.string().max(200),
   message: z.string().max(TOOL_QUESTION_MESSAGE_MAX),

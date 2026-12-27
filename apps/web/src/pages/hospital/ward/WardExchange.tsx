@@ -354,7 +354,7 @@ export function WardExchange({
     <ul className="max-h-40 list-disc overflow-auto ps-5">
       {prepared.toConfirm.map((doctor) => (
         <li key={doctor.corpId}>
-          {doctor.name} ({doctor.corpId}) / {doctor.participation}
+          {doctor.name} ({doctor.corpId}){doctor.participation && ` / ${doctor.participation}`}
           {doctor.monthConfirmed === false ? t` / Monthly settings not confirmed` : ""}
           {prepared.payload.unlocatedDoctors?.includes(doctor.corpId)
             ? t` / Not found in this workbook`

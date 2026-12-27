@@ -1,5 +1,4 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { CallRequestManagerView } from "@rakazo/contracts";
 import {
   Button,
   Dialog,
@@ -16,7 +15,6 @@ import {
 } from "@rakazo/ui-web";
 import { Download } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
-import { callRequestApi } from "../../lib/call-requests";
 import { downloadCsv } from "../../lib/csv";
 import { useManagedOperation } from "../../lib/query/use-managed-operation";
 import { hospitalApi } from "./api";
@@ -24,7 +22,7 @@ import { buildScheduleSupplement, isSupplementMonth } from "./supplement-csv";
 
 type Success = Extract<ReturnType<typeof buildScheduleSupplement>, { ok: true }>;
 
-export function SupplementExport({ mini }: { mini: boolean }) {
+export function SupplementExport({ mini, spaceId }: { mini: boolean; spaceId: string }) {
   const { t } = useLingui();
   const title = t`Export All Supplement`;
   const monthId = useId();
@@ -32,6 +30,7 @@ export function SupplementExport({ mini }: { mini: boolean }) {
     new Date(Date.now() + 28800000).toISOString().slice(0, 7),
   );
   const [exported, setExported] = useState<Success["omitted"]>();
+  const [review, setReview] = useState<Success["defaulted"]>();
   const job = useManagedOperation();
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
@@ -44,36 +43,15 @@ export function SupplementExport({ mini }: { mini: boolean }) {
     job.run(async (scope) => {
       const { signal } = controller;
       const current = () => !signal.aborted && scope.isCurrent();
-      async function read<T>(source: string, pending: Promise<T>): Promise<T> {
-        try {
-          return await pending;
-        } catch (error) {
-          const reason = error instanceof Error ? error.message : t`Try again.`;
-          throw new Error(t`Could not read ${source}. ${reason}`, { cause: error });
-        }
-      }
       try {
-        const directory = await read(
-          t`Doctor Contact List`,
-          hospitalApi("directory", { month }, { spaceId: scope.spaceId, signal }),
+        const { directory, leave, duty } = await hospitalApi(
+          "supplement",
+          { month },
+          { spaceId, signal },
         );
         if (!current()) return;
-        const { spaceId } = directory;
-        if (!spaceId || (scope.spaceId && spaceId !== scope.spaceId))
+        if (directory.spaceId !== spaceId || (scope.spaceId && spaceId !== scope.spaceId))
           throw new Error(t`The workspace changed. Reopen the export and try again.`);
-        if (!directory.canSchedule) throw new Error(t`Roster manager access is required.`);
-        const [leave, duty] = await Promise.all([
-          read(t`Leave Management`, hospitalApi("plannedLeave", { month }, { spaceId, signal })),
-          read(
-            t`Duty Requests`,
-            callRequestApi<CallRequestManagerView>(`/manage?month=${month}`, {
-              manager: true,
-              spaceId,
-              signal,
-            }),
-          ),
-        ]);
-        if (!current()) return;
         const result = buildScheduleSupplement(month, directory, leave, duty);
         if (!result.ok) {
           throw new Error(
@@ -82,10 +60,22 @@ export function SupplementExport({ mini }: { mini: boolean }) {
               : t`The sources did not return the same workspace and month. Reopen the export and try again.`,
           );
         }
+        // Re-read under the same lock on confirmation. A different list needs a new decision.
+        if (
+          result.defaulted.length &&
+          JSON.stringify(review) !== JSON.stringify(result.defaulted)
+        ) {
+          setReview(result.defaulted);
+          return;
+        }
+        setReview(undefined);
         downloadCsv(`Roster-supplement-${month}.csv`, result.csv);
         setExported(result.omitted);
       } catch (error) {
-        if (current()) throw error;
+        if (current()) {
+          setReview(undefined);
+          throw error;
+        }
       } finally {
         controller.abort();
         if (request.current === controller) request.current = null;
@@ -98,6 +88,7 @@ export function SupplementExport({ mini }: { mini: boolean }) {
       onOpenChange={(open) => {
         if (!open) request.current?.abort();
         job.reset();
+        setReview(undefined);
         setExported(undefined);
       }}
     >
@@ -146,17 +137,36 @@ export function SupplementExport({ mini }: { mini: boolean }) {
               disabled={job.pending}
               onChange={(event) => {
                 setMonth(event.target.value);
+                setReview(undefined);
                 setExported(undefined);
                 job.reset();
               }}
             />
           </Field>
-          <p className="text-sm text-muted-foreground">
-            <Trans>
-              Tip: If leave spans months, export each relevant month so the Bot can schedule across
-              the boundary.
-            </Trans>
-          </p>
+          {review ? (
+            <div className="space-y-2 text-sm">
+              <p role="status">
+                <Trans>
+                  Blank participation ({review.length}). This CSV will count the following doctors
+                  as In without changing the contact list.
+                </Trans>
+              </p>
+              <ul className="max-h-40 overflow-y-auto rounded-md border px-3 py-2">
+                {review.map(({ id, name, corpId }) => (
+                  <li key={id} className="wrap-anywhere">
+                    {name} ({corpId})
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              <Trans>
+                Tip: If leave spans months, export each relevant month so the Bot can schedule
+                across the boundary.
+              </Trans>
+            </p>
+          )}
           {job.error && (
             <p role="alert" className="text-sm text-destructive">
               {job.error.message} <Trans>No CSV was downloaded.</Trans>
@@ -209,7 +219,13 @@ export function SupplementExport({ mini }: { mini: boolean }) {
             </DialogClose>
             <Button type="submit" disabled={job.pending || !isSupplementMonth(month)}>
               <Download aria-hidden="true" />
-              {job.pending ? <Trans>Preparing CSV…</Trans> : <Trans>Download CSV</Trans>}
+              {job.pending ? (
+                <Trans>Preparing CSV…</Trans>
+              ) : review ? (
+                <Trans>Confirm and download</Trans>
+              ) : (
+                <Trans>Download CSV</Trans>
+              )}
             </Button>
           </DialogFooter>
         </form>

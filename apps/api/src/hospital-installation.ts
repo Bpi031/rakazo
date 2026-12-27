@@ -54,6 +54,7 @@ export async function hospitalInstallation(
     installed,
     canManage,
     canManageDutyRequests:
-      installed && (canManage || (await store.read()).roles[actor.userId] === "roster"),
+      installed &&
+      (canManage || ["roster", "manager"].includes((await store.read()).roles[actor.userId] ?? "")),
   };
 }

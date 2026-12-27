@@ -113,6 +113,25 @@ function rerenderComposer(overrides: Partial<ComponentProps<typeof Composer>>) {
   act(() => root?.render(<Composer {...composerProps} />));
 }
 
+it("requires a separate opt-in on each workbook in a private hospital chat", () => {
+  const pendingAttachments = ["doctors.xlsx", "ward.XLSX", "notes.txt"].map((name) => ({
+    id: name,
+    file: new File(["test"], name),
+    threadKey: "bot-1",
+  }));
+  renderComposer(async () => true, { pendingAttachments });
+  const boxes = () => container!.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+  expect(boxes()).toHaveLength(0);
+  const onShareWorkbook = vi.fn();
+  rerenderComposer({ onShareWorkbook });
+  expect(boxes()).toHaveLength(2);
+  expect(Array.from(boxes(), (box) => box.checked)).toEqual([false, false]);
+  act(() => boxes()[1]!.click());
+  expect(onShareWorkbook).toHaveBeenCalledWith(pendingAttachments[1], true);
+  rerenderComposer({ sending: true });
+  expect(boxes()[0]!.disabled).toBe(true);
+});
+
 it("remeasures checkpoint-panel width changes after observer delivery and cancels on unmount", () => {
   const nextFrame = vi.fn((_callback: FrameRequestCallback) => 81);
   const cancelFrame = vi.fn();

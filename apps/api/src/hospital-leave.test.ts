@@ -55,6 +55,35 @@ function fixture() {
 }
 
 describe("Leave write consistency", () => {
+  it("requires a new decision when rotation changes the specialty warning", async () => {
+    const { state, store, doctor, apply, entry } = fixture();
+    doctor.specialty = "Medicine";
+    for (const id of ["peer", "third", "fourth"]) state.doctors.push({ ...doctor, corpId: id, id });
+    state.requests.push({
+      id: "other",
+      doctorId: "peer",
+      versions: [{ ...entry, status: "approved", version: 1, submittedAt: "2027-03-01T00:00:00Z" }],
+    });
+    await apply(randomUUID());
+    const id = state.requests[1]!.id;
+    const before = leaveReviewState(state);
+    expect(before.checks[id]).toEqual([]);
+    state.months["2027-04"] = {
+      third: { team: "", priority: "", eligibleCall: "", participation: "Out2" },
+    };
+    const after = leaveReviewState(state, undefined, true);
+    expect(after.checks[id]).toEqual(["2027-04-06 / Junior Medicine limit 1"]);
+    expect(after.proposalChecks[id]).toEqual(after.checks[id]);
+    await expect(
+      leaveAction(store, state, "manager", "review", {
+        id,
+        version: 1,
+        decision: "approved",
+        reason: "",
+        reviewToken: before.reviewTokens[id],
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+  });
   it("invalidates an open cancellation review when another approval starts relying on its Friday", async () => {
     const { state, store, doctor, apply, entry, save } = fixture();
     const friday = "2026-12-18",

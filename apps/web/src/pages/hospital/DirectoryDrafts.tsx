@@ -46,6 +46,7 @@ const labels: Record<string, string> = {
   position: "Position",
   specialty: "Specialty",
   employee: "Hospital employee",
+  rotating: "Rotating doctor (Guest)",
   senior: "Senior",
   active: "Active",
   verified: "Identity verified",

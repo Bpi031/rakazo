@@ -27,7 +27,7 @@ import {
   validateAttachmentMimeType,
   withAbort,
 } from "@rakazo/core";
-import type { PrismaClient } from "@rakazo/db";
+import type { Artifact, PrismaClient } from "@rakazo/db";
 import {
   assertCheckpointGeneration,
   CheckpointConflictError,
@@ -40,10 +40,17 @@ import {
 import { InboundAttachmentUnavailableError } from "../messaging/inbound-attachments.js";
 import type { DownloadBudget } from "../messaging/intake/download-budget.js";
 
+export type WorkbookAccessRecorder = (
+  tx: Prisma.TransactionClient,
+  row: Artifact,
+  share: boolean | undefined,
+) => Promise<void>;
+
 export async function createOwnedArtifact(
   deps: {
     prisma: PrismaClient;
     artifacts: ArtifactStore;
+    recordWorkbookAccess?: WorkbookAccessRecorder;
     maxUploadSizeBytes?: number;
   },
   actor: Actor,
@@ -54,6 +61,7 @@ export async function createOwnedArtifact(
     description?: string;
     mimeType: string;
     contentBase64: string;
+    shareWorkbookWithBot?: boolean;
     clientNonce?: string;
   },
 ) {
@@ -191,7 +199,11 @@ export async function storeInboundAttachment(
 type ArtifactOwner = Pick<Actor, "spaceId" | "userId">;
 
 async function storeOwnedArtifact(
-  deps: { prisma: PrismaClient; artifacts: ArtifactStore },
+  deps: {
+    prisma: PrismaClient;
+    artifacts: ArtifactStore;
+    recordWorkbookAccess?: WorkbookAccessRecorder;
+  },
   actor: ArtifactOwner,
   input: {
     botId: string;
@@ -200,6 +212,7 @@ async function storeOwnedArtifact(
     description?: string;
     mimeType: string;
     bytes: Uint8Array;
+    shareWorkbookWithBot?: boolean;
     clientNonce?: string;
     standalone?: boolean;
   },
@@ -258,6 +271,7 @@ async function storeOwnedArtifact(
           clientNonce: input.clientNonce,
         },
       });
+      await deps.recordWorkbookAccess?.(tx, created, input.shareWorkbookWithBot);
       return { row: created, replay: false };
     },
   ).catch(async (error) => {

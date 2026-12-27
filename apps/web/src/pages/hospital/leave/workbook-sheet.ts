@@ -1,12 +1,13 @@
+// The paper reference uses one real column per day. Do not merge date cells to draw leave:
+// an Excel line can begin or end halfway through a cell without losing the Sunday/holiday fill.
+import { relNs, sheetNs } from "../xlsx";
 import type { LeaveCalendar } from "./calendar";
 import { leaveWeekday } from "./calendar";
 import type { WorkbookLabel } from "./workbook-layout";
 import { dayCellPoints, sideCellPoints, workbookLanes } from "./workbook-layout";
 
-// The paper reference uses one real column per day. Do not merge date cells to draw leave:
-// an Excel line can begin or end halfway through a cell without losing the Sunday/holiday fill.
-export const sheetNs = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-export const relNs = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+export { relNs, sheetNs };
+
 const drawingNs = "http://schemas.openxmlformats.org/drawingml/2006";
 const dayWidth = 6.8515625;
 const labelWidth = 8.76171875;

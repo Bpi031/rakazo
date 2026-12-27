@@ -3,6 +3,7 @@ import { managerRole, memberScope, TeamMembershipError } from "@rakazo/adapters"
 import type {
   Actor,
   CallRequestDoctorView,
+  CallRequestInput,
   CallRequestManagerView,
   CallRequestPortal,
   CallRequestPortalPassword,
@@ -12,6 +13,8 @@ import type {
   CallRequestPublicView,
   CallRequestRow,
   CallRequestSubmitted,
+  HospitalAction,
+  HospitalDoctor,
 } from "@rakazo/contracts";
 import {
   callRequestInput,
@@ -22,12 +25,15 @@ import {
   callRequestPortalSignInInput,
   callRequestRemovalInput,
   callRequestWithdrawalInput,
+  hospitalActions,
 } from "@rakazo/contracts";
 import { openAesGcm, sealAesGcm } from "@rakazo/core/node/aes-gcm";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 
+import { CallRequestError } from "./call-request-error.js";
+import { GuestSession } from "./guest-session.js";
 import { hospitalGeneration } from "./hospital-installation.js";
-import { HospitalStore } from "./hospital-store.js";
+import { HospitalError, HospitalStore } from "./hospital-store.js";
 
 type Tx = Prisma.TransactionClient;
 const CALL_REQUEST_MONTHLY_LIMIT = 5;
@@ -39,18 +45,9 @@ const PORTAL_LOGIN_FAILURES_PER_BROWSER = 5;
 const PORTAL_ID_PATTERN = /^[a-f0-9]{48}$/;
 const PORTAL_SESSION_PATTERN = /^(\d{13})\.([a-f0-9]{32})\.([a-f0-9]{64})$/;
 type StoredPortal = CallRequestPortal & { ownerUserId: string; passwordCiphertext: string };
-type PortalScope = Pick<StoredPortal, "id" | "spaceId">;
+type PortalScope = Pick<StoredPortal, "id" | "spaceId"> & { session: GuestSession };
 
-export class CallRequestError extends Error {
-  constructor(
-    public readonly status: 400 | 401 | 403 | 404 | 409 | 429,
-    message: string,
-    public readonly retryAfterSeconds?: number,
-    public readonly code?: string,
-  ) {
-    super(message);
-  }
-}
+export { CallRequestError };
 
 function hashToken(token: string) {
   return createHash("sha256").update(token).digest("hex");
@@ -90,6 +87,182 @@ async function requireSpace(prisma: Pick<PrismaClient, "space">, spaceId: string
 
 function publicRow(value: { name: string; createdAt: Date }): CallRequestPublicRow {
   return { name: value.name, submittedAt: value.createdAt.toISOString() };
+}
+
+function guestPrefix(token: string) {
+  return `duty-${hashToken(token).slice(0, 32)}-`;
+}
+
+async function createDuty(
+  store: HospitalStore,
+  doctor: HospitalDoctor,
+  { date, kind }: CallRequestInput,
+  requestId: string,
+  portalId: string | null,
+  withdrawalTokenHash: string | null,
+) {
+  const { spaceId, tx } = store;
+  const { corpId, name } = doctor;
+  const [identity] = await tx.$queryRaw<{ key: string }[]>`
+        SELECT call_request_name_key(${name}) AS "key"
+      `;
+  const nameKey = identity!.key;
+  // A per-person, per-month lock keeps concurrent submissions subject to the same quota.
+  const month = date.slice(0, 7);
+  const lockId = JSON.stringify(["call-requests", spaceId, corpId, month]);
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockId}, 0))`;
+  const count = await tx.callRequest.count({
+    where: {
+      spaceId,
+      corpId,
+      type: { in: callRequestKind.options },
+      date: { startsWith: `${month}-` },
+      deletedAt: null,
+    },
+  });
+  if (count >= CALL_REQUEST_MONTHLY_LIMIT) return null;
+  const request = await tx.callRequest.create({
+    data: {
+      id: requestId,
+      spaceId,
+      portalId,
+      corpId,
+      name,
+      nameKey,
+      date,
+      type: kind,
+      createdAt: new Date(),
+      withdrawalTokenHash,
+    },
+    select: { id: true, name: true, createdAt: true },
+  });
+  return { ...publicRow(request), id: request.id, date, kind };
+}
+
+// Ownership follows the verified directory record, not a reusable Corp ID or a
+// guest's assertion of one. Legacy requests stay in the manager's review scope.
+export async function personalDuty(
+  store: HospitalStore,
+  doctor: HospitalDoctor,
+  action: HospitalAction,
+  raw: unknown,
+) {
+  const { tx, spaceId } = store;
+  const prefix = `personal-${hashToken(JSON.stringify([spaceId, doctor.id]))}-`;
+  const scope = {
+    spaceId,
+    corpId: doctor.corpId,
+    portalId: null,
+    type: { in: callRequestKind.options },
+  };
+  if (action === "doctorDuties") {
+    const rows = await tx.callRequest.findMany({
+      where: { ...scope, id: { startsWith: prefix }, deletedAt: null },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      select: { id: true, name: true, createdAt: true, date: true, type: true },
+    });
+    return {
+      requests: rows.map((row) => ({
+        ...publicRow(row),
+        id: row.id,
+        date: row.date,
+        kind: callRequestKind.parse(row.type),
+      })),
+    };
+  }
+  if (action === "withdrawDuty") {
+    const { id } = hospitalActions.withdrawDuty.parse(raw);
+    if (!id.startsWith(prefix)) throw new HospitalError("Request not found", 404);
+    const where = { ...scope, id };
+    const result = await tx.callRequest.updateMany({
+      where: { ...where, deletedAt: null },
+      data: { deletedAt: new Date() },
+    });
+    if (!result.count && !(await tx.callRequest.findFirst({ where, select: { id: true } })))
+      throw new HospitalError("Request not found", 404);
+    return { ok: true };
+  }
+  if (action !== "submitDuty") throw new HospitalError("Unsupported action", 400);
+  const input = hospitalActions.submitDuty.parse(raw);
+  if (input.corpId !== doctor.corpId) throw new HospitalError("Use your own account.", 403);
+  const id = prefix + input.operationId;
+  const prior = await tx.callRequest.findUnique({ where: { id } });
+  if (prior) {
+    if (
+      prior.spaceId !== spaceId ||
+      prior.corpId !== doctor.corpId ||
+      prior.type !== input.kind ||
+      prior.date !== input.date
+    )
+      throw new HospitalError("Retry the original request or start a new submission.", 409);
+    return {
+      request: { ...publicRow(prior), id, date: prior.date, kind: input.kind },
+      ...(prior.deletedAt ? { withdrawn: true } : {}),
+    };
+  }
+  if (input.confirmedName !== doctor.name)
+    throw new HospitalError("Your name changed. Sign in again.", 409);
+  const request = await createDuty(store, doctor, input, id, null, null);
+  if (!request) throw new HospitalError("A maximum of 5 requests is allowed per month", 409);
+  return { request };
+}
+
+// Use the caller's transaction and directory lock for both management and the monthly export.
+export async function monthlyDutyRequests(
+  tx: Tx,
+  spaceId: string,
+  month: string,
+  doctors: readonly HospitalDoctor[],
+): Promise<CallRequestRow[]> {
+  const records = await tx.callRequest.findMany({
+    where: {
+      spaceId,
+      date: { startsWith: `${month}-` },
+      deletedAt: null,
+      type: { in: [...callRequestKind.options, "others"] },
+    },
+    orderBy: [{ nameKey: "asc" }, { date: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+    select: {
+      id: true,
+      name: true,
+      corpId: true,
+      date: true,
+      type: true,
+      createdAt: true,
+      shift: true,
+      text: true,
+    },
+  });
+  const requests = records.map((record): CallRequestRow => {
+    const doctor =
+      doctors.find((d) => d.corpId === record.corpId && d.verified) ??
+      doctors.find((d) => d.corpId === record.corpId);
+    const identity = !doctor
+      ? "missing"
+      : !doctor.active
+        ? "inactive"
+        : !doctor.verified
+          ? "unverified"
+          : undefined;
+    return {
+      ...publicRow(record),
+      ...(doctor
+        ? {
+            name: doctor.name,
+            ...(record.name !== doctor.name ? { submittedName: record.name } : {}),
+          }
+        : {}),
+      ...(record.corpId && identity ? { identity } : {}),
+      id: record.id,
+      corpId: record.corpId,
+      date: record.date,
+      kind: record.type === "others" ? "other" : callRequestKind.parse(record.type),
+      ...(record.shift || record.text
+        ? { legacy: { shift: record.shift, text: record.text } }
+        : {}),
+    };
+  });
+  return requests;
 }
 
 export class CallRequestService {
@@ -149,7 +322,8 @@ export class CallRequestService {
       if (!(await hospitalGeneration(store))) return false;
       if (managerRole(scope.role)) return true;
       const state = await store.read();
-      return state.roles[actor.userId] === "roster";
+      const role = state.roles[actor.userId];
+      return role === "roster" || role === "manager";
     } catch (error) {
       if (error instanceof TeamMembershipError) return false;
       throw error;
@@ -327,7 +501,10 @@ export class CallRequestService {
           return null;
         }
         const claims = `${now + PORTAL_SESSION_MS}.${randomBytes(16).toString("hex")}`;
-        return { sessionToken: `${claims}.${this.signSession(portal, generation, claims)}` };
+        const sessionToken = `${claims}.${this.signSession(portal, generation, claims)}`;
+        const store = new HospitalStore(tx, portal.spaceId, this.directoryKey);
+        await new GuestSession(store, sessionToken).start();
+        return { sessionToken };
       },
       { isolationLevel: "ReadCommitted" },
     );
@@ -362,7 +539,12 @@ export class CallRequestService {
       !matches(signature, this.signSession(portal, generation, `${expiry}.${nonce}`))
     )
       throw missingPortalSession();
-    return portal;
+    const session = new GuestSession(
+      new HospitalStore(tx, portal.spaceId, this.directoryKey),
+      token,
+    );
+    await session.authorize();
+    return { id: portal.id, spaceId: portal.spaceId, session };
   }
 
   private async portalGeneration(tx: Tx, portal: StoredPortal) {
@@ -371,12 +553,44 @@ export class CallRequestService {
     return (await this.portalOwnerActive(tx, portal)) ? hospitalGeneration(store) : null;
   }
 
+  private async guest<T>(
+    portalId: string,
+    token: string | undefined,
+    run: (session: GuestSession) => Promise<T>,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const portal = await this.authorizePortal(tx, portalId, token);
+      return run(portal.session);
+    });
+  }
+
+  signOutPortal(portalId: string, token: string | undefined) {
+    return this.guest(portalId, token, (session) => session.signOut());
+  }
+
+  registerGuest(portalId: string, token: string | undefined, raw: unknown) {
+    return this.guest(portalId, token, (session) => session.register(raw));
+  }
+
+  guestLeave(portalId: string, token: string | undefined) {
+    return this.guest(portalId, token, (session) => session.leave());
+  }
+
+  applyGuestLeave(portalId: string, token: string | undefined, raw: unknown) {
+    return this.guest(portalId, token, (session) => session.apply(raw));
+  }
+
   async list(portalId: string, sessionToken: string | undefined): Promise<CallRequestPublicView> {
     return this.prisma.$transaction(async (tx) => {
       const portal = await this.authorizePortal(tx, portalId, sessionToken);
       const requests = await tx.callRequest.findMany({
-        // Existing requests without a portal keep their previous manager review scope.
-        where: { portalId: portal.id, deletedAt: null, type: { in: callRequestKind.options } },
+        // A guest may only see the submissions made in this session.
+        where: {
+          portalId: portal.id,
+          id: { startsWith: guestPrefix(sessionToken!) },
+          deletedAt: null,
+          type: { in: callRequestKind.options },
+        },
         select: { name: true, createdAt: true },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       });
@@ -393,14 +607,14 @@ export class CallRequestService {
     return this.prisma.$transaction(async (tx) => {
       const portal = await this.authorizePortal(tx, portalId, sessionToken);
       const state = await new HospitalStore(tx, portal.spaceId, this.directoryKey).read();
-      const doctor =
-        state.doctors.find((d) => d.corpId === corpId && d.verified && d.active) ??
-        state.doctors.find((d) => d.corpId === corpId);
+      const matches = state.doctors.filter((d) => d.corpId === corpId);
+      if (matches.length > 1) return { state: "conflict" };
+      const doctor = matches[0];
       if (!doctor) return { state: "missing" };
-      return {
-        name: doctor.name,
-        state: !doctor.active ? "inactive" : !doctor.verified ? "unverified" : "registered",
-      };
+      if (!doctor.active) return { state: "inactive" };
+      if (!doctor.verified) return { state: "unverified" };
+      if (!doctor.rotating) return { state: "personal" };
+      return { name: doctor.name, state: "registered" };
     });
   }
 
@@ -415,16 +629,17 @@ export class CallRequestService {
         JSON.stringify(["call-request-operation/v1", portalId, sessionToken, input.operationId]),
       )
       .digest("hex");
-    const requestId = `duty-${operation}`;
+    if (!sessionToken) throw missingPortalSession();
+    const requestId = `${guestPrefix(sessionToken)}${operation}`;
     const withdrawalToken = createHmac("sha256", this.sessionSecret)
       .update(`call-request-withdraw/v1/${operation}`)
       .digest("hex");
     return this.prisma.$transaction(
       async (tx) => {
-        const { id, spaceId } = await this.authorizePortal(tx, portalId, sessionToken);
+        const { id, spaceId, session } = await this.authorizePortal(tx, portalId, sessionToken);
         const { corpId: inputId, date, kind } = input;
         const store = new HospitalStore(tx, spaceId, this.directoryKey);
-        await store.lock();
+        const { doctor } = await session.requireDoctor(inputId);
         const prior = await tx.callRequest.findUnique({ where: { id: requestId } });
         if (prior) {
           if (
@@ -440,19 +655,6 @@ export class CallRequestService {
             ...(prior.deletedAt ? { withdrawn: true } : {}),
           };
         }
-        const state = await store.read();
-        const doctor = state.doctors.find((d) => d.verified && d.active && d.corpId === inputId);
-        if (!doctor) {
-          const candidate = state.doctors.find((d) => d.corpId === inputId);
-          if (candidate)
-            throw new CallRequestError(
-              409,
-              candidate.active
-                ? "Identity awaiting verification. Contact the directory maintainer."
-                : "This doctor is inactive. Contact the directory maintainer.",
-            );
-          throw new CallRequestError(404, "Corp ID not registered in this space");
-        }
         if (input.confirmedName !== doctor.name)
           throw new CallRequestError(
             409,
@@ -460,42 +662,17 @@ export class CallRequestService {
             undefined,
             "identity_changed",
           );
-        const { corpId, name } = doctor;
-        const [identity] = await tx.$queryRaw<{ key: string }[]>`
-        SELECT call_request_name_key(${name}) AS "key"
-      `;
-        const nameKey = identity!.key;
-        // A per-person, per-month lock keeps concurrent submissions subject to the same quota.
-        const month = date.slice(0, 7);
-        const lockId = JSON.stringify(["call-requests", spaceId, corpId, month]);
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockId}, 0))`;
-        const count = await tx.callRequest.count({
-          where: {
-            spaceId,
-            corpId,
-            type: { in: callRequestKind.options },
-            date: { startsWith: `${month}-` },
-            deletedAt: null,
-          },
-        });
-        if (count >= CALL_REQUEST_MONTHLY_LIMIT)
+        const request = await createDuty(
+          store,
+          doctor,
+          input,
+          requestId,
+          id,
+          hashToken(withdrawalToken),
+        );
+        if (!request)
           throw new CallRequestError(409, "A maximum of 5 requests is allowed per month");
-        const request = await tx.callRequest.create({
-          data: {
-            id: requestId,
-            spaceId,
-            portalId: id,
-            corpId,
-            name,
-            nameKey,
-            date,
-            type: kind,
-            createdAt: new Date(),
-            withdrawalTokenHash: hashToken(withdrawalToken),
-          },
-          select: { id: true, name: true, createdAt: true },
-        });
-        return { request: { ...publicRow(request), id: request.id, date, kind }, withdrawalToken };
+        return { request, withdrawalToken };
       },
       { isolationLevel: "ReadCommitted" },
     );
@@ -504,8 +681,10 @@ export class CallRequestService {
   async withdraw(portalId: string, sessionToken: string | undefined, id: string, raw: unknown) {
     return this.prisma.$transaction(async (tx) => {
       const portal = await this.authorizePortal(tx, portalId, sessionToken);
+      if (!id.startsWith(guestPrefix(sessionToken!)))
+        throw new CallRequestError(404, "Request not found");
       const { withdrawalToken } = callRequestWithdrawalInput.parse(raw);
-      await new HospitalStore(tx, portal.spaceId, this.directoryKey).lock();
+      await portal.session.requireDoctor();
       const result = await tx.callRequest.updateMany({
         where: {
           id,
@@ -535,54 +714,7 @@ export class CallRequestService {
       const store = new HospitalStore(tx, spaceId, this.directoryKey);
       await store.lock();
       const state = await store.read();
-      const records = await tx.callRequest.findMany({
-        where: {
-          spaceId,
-          date: { startsWith: `${month}-` },
-          deletedAt: null,
-          type: { in: [...callRequestKind.options, "others"] },
-        },
-        orderBy: [{ nameKey: "asc" }, { date: "asc" }, { createdAt: "asc" }, { id: "asc" }],
-        select: {
-          id: true,
-          name: true,
-          corpId: true,
-          date: true,
-          type: true,
-          createdAt: true,
-          shift: true,
-          text: true,
-        },
-      });
-      const requests = records.map((record): CallRequestRow => {
-        const doctor =
-          state.doctors.find((d) => d.corpId === record.corpId && d.verified) ??
-          state.doctors.find((d) => d.corpId === record.corpId);
-        const identity = !doctor
-          ? "missing"
-          : !doctor.active
-            ? "inactive"
-            : !doctor.verified
-              ? "unverified"
-              : undefined;
-        return {
-          ...publicRow(record),
-          ...(doctor
-            ? {
-                name: doctor.name,
-                ...(record.name !== doctor.name ? { submittedName: record.name } : {}),
-              }
-            : {}),
-          ...(record.corpId && identity ? { identity } : {}),
-          id: record.id,
-          corpId: record.corpId,
-          date: record.date,
-          kind: record.type === "others" ? "other" : callRequestKind.parse(record.type),
-          ...(record.shift || record.text
-            ? { legacy: { shift: record.shift, text: record.text } }
-            : {}),
-        };
-      });
+      const requests = await monthlyDutyRequests(tx, spaceId, month, state.doctors);
       return { spaceId, month, requests };
     });
   }

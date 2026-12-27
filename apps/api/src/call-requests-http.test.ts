@@ -17,11 +17,24 @@ const withdrawalToken = "a".repeat(64);
 const portal = { id: "a".repeat(48), spaceId: actor.spaceId, username: "Doctors" };
 const sessionToken = "portal-session-token";
 const headers = { authorization: `Bearer ${sessionToken}` };
+const registration = { corpId: "ADA-01", confirmedName: item.name, email: "ada@example.test" };
+const registered = { state: "registered" as const, corpId: registration.corpId, name: item.name };
+const guest = {
+  id: "guest",
+  name: item.name,
+  corpId: registration.corpId,
+  verified: true,
+  active: true,
+} as const;
 
 function fixture(signedIn = true) {
   const app = new Hono();
   const service = {
     doctor: vi.fn(async () => ({ state: "registered" as const, name: "Ada Chan" })),
+    registerGuest: vi.fn(async () => registered),
+    guestLeave: vi.fn(async () => ({ doctor: guest, requests: [] })),
+    applyGuestLeave: vi.fn(async () => ({ ok: true as const })),
+    signOutPortal: vi.fn(async () => ({ ok: true as const })),
     portal: vi.fn(async (_actor: Actor) => ({ portal })),
     createPortal: vi.fn(async (_actor: Actor, _body: unknown) => ({
       view: { portal },
@@ -92,6 +105,55 @@ describe("call request HTTP boundary", () => {
     expect(await response.json()).toEqual({ state: "registered", name: "Ada Chan" });
     expect(service.doctor).toHaveBeenCalledWith(portal.id, sessionToken, { corpId: "ADA-01" });
   });
+  it("requires a portal bearer for registration and Leave even with a manager session", async () => {
+    const { get, post, session, service } = fixture();
+    expect((await post(`${portal.id}/register`, registration)).status).toBe(401);
+    expect((await get(`${portal.id}/leave`)).status).toBe(401);
+    expect((await post(`${portal.id}/leave`)).status).toBe(401);
+    expect((await post(`${portal.id}/sign-out`)).status).toBe(401);
+    for (const route of ["register", "leave", "sign-out"]) {
+      expect(
+        (
+          await post(
+            `${portal.id}/${route}`,
+            {},
+            { ...headers, origin: "https://evil.example.test" },
+          )
+        ).status,
+      ).toBe(403);
+    }
+    expect(service.registerGuest).not.toHaveBeenCalled();
+    expect(service.signOutPortal).not.toHaveBeenCalled();
+    expect(service.guestLeave).not.toHaveBeenCalled();
+    expect(service.applyGuestLeave).not.toHaveBeenCalled();
+    expect(session).not.toHaveBeenCalled();
+  });
+
+  it("passes the portal session to registration, private Leave and amendments without caching them", async () => {
+    const { get, post, session, service } = fixture(false);
+    const signUp = await post(`${portal.id}/register`, registration, headers);
+    expect(await signUp.json()).toEqual(registered);
+    expect(service.registerGuest).toHaveBeenCalledWith(portal.id, sessionToken, registration);
+    const list = await get(`${portal.id}/leave?corpId=OTHER`, headers);
+    expect(await list.json()).toEqual({ doctor: guest, requests: [] });
+    expect(service.guestLeave).toHaveBeenCalledWith(portal.id, sessionToken);
+    const amendment = {
+      operationId: "operation",
+      requestId: "request",
+      expectedVersion: 1,
+      entry: { type: "L6" },
+    };
+    const saved = await post(`${portal.id}/leave`, amendment, headers);
+    expect(await saved.json()).toEqual({ ok: true });
+    expect(service.applyGuestLeave).toHaveBeenCalledWith(portal.id, sessionToken, amendment);
+    const signedOut = await post(`${portal.id}/sign-out`, {}, headers);
+    expect(await signedOut.json()).toEqual({ ok: true });
+    expect(service.signOutPortal).toHaveBeenCalledWith(portal.id, sessionToken);
+    for (const response of [signUp, list, saved, signedOut])
+      expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(session).not.toHaveBeenCalled();
+  });
+
   it("rejects old anonymous routes and requires bearer authorization for each doctor operation", async () => {
     const { get, post, service, session } = fixture(false);
     const input = { corpId: "ADA-01", date: "2026-12-20", kind: "prefer_round" };

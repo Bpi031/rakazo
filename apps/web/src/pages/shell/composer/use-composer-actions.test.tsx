@@ -448,6 +448,25 @@ it("names the open page only on text the chat itself sends", async () => {
   );
 });
 
+it("never reuses a workbook upload after its permission changes on retry", async () => {
+  act(() => root.render(<Harness extras={{ hospitalInstalled: true }} />));
+  rpc.artifacts.create
+    .mockResolvedValueOnce({ id: "private" })
+    .mockResolvedValueOnce({ id: "shared" });
+  rpc.threads.send.mockRejectedValueOnce(new Error("offline"));
+  act(() => void latest.onAttachmentPick([new File(["a"], "ward.xlsx")]));
+  await act(async () => void (await latest.sendMessage("hello", [], "nonce-1")));
+  expect(rpc.artifacts.create.mock.calls[0]![0].shareWorkbookWithBot).toBe(false);
+  act(() => latest.setWorkbookSharing!(latest.activePendingAttachments[0]!, true));
+  await act(async () => void (await latest.sendMessage("hello", [], "nonce-1")));
+  const retry = rpc.artifacts.create.mock.calls[1]![0];
+  expect(retry.shareWorkbookWithBot).toBe(true);
+  expect(retry.clientNonce).not.toEqual(rpc.artifacts.create.mock.calls[0]![0].clientNonce);
+  expect(rpc.threads.send).toHaveBeenLastCalledWith(
+    expect.objectContaining({ artifactIds: ["shared"] }),
+  );
+});
+
 it("reuses an attachment's upload nonce across send retries", async () => {
   const file = new File(["a"], "a.txt", { type: "text/plain" });
   rpc.artifacts.create.mockResolvedValue({ id: "artifact-1" });

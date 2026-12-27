@@ -147,7 +147,7 @@ async function main() {
   const jobs: JobPublisher & JobQueueOrder =
     inMemoryJobs ?? new RunJobPublisher(prisma, new GraphileJobPublisher(pool, prisma), runs);
   foundation.useJobs(jobs);
-  const connectors = createConnectorRuntime(env, { prisma, secrets, events, jobs });
+  const connectors = createConnectorRuntime(env, { prisma, secrets, events, jobs, artifacts });
   const sandbox = await createRunSandbox(sandboxProvider, {
     ...sandboxOptions,
     supervisorUrl: process.env.SANDBOX_SUPERVISOR_URL ?? "http://127.0.0.1:7091",

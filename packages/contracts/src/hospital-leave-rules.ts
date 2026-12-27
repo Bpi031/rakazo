@@ -1,5 +1,11 @@
 import { z } from "zod";
-import type { HospitalDoctor, LeaveEntry, LeaveRequest, LeaveVersion } from "./hospital.js";
+import type {
+  HospitalDoctor,
+  LeaveEntry,
+  LeaveRequest,
+  LeaveVersion,
+  MonthlyDoctor,
+} from "./hospital.js";
 
 /** Recognised grades have one classification for the calendar and daily limits. */
 export function hospitalPositionSenior(position: string): boolean | undefined {
@@ -316,11 +322,16 @@ function checkCaps(
   }
 }
 
+type MonthlyParticipation = Readonly<
+  Record<string, Readonly<Record<string, Pick<MonthlyDoctor, "participation">>>>
+>;
+
 /** Rank proposals separately from final approval. A pending amendment may not release a reserved slot. */
 export function checkLeaveRequests(
   doctors: HospitalDoctor[],
   requests: LeaveRequest[],
   settings: LeaveSettings = defaultLeaveSettings,
+  months: MonthlyParticipation = {},
 ) {
   const warnings = new Map<string, Set<string>>();
   function flag(item: Candidate, message: string) {
@@ -332,10 +343,24 @@ export function checkLeaveRequests(
   function groupKey(doctor: HospitalDoctor) {
     return `${isSenior(doctor) ? "Senior" : "Junior"} ${doctor.specialty.trim().toLowerCase()}`;
   }
-  const groups = new Map<string, number>();
-  for (const doctor of doctors) {
-    if (doctor.active && doctor.verified)
-      groups.set(groupKey(doctor), (groups.get(groupKey(doctor)) ?? 0) + 1);
+  const headcounts = new Map<string, Map<string, number>>();
+  function specialtyLimit(date: string, key: string) {
+    // A single application may span months with different rotations.
+    const month = date.slice(0, 7);
+    let groups = headcounts.get(month);
+    if (!groups) {
+      groups = new Map();
+      const roster = months[month];
+      for (const doctor of doctors) {
+        if (!doctor.active || !doctor.verified || !doctor.specialty.trim()) continue;
+        const participation = roster?.[doctor.id]?.participation;
+        if (participation === "Out1" || participation === "Out2") continue;
+        const group = groupKey(doctor);
+        groups.set(group, (groups.get(group) ?? 0) + 1);
+      }
+      headcounts.set(month, groups);
+    }
+    return Math.max(1, Math.floor((groups.get(key) ?? 0) / 2));
   }
   const personal = new Map<string, Candidate[]>();
   const daily = new Map<string, Candidate[]>();
@@ -404,11 +429,7 @@ export function checkLeaveRequests(
       check(grade, senior ? settings.dailySenior : settings.dailyJunior, grade);
       if (doctor.specialty.trim()) {
         const key = groupKey(doctor);
-        check(
-          key,
-          Math.max(1, Math.floor((groups.get(key) ?? 0) / 2)),
-          `${grade} ${doctor.specialty}`,
-        );
+        check(key, specialtyLimit(date, key), `${grade} ${doctor.specialty}`);
       }
     }
   }
@@ -421,6 +442,7 @@ export function checkLeaveDecisions(
   requests: LeaveRequest[],
   settings: LeaveSettings = defaultLeaveSettings,
   selected?: ReadonlySet<string>,
+  months: MonthlyParticipation = {},
 ) {
   const result = new Map<string, string[]>();
   const targets = requests.filter(
@@ -467,7 +489,7 @@ export function checkLeaveDecisions(
       for (const request of effectiveByDate.get(date) ?? []) relevant.set(request.id, request);
     relevant.set(target.id, { ...target, versions: [proposed] });
     const decision = [...relevant.values()];
-    const warnings = checkLeaveRequests(doctors, decision, settings).get(target.id) ?? [];
+    const warnings = checkLeaveRequests(doctors, decision, settings, months).get(target.id) ?? [];
     const doctor = doctors.find((person) => person.id === target.doctorId);
     const consequences = doctor
       ? changedApprovalWarnings(

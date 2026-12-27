@@ -5,6 +5,7 @@ import type { Context, Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import type { CallRequestService } from "./call-requests.js";
 import { CallRequestError } from "./call-requests.js";
+import { HospitalError } from "./hospital-store.js";
 import { requestClientIp } from "./http/client-ip.js";
 import type { WebOrigins } from "./web-origins.js";
 import { isAllowedWebOrigin } from "./web-origins.js";
@@ -15,6 +16,9 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]", "localhost"]);
 type Service = Pick<
   CallRequestService,
   | "doctor"
+  | "registerGuest"
+  | "guestLeave"
+  | "applyGuestLeave"
   | "list"
   | "submit"
   | "withdraw"
@@ -25,6 +29,7 @@ type Service = Pick<
   | "portalPassword"
   | "changePortalPassword"
   | "signInPortal"
+  | "signOutPortal"
 >;
 
 async function jsonBody(c: Context): Promise<unknown> {
@@ -127,10 +132,20 @@ export function mountCallRequestHttp(
         }
       }
 
-      const identify = /^([A-Za-z0-9_-]{1,160})\/doctor$/.exec(route);
-      if (method === "POST" && identify?.[1]) {
+      const identify = /^([A-Za-z0-9_-]{1,160})\/(doctor|register|leave|sign-out)$/.exec(route);
+      if (identify?.[1] && (method === "POST" || identify[2] === "leave")) {
         const token = /^Bearer (\S{1,120})$/i.exec(c.req.header("authorization") ?? "")?.[1];
         if (!token) return c.json({ error: "Sign in to the doctor submission page" }, 401);
+        if (identify[2] === "sign-out")
+          return c.json(await deps.service.signOutPortal(identify[1], token));
+        if (identify[2] === "register")
+          return c.json(await deps.service.registerGuest(identify[1], token, await jsonBody(c)));
+        if (identify[2] === "leave")
+          return c.json(
+            method === "GET"
+              ? await deps.service.guestLeave(identify[1], token)
+              : await deps.service.applyGuestLeave(identify[1], token, await jsonBody(c)),
+          );
         return c.json(await deps.service.doctor(identify[1], token, await jsonBody(c)));
       }
       const doctorRoute =
@@ -150,6 +165,7 @@ export function mountCallRequestHttp(
       }
       return c.json({ error: "Not found" }, 404);
     } catch (error) {
+      if (error instanceof HospitalError) return c.json({ error: error.message }, error.status);
       if (error instanceof CallRequestError) {
         if (error.retryAfterSeconds !== undefined)
           c.header("retry-after", String(error.retryAfterSeconds));

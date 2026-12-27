@@ -33,6 +33,7 @@ export async function callRequestApi<T>(
     method: options.body === undefined ? "GET" : "POST",
     credentials: options.manager ? "include" : portalSignIn ? "same-origin" : "omit",
     cache: "no-store",
+    keepalive: route.endsWith("/sign-out"),
     headers: options.manager ? withSpaceHeaders(headers, options.spaceId) : headers,
     signal: options.signal,
     ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
@@ -67,7 +68,7 @@ const callTypeLabels = {
   other: "Other",
 } satisfies Record<CallRequestRow["kind"], string>;
 
-export function isRosterRequest(row: CallRequestRow) {
+export function isRosterRequest(row: Pick<CallRequestRow, "corpId" | "identity" | "kind">) {
   return Boolean(
     row.corpId && !row.identity && row.kind !== "other" && Object.hasOwn(callTypeLabels, row.kind),
   );

@@ -99,6 +99,7 @@ export function ShellSidebar({
   boardEnabled,
   navLinks,
   openSettings,
+  hospitalSpaceId,
   hospitalInstalled,
   openCallRequests,
   openIntegrations,
@@ -134,6 +135,7 @@ export function ShellSidebar({
   boardEnabled: boolean;
   navLinks: NavLink[];
   openSettings: (section: SettingsSection) => void;
+  hospitalSpaceId?: string | null;
   hospitalInstalled?: boolean;
   openCallRequests?: () => void;
   openIntegrations: () => void;
@@ -143,7 +145,7 @@ export function ShellSidebar({
   const { t } = useLingui();
   const rail = useAppRail();
   const viewerId = useQueryUserId();
-  const spaceId = selectedSpaceId();
+  const spaceId = hospitalSpaceId ?? selectedSpaceId();
   const permissions = useQuery({
     queryKey: ["hospital-permissions", viewerId, spaceId],
     queryFn: () => hospitalApi("permissions", {}, { spaceId }),
@@ -383,8 +385,12 @@ export function ShellSidebar({
             </Button>
           ) : null,
         )}
-        {access?.directory && access?.plannedLeave && openCallRequests && (
-          <SupplementExport key={JSON.stringify([viewerId, spaceId])} mini={mini} />
+        {access?.directory && access?.plannedLeave && openCallRequests && spaceId && (
+          <SupplementExport
+            key={JSON.stringify([viewerId, spaceId])}
+            mini={mini}
+            spaceId={spaceId}
+          />
         )}
         <ShellSidebarFooter
           mini={mini}

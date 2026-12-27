@@ -1,9 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { HospitalAction, HospitalWardDoctor } from "@rakazo/contracts";
-import { hospitalActions, hospitalDoctorSchema, monthlyDoctor } from "@rakazo/contracts";
+import {
+  emptyMonthlyDoctor,
+  hospitalActions,
+  hospitalDoctorSchema,
+  monthlyDoctor,
+} from "@rakazo/contracts";
 import { z } from "zod";
 import type { HospitalRights } from "./hospital-directory.js";
-import { defaultMonth, guard } from "./hospital-directory.js";
+import { guard } from "./hospital-directory.js";
 import type { HospitalState, HospitalStore } from "./hospital-store.js";
 
 const meta = z.object({
@@ -52,6 +57,7 @@ export function wardDoctors(state: HospitalState, month: string): HospitalWardDo
     .filter((d) => d.verified && d.active)
     .map((d) => {
       const { corpId, name, aliases, position, specialty, senior } = d;
+      const monthly = state.months[month]?.[d.id] ?? emptyMonthlyDoctor;
       return {
         corpId,
         name,
@@ -59,8 +65,8 @@ export function wardDoctors(state: HospitalState, month: string): HospitalWardDo
         position,
         specialty,
         senior,
-        ...(state.months[month]?.[d.id] ?? defaultMonth),
-        monthConfirmed: !!state.months[month]?.[d.id],
+        ...monthly,
+        monthConfirmed: !!monthly.participation,
       };
     });
 }
@@ -215,7 +221,11 @@ export async function wardAction(
     contacts,
     workbookHash,
     contactsHash,
-    doctors,
+    // Legacy archive readers encode an unset choice as In with monthConfirmed=false.
+    // The live roster and review digest retain the blank. The handoff uses the same default as the archive.
+    doctors: doctors.map((d) =>
+      d.participation ? d : { ...d, participation: "In", monthConfirmed: false },
+    ),
     acknowledgedUnconfirmed,
     unlocatedDoctors,
   });

@@ -15,13 +15,15 @@ import {
   OptionSelect,
 } from "@rakazo/ui-web";
 import { Check } from "lucide-react";
-import { useId, useState } from "react";
+import { lazy, Suspense, useId, useState } from "react";
 import type { ArtifactTarget } from "../../lib/pages/artifact-open";
 import { useSave } from "../../lib/query/query";
 import { errorText } from "../../lib/query/user-error";
 import { BuiCard } from "../ai/primitives";
 
 type ToolQuestionBlock = Extract<ThreadMessage["blocks"][number], { kind: "tool_question" }>;
+
+const ContactQuestion = lazy(() => import("./ContactQuestion"));
 
 const INPUT_TYPES = { email: "email", uri: "url", date: "date", "date-time": "datetime-local" };
 
@@ -135,7 +137,21 @@ export function ToolQuestionCard({
       <p className="mt-1 whitespace-pre-wrap break-words text-body-lg leading-[1.5] text-foreground">
         {question.message}
       </p>
-      {open ? (
+      {question.contactReview ? (
+        "botId" in target && (
+          <Suspense fallback={null}>
+            <ContactQuestion
+              review={question.contactReview}
+              messageId={messageId}
+              botId={target.botId}
+              open={open}
+              declining={answer.pending}
+              declineFailed={!!answer.error}
+              onDecline={() => answer.run({ action: "decline" })}
+            />
+          </Suspense>
+        )
+      ) : open ? (
         <form
           className="mt-3 space-y-3"
           onSubmit={(event) => {
@@ -171,10 +187,17 @@ export function ToolQuestionCard({
             </p>
           ) : null}
         </form>
-      ) : status === "pending" ? null : (
+      ) : null}
+      {status !== "pending" && (
         <div className="mt-3.5 flex items-center gap-1.5 text-body font-medium text-muted-foreground">
           {status === "accepted" ? <Check aria-hidden className="size-4" /> : null}
-          {status === "accepted" ? t`Sent` : status === "declined" ? t`Declined` : t`Expired`}
+          {status === "accepted"
+            ? question.contactReview
+              ? t`Contact list saved`
+              : t`Sent`
+            : status === "declined"
+              ? t`Declined`
+              : t`Expired`}
         </div>
       )}
     </BuiCard>

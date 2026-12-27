@@ -21,6 +21,89 @@ async function signInToPortal(page: Page, password = portalPassword) {
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
 }
 
+async function confirmGuest(page: Page, corpId: string, name: string) {
+  await page.getByLabel("Corp ID", { exact: true }).fill(corpId);
+  await page.getByLabel("Email", { exact: true }).fill("guest@example.test");
+  await page.getByRole("checkbox", { name: `I am ${name}` }).click();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "Duty requests" })).toBeVisible();
+}
+
+test("a new guest must wait for a manager before opening Duty or Leave", async ({ page }) => {
+  await page.route("**/api/call-requests/**", (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith("/sign-in")) return route.fulfill({ json: { sessionToken: "new-session" } });
+    expect(request.headers().authorization).toBe("Bearer new-session");
+    if (path.endsWith("/sign-out")) return route.fulfill({ json: { ok: true } });
+    if (path.endsWith("/doctor")) return route.fulfill({ json: { state: "missing" } });
+    if (path.endsWith("/register")) {
+      expect(request.postDataJSON()).toEqual({
+        corpId: "NEW-1",
+        email: "new@example.test",
+        confirmedName: "New Doctor",
+      });
+      return route.fulfill({ json: { state: "unverified", corpId: "NEW-1", name: "New Doctor" } });
+    }
+    throw new Error("Unexpected guest request");
+  });
+  await page.goto("/duty-requests/new");
+  await signInToPortal(page);
+  await page.getByLabel("Corp ID").fill("new-1");
+  await page.getByLabel("Email").fill("new@example.test");
+  await expect(page.getByText(/Corp ID not found/)).toBeVisible();
+  await page.getByLabel("Full name").fill("New Doctor");
+  const confirm = page.getByRole("checkbox", { name: /I am New Doctor.*NEW-1.*new@example.test/ });
+  await confirm.check();
+  await page.getByLabel("Email").fill("changed@example.test");
+  await expect(page.getByRole("button", { name: "Register", exact: true })).toBeDisabled();
+  await page.getByLabel("Email").fill("new@example.test");
+  await expect(confirm).not.toBeChecked();
+  await confirm.check();
+  await page.getByRole("button", { name: "Register", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("Awaiting manager verification");
+  await expect(page.getByRole("tab")).toHaveCount(0);
+  await expect(page.getByLabel("Corp ID")).toHaveCount(0);
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByLabel("Password", { exact: true })).toHaveValue("");
+});
+
+test("a doctor switched to personal access during guest registration gets the updated sign-in link", async ({
+  page,
+}) => {
+  let personal = false;
+  await page.route("**/api/call-requests/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/sign-in")) return route.fulfill({ json: { sessionToken: "new-session" } });
+    if (path.endsWith("/doctor"))
+      return route.fulfill({
+        json: personal ? { state: "personal" } : { state: "registered", name: "Doctor Lee" },
+      });
+    if (path.endsWith("/register")) {
+      personal = true;
+      return route.fulfill({
+        status: 403,
+        json: { code: "profile_changed", error: "Use your personal account." },
+      });
+    }
+    if (path.endsWith("/sign-out")) return route.fulfill({ json: { ok: true } });
+    expect(path).toBe("/api/call-requests/clinic");
+    return route.fulfill({ json: { spaceId: "space-123", requests: [] } });
+  });
+  await page.goto("/duty-requests/clinic");
+  await signInToPortal(page);
+  await page.getByLabel("Corp ID", { exact: true }).fill("LEE-01");
+  await page.getByLabel("Email", { exact: true }).fill("guest@example.test");
+  await page.getByRole("checkbox", { name: "I am Doctor Lee" }).click();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(page.getByRole("link", { name: /personal doctor account/ })).toHaveAttribute(
+    "href",
+    "/leave/space-123",
+  );
+  await expect(page.getByRole("checkbox")).toHaveCount(0);
+  await expect(page.getByRole("tab")).toHaveCount(0);
+});
+
 test("doctor access requires sign-in and keeps only this page's requests withdrawable", async ({
   page,
   context,
@@ -48,6 +131,7 @@ test("doctor access requires sign-in and keeps only this page's requests withdra
     if (request.headers().authorization !== `Bearer ${sessionToken}`) {
       return route.fulfill({ status: 401, json: { error: "Doctor sign-in required" } });
     }
+    if (path.endsWith("/sign-out")) return route.fulfill({ json: { ok: true } });
     if (path === "/api/call-requests/clinic" && request.method() === "GET") {
       portalReads++;
       return route.fulfill({
@@ -61,7 +145,33 @@ test("doctor access requires sign-in and keeps only this page's requests withdra
       const { corpId } = request.postDataJSON();
       return route.fulfill({
         json:
-          corpId === "LEE-01" ? { state: "registered", name: "Doctor Lee" } : { state: "missing" },
+          corpId === "LEE-01"
+            ? { state: "registered", name: "Doctor Lee" }
+            : corpId === "STAFF-01"
+              ? { state: "personal" }
+              : { state: "missing" },
+      });
+    }
+    if (path === "/api/call-requests/clinic/register") {
+      expect(request.postDataJSON()).toEqual({
+        corpId: "LEE-01",
+        email: "guest@example.test",
+        confirmedName: "Doctor Lee",
+      });
+      return route.fulfill({ json: { state: "registered", corpId: "LEE-01", name: "Doctor Lee" } });
+    }
+    if (path === "/api/call-requests/clinic/leave") {
+      return route.fulfill({
+        json: {
+          doctor: {
+            id: "guest",
+            corpId: "LEE-01",
+            name: "Doctor Lee",
+            active: true,
+            verified: true,
+          },
+          requests: [],
+        },
       });
     }
     if (path === "/api/call-requests/clinic/requests" && request.method() === "POST") {
@@ -101,9 +211,10 @@ test("doctor access requires sign-in and keeps only this page's requests withdra
   await page.addInitScript(() => localStorage.setItem("rakazo.uiLocale", "zh-CN"));
   await page.goto("/duty-requests/clinic");
   await expect(page).toHaveURL("/duty-requests/clinic");
-  await expect(page).toHaveTitle("Duty Requests");
-  await expect(page.getByRole("heading", { name: "Duty Requests", exact: true })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Duty requests" })).toBeVisible();
+  await expect(page).toHaveTitle("Duty requests and leave");
+  await expect(
+    page.getByRole("heading", { name: "Duty requests and leave", exact: true }),
+  ).toBeVisible();
   const log = page.getByRole("region", { name: "Shared submission log" });
   await expect(log).toHaveCount(0);
   expect(portalReads).toBe(0);
@@ -121,24 +232,36 @@ test("doctor access requires sign-in and keeps only this page's requests withdra
   await expect(page.getByRole("alert")).toContainText("Incorrect username or password.");
   expect(portalReads).toBe(0);
   await signInToPortal(page);
-  await expect(log.getByText("Doctor Chan")).toBeVisible();
+  await expect(page.getByLabel("Corp ID")).toBeEnabled();
+  await expect(page.getByText("Doctor Chan")).toHaveCount(0);
+  await page.getByLabel("Corp ID").fill("STAFF-01");
+  await expect(
+    page.getByRole("link", { name: "Sign in with your personal doctor account" }),
+  ).toHaveAttribute("href", "/leave/clinic");
+  await expect(page.getByRole("button", { name: "Continue" })).toHaveCount(0);
+  await confirmGuest(page, "LEE-01", "Doctor Lee");
+  for (const [locale, label] of [
+    ["繁體中文", "請假"],
+    ["简体中文", "请假"],
+    ["English", "Leave"],
+  ] as const) {
+    await page.getByRole("combobox").first().click();
+    await page.getByRole("option", { name: locale, exact: true }).click();
+    await expect(page.getByRole("tab", { name: label, exact: true })).toBeVisible();
+  }
+  await expect(page.getByLabel("Corp ID")).toHaveCount(0);
   await page.setViewportSize({ width: 1280, height: 720 });
-  const fields = ["Corp ID", "Target date", "Request category"].map((name) =>
+  const fields = ["Target date", "Request category"].map((name) =>
     page.getByLabel(name, { exact: true }),
   );
   const submit = page.getByRole("button", { name: "Submit request" });
   const row = await Promise.all([...fields, submit].map((control) => control.boundingBox()));
   const centerY = row.map((box) => (box ? box.y + box.height / 2 : 0));
   expect(centerY.every((y) => y > 0 && Math.abs(y - centerY[0]!) < 8)).toBe(true);
-  await expect(page.locator("main header")).toContainText("Up to 5 requests per month.");
+  await expect(page.getByRole("tabpanel")).toContainText("Up to 5 requests per month.");
   await captureScreenshot(page, testInfo, "call-request-desktop");
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(log.getByText(old.date)).toHaveCount(0);
-  await expect(log.getByText("No call")).toHaveCount(0);
-  await expect(log.getByRole("button", { name: "Withdraw" })).toHaveCount(0);
-
   const category = page.getByLabel("Request category");
-  await page.getByLabel("Corp ID").fill("UNKNOWN");
   await page.getByLabel("Target date").fill("2026-12-21");
   await category.click();
   for (const label of ["No duty", "No call", "No round", "Prefer call", "Prefer round"]) {
@@ -146,25 +269,15 @@ test("doctor access requires sign-in and keeps only this page's requests withdra
   }
   await expect(page.getByRole("option", { name: "Leave", exact: true })).toHaveCount(0);
   await page.getByRole("option", { name: "Prefer round", exact: true }).click();
-  await expect(submit).toBeDisabled();
-  await expect(page.getByRole("alert")).toContainText("Corp ID not found");
-  await expect(page.getByRole("link", { name: "register in Leave" })).toHaveAttribute(
-    "href",
-    "/leave/clinic",
-  );
-  await page.getByLabel("Corp ID").fill("LEE-01");
+  await expect(submit).toBeEnabled();
   await page.getByRole("button", { name: "Submit request" }).click();
   const personal = page.getByRole("region", { name: "Just submitted" });
   const latest = personal.getByRole("listitem").first();
-  await expect(log.getByText("Doctor Lee")).toBeVisible();
-  await expect(log).not.toContainText("LEE-01");
-  await expect(log).not.toContainText("2026-12-21");
-  await expect(log).not.toContainText("Prefer round");
-  await expect(log.getByRole("button", { name: "Withdraw" })).toHaveCount(0);
+  await expect(log).toHaveCount(0);
   await expect(latest.getByText("Doctor Lee")).toBeVisible();
   await expect(latest.getByText("2026-12-21")).toBeVisible();
   await expect(latest.getByText("Prefer round")).toBeVisible();
-  await expect(log.locator("time").first()).toHaveAttribute("datetime", submitTime);
+
   await expect(latest.getByRole("button", { name: "Withdraw" })).toBeEnabled();
   await captureScreenshot(page, testInfo, "call-request-public");
 
@@ -173,10 +286,11 @@ test("doctor access requires sign-in and keeps only this page's requests withdra
   const secondLog = secondTab.getByRole("region", { name: "Shared submission log" });
   await expect(secondLog).toHaveCount(0);
   await signInToPortal(secondTab);
-  await expect(secondLog.getByText("Doctor Lee")).toBeVisible();
-  await expect(secondLog.getByText("2026-12-21")).toHaveCount(0);
-  await expect(secondLog.getByText("Prefer round")).toHaveCount(0);
-  await expect(secondLog.getByRole("button", { name: "Withdraw" })).toHaveCount(0);
+  await expect(secondTab.getByLabel("Corp ID")).toBeEnabled();
+  await expect(secondTab.getByText("Doctor Lee")).toHaveCount(0);
+  await expect(secondTab.getByText("2026-12-21")).toHaveCount(0);
+  await expect(secondTab.getByText("Prefer round")).toHaveCount(0);
+  await expect(secondTab.getByRole("button", { name: "Withdraw" })).toHaveCount(0);
   const persisted = await page.evaluate(() =>
     JSON.stringify([...Object.values(localStorage), ...Object.values(sessionStorage)]),
   );
@@ -185,24 +299,34 @@ test("doctor access requires sign-in and keeps only this page's requests withdra
   expect(persisted).not.toContain(portalPassword);
   expect(persisted).not.toContain("2026-12-21");
   expect(persisted).not.toContain("LEE-01");
+  expect(persisted).not.toContain("guest@example.test");
   await secondTab.close();
 
   await page.getByLabel("Target date").fill("2026-12-27");
   await category.click();
   await page.getByRole("option", { name: "No duty", exact: true }).click();
+  await page.getByRole("tab", { name: "Leave" }).click();
+  await expect(page.getByRole("tab", { name: "Leave" })).toHaveAttribute("aria-selected", "true");
+  await expect(submit).not.toBeVisible();
+  await page.getByRole("tab", { name: "Duty requests" }).click();
+  await expect(latest.getByRole("button", { name: "Withdraw" })).toBeEnabled();
+  await expect(page.getByLabel("Target date")).toHaveValue("2026-12-27");
+  await expect(category).toContainText("No duty");
   await page.getByRole("button", { name: "Submit request" }).click();
   await expect(latest.getByText("2026-12-27")).toBeVisible();
   await latest.getByRole("button", { name: "Withdraw" }).click();
   await expect(personal.getByText("2026-12-27")).toHaveCount(0);
-  await expect(log.getByRole("listitem")).toHaveCount(2);
+  await expect(personal.getByRole("listitem")).toHaveCount(1);
 
   await page.reload();
   await expect(personal).toHaveCount(0);
   await expect(log).toHaveCount(0);
   await signInToPortal(page);
-  await expect(log.getByText("Doctor Lee")).toBeVisible();
-  await expect(log.getByText("2026-12-21")).toHaveCount(0);
-  await expect(log.getByRole("button", { name: "Withdraw" })).toHaveCount(0);
+  await expect(page.getByLabel("Corp ID")).toBeEnabled();
+  await expect(page.getByText("Doctor Lee")).toHaveCount(0);
+  await confirmGuest(page, "LEE-01", "Doctor Lee");
+  await expect(page.getByText("2026-12-21")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Withdraw" })).toHaveCount(0);
   expect(authRequests).toBe(0);
 });
 
@@ -211,6 +335,11 @@ for (const manager of [true, false]) {
     page,
     context,
   }, testInfo) => {
+    await page.route("**/api/hospital/appStatus", (route) =>
+      route.fulfill({
+        json: { installed: true, canManage: false, canManageDutyRequests: manager },
+      }),
+    );
     await page.route("**/api/hospital/permissions", (route) =>
       route.fulfill({ json: { ward: false, directory: false, leave: false } }),
     );
@@ -221,6 +350,7 @@ for (const manager of [true, false]) {
       email: "fixture@example.test",
       canManageCallRequests: manager,
       managedServices: true,
+      hospitalWorkflowsAvailable: true,
       isDeploymentOwner: false,
       ticketBoardEnabled: false,
       labs: [],
@@ -386,8 +516,8 @@ for (const manager of [true, false]) {
     await page.reload();
     await expect(page.getByRole("heading", { name: "Duty Requests", exact: true })).toBeVisible();
     await expect(sidebar).toBeVisible();
-    await expect(page.getByRole("button", { name: "Copy submission link" })).toHaveCount(0);
-    await page.getByRole("button", { name: "Generate doctor submission page" }).click();
+    await expect(page.getByRole("button", { name: "Copy guest link" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Create guest access" }).click();
     await page.getByRole("dialog").getByLabel("Username").fill(portalUsername);
     await page.getByRole("button", { name: "Generate page", exact: true }).click();
     await expect(page.getByRole("region", { name: "Doctor submission page" })).toContainText(
@@ -405,11 +535,11 @@ for (const manager of [true, false]) {
     await expect(page.getByText("Unlinked doctor")).toBeVisible();
     await captureScreenshot(page, testInfo, "call-request-management");
 
-    await page.getByRole("button", { name: "Copy submission link" }).click();
+    await page.getByRole("button", { name: "Copy guest link" }).click();
     await expect
       .poll(() => page.evaluate(() => navigator.clipboard.readText()))
       .toBe(new URL("/duty-requests/permanent-doctor-page", page.url()).href);
-    await page.getByText("Manage submission page", { exact: true }).click();
+    await page.getByText("Manage guest access", { exact: true }).click();
     await page.getByRole("button", { name: "Copy password" }).click();
     await expect
       .poll(() => page.evaluate(() => navigator.clipboard.readText()))
@@ -425,7 +555,7 @@ for (const manager of [true, false]) {
     await page.getByRole("button", { name: "Copy password" }).click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(replacement);
     expect(passwordReads).toBe(2);
-    await page.getByRole("button", { name: "Copy submission link" }).click();
+    await page.getByRole("button", { name: "Copy guest link" }).click();
     await expect
       .poll(() => page.evaluate(() => navigator.clipboard.readText()))
       .toBe(new URL("/duty-requests/permanent-doctor-page", page.url()).href);
@@ -455,7 +585,7 @@ for (const manager of [true, false]) {
     expect(await readFile(await monthExport.path(), "utf8")).toBe(
       "\uFEFFCorp ID,Name,Target date,Request category\r\nCHAN-01,Doctor Chan,2026-12-03,No call",
     );
-    await page.getByText("Manage submission page", { exact: true }).click();
+    await page.getByText("Manage guest access", { exact: true }).click();
     await page.getByLabel("Request month").fill("2031-02");
     const duplicates = page.locator("details.duty-duplicate");
     await expect(duplicates).toBeVisible();
@@ -496,6 +626,10 @@ test("a lost Duty reply retries the same operation and restores its only withdra
       return route.fulfill({ json: { sessionToken: "retry-session" } });
     if (path.endsWith("/doctor"))
       return route.fulfill({ json: { state: "registered", name: "Retry Doctor" } });
+    if (path.endsWith("/register"))
+      return route.fulfill({
+        json: { state: "registered", corpId: "RETRY-1", name: "Retry Doctor" },
+      });
     if (path.endsWith("/requests")) {
       const input = route.request().postDataJSON() as CallRequestInput;
       tries++;
@@ -532,7 +666,7 @@ test("a lost Duty reply retries the same operation and restores its only withdra
   });
   await page.goto("/duty-requests/retry");
   await signInToPortal(page);
-  await page.getByLabel("Corp ID", { exact: true }).fill("RETRY-1");
+  await confirmGuest(page, "RETRY-1", "Retry Doctor");
   await expect(page.getByText("Retry Doctor", { exact: true })).toBeVisible();
   await page.getByLabel("Target date").fill("2031-02-03");
   await page.getByLabel("Request category").click();
@@ -563,6 +697,7 @@ test("a submission page from another workspace is named and cannot be copied or 
     email: "fixture@example.test",
     canManageCallRequests: manager,
     managedServices: true,
+    hospitalWorkflowsAvailable: true,
     isDeploymentOwner: false,
     ticketBoardEnabled: false,
     labs: [],
@@ -643,6 +778,9 @@ test("a submission page from another workspace is named and cannot be copied or 
   );
 
   let credentials = 0;
+  await page.route("**/api/hospital/appStatus", (route) =>
+    route.fulfill({ json: { installed: true, canManage: false, canManageDutyRequests: manager } }),
+  );
   await page.route("**/api/hospital/permissions", (route) =>
     route.fulfill({ json: { ward: false, directory: false, leave: false } }),
   );
@@ -669,8 +807,8 @@ test("a submission page from another workspace is named and cannot be copied or 
   });
   await page.goto("/app/duty-requests");
   await expect(page.getByText(/belongs to Previous Clinic/)).toBeVisible();
-  await page.getByText("Manage submission page", { exact: true }).click();
-  for (const name of ["Copy submission link", "Copy password", "Change password"])
+  await page.getByText("Manage guest access", { exact: true }).click();
+  for (const name of ["Copy guest link", "Copy password", "Change password"])
     await expect(page.getByRole("button", { name, exact: true })).toBeDisabled();
   expect(credentials).toBe(0);
   await captureScreenshot(page, testInfo, "duty-portal-workspace");
@@ -686,6 +824,8 @@ test("a name changed after doctor lookup must be reviewed before the request is 
     if (path.endsWith("/sign-in"))
       return route.fulfill({ json: { sessionToken: "rename-session" } });
     if (path.endsWith("/doctor")) return route.fulfill({ json: { state: "registered", name } });
+    if (path.endsWith("/register"))
+      return route.fulfill({ json: { state: "registered", corpId: "RENAME-1", name } });
     if (path.endsWith("/requests")) {
       const body = route.request().postDataJSON() as CallRequestInput;
       submissions.push(body);
@@ -717,7 +857,7 @@ test("a name changed after doctor lookup must be reviewed before the request is 
   });
   await page.goto("/duty-requests/renamed");
   await signInToPortal(page);
-  await page.getByLabel("Corp ID", { exact: true }).fill("RENAME-1");
+  await confirmGuest(page, "RENAME-1", "Before Doctor");
   await expect(page.getByText("Before Doctor", { exact: true })).toBeVisible();
   await page.getByLabel("Target date").fill("2031-02-03");
   await page.getByLabel("Request category").click();
@@ -759,6 +899,7 @@ test("two manager confirmations cannot silently exclude both matching submission
       email: "fixture@example.test",
       canManageCallRequests: manager,
       managedServices: true,
+      hospitalWorkflowsAvailable: true,
       isDeploymentOwner: false,
       ticketBoardEnabled: false,
       labs: [],
@@ -838,6 +979,11 @@ test("two manager confirmations cannot silently exclude both matching submission
       },
     );
 
+    await page.route("**/api/hospital/appStatus", (route) =>
+      route.fulfill({
+        json: { installed: true, canManage: false, canManageDutyRequests: manager },
+      }),
+    );
     await page.route("**/api/hospital/permissions", (route) =>
       route.fulfill({ json: { ward: false, directory: false, leave: false } }),
     );

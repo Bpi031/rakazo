@@ -32,6 +32,7 @@ import { cliModelRuntime } from "../../cli-models/runtime.js";
 import { reconcileCloudAgents } from "../../cloud-agents/cloud-agent-service.js";
 import { createIdleComputerSweeper } from "../../computers/computer-idle.js";
 import { reconcileComputerUpdates } from "../../computers/computer-update.js";
+import { ContactListConnector } from "../../contact-list/contact-connector.js";
 import { createConnectorStack } from "../../integrations/connector-registry.js";
 import type { RemoteConnectorDependencies } from "../../integrations/installed-connectors.js";
 import { InstalledConnectorProvider } from "../../integrations/installed-connectors.js";
@@ -87,6 +88,7 @@ import { createJobReconciler } from "../wakeups/job-reconciler.js";
  * the worker passes `runRuntimeEnvFromProcess`.
  */
 export interface RunRuntimeEnv extends PipedreamEnvironmentValues {
+  hospitalWorkflowsEnabled?: boolean;
   dataDir: string;
   composioApiKey: string | undefined;
   cursorApiKey: string | undefined;
@@ -121,6 +123,7 @@ export function runRuntimeEnvFromProcess(source: NodeJS.ProcessEnv): RunRuntimeE
   const deploymentModel = resolveDeploymentModel(source);
   return {
     dataDir: source.DATA_DIR ?? "./data",
+    hospitalWorkflowsEnabled: source.HOSPITAL_WORKFLOWS_ENABLED === "true",
     encryptionKey: resolveEncryptionKey(source),
     composioApiKey: source.COMPOSIO_API_KEY,
     cursorApiKey: source.CURSOR_API_KEY,
@@ -165,6 +168,7 @@ export function createConnectorRuntime(
   env: RunRuntimeEnv,
   deps: {
     prisma: PrismaClient;
+    artifacts: ArtifactStore;
     secrets: SecretStore;
     events: ThreadEvents;
     jobs: SecretCleanupDeps["jobs"];
@@ -212,6 +216,9 @@ export function createConnectorRuntime(
     pipedream,
   });
   const stack = createConnectorStack(composio, [
+    ...(env.hospitalWorkflowsEnabled
+      ? [new ContactListConnector(prisma, env.encryptionKey, deps.artifacts)]
+      : []),
     installed,
     ...integrationSettings
       .providers()

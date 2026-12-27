@@ -277,6 +277,29 @@ describe("Leave decisions", () => {
     expect(result.get("2")).toEqual([]);
     expect(result.get("3")?.join()).toContain("Junior A limit 1");
   });
+  it("uses each day's roster month, counting blanks and excluding both Out codes from specialty headcount", () => {
+    const doctors = ["a", "b", "c", "d", "e"].map((id) => staff(id, { specialty: "Cardiology" }));
+    const period = { start: "2027-03-31", end: "2027-04-01" };
+    const requests = [
+      request("approved", "a", { ...period, status: "approved" }),
+      request("next", "b", period),
+    ];
+    const months = {
+      "2027-03": {
+        a: { participation: "" },
+        c: { participation: "In" },
+        e: { participation: "Out2" },
+      },
+      "2027-04": { d: { participation: "Out1" }, e: { participation: "Out2" } },
+    } as const;
+    const expected = ["2027-04-01 / Junior Cardiology limit 1"];
+    expect(checkLeaveRequests(doctors, requests, defaultLeaveSettings, months).get("next")).toEqual(
+      expected,
+    );
+    expect(
+      checkLeaveDecisions(doctors, requests, defaultLeaveSettings, undefined, months).get("next"),
+    ).toEqual(expected);
+  });
   it("reserves the old dates of pending amendments for other staff", () => {
     const r = request("1", "a", { status: "approved" });
     r.versions.push(version({ version: 2, start: "2026-12-10", end: "2026-12-10" }));

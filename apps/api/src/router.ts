@@ -48,6 +48,7 @@ import type { CreditCode } from "./billing/credit-codes.js";
 import { apiKeysRoutes } from "./bot-access/api-key-routes.js";
 import type { CallRequestService } from "./call-requests.js";
 import type { VoiceDeps } from "./calls/voice.js";
+import type { WorkbookAccessRecorder } from "./content/artifacts.js";
 import type { AppEnv } from "./env.js";
 import { meetingCalendarRoutes } from "./meetings/calendar/calendar-routes.js";
 import type { createMeetingAnswers } from "./meetings/meeting-answers.js";
@@ -141,6 +142,7 @@ export interface RouterDeps {
   pluginRepoFetcher?: PluginRepoFetcher;
   pluginMarketplaceRead?: PluginTextReader;
   artifacts: ArtifactStore;
+  recordWorkbookAccess?: WorkbookAccessRecorder;
   dataDir: string;
   messagingInstallations?: MessagingInstallations;
   /** Sends replies to the chat apps people message from; absent without one. */

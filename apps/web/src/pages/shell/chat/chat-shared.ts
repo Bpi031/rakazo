@@ -6,6 +6,8 @@ export type PendingAttachment = {
   id: string;
   threadKey: string;
   file: File;
+  shareWorkbookWithBot?: boolean;
+  uploadId?: string;
   previewUrl?: string;
 };
 

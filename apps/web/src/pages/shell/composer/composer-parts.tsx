@@ -1,5 +1,6 @@
 import { useLingui } from "@lingui/react/macro";
 import type { AgentSkillCatalogEntry } from "@rakazo/contracts";
+import { isXlsxAttachment } from "@rakazo/contracts";
 import type { ComposerMention, SLASH_ACTIONS, SlashActionId } from "@rakazo/core";
 import { mentionChipKey, truncateSlashDescription } from "@rakazo/core";
 import { Button } from "@rakazo/ui-web";
@@ -13,42 +14,72 @@ import { HoldToTalkControls } from "./hold-to-talk";
 /** The files waiting to go with the next message, each with its remove button. */
 export function PendingAttachmentChips({
   attachments,
+  onEdit,
   onRemove,
+  onShareWorkbook,
+  sending,
 }: {
   attachments: PendingAttachment[];
+  onEdit: () => void;
   onRemove: (attachment: PendingAttachment) => void;
+  onShareWorkbook?: (attachment: PendingAttachment, share: boolean) => void;
+  sending?: boolean;
 }) {
   const { t } = useLingui();
   if (!attachments.length) return null;
   return (
     <div className="mb-3 flex flex-wrap gap-2">
-      {attachments.map((attachment) => (
-        <div
-          key={attachment.id}
-          className="flex items-center gap-2 rounded-full border border-border bg-muted px-3 py-1.5 text-body-sm text-foreground/75"
-        >
-          {attachment.previewUrl ? (
-            <img
-              src={attachment.previewUrl}
-              alt={attachment.file.name}
-              className="h-8 w-8 rounded object-cover"
-            />
-          ) : (
-            <Paperclip size={14} strokeWidth={1.8} />
-          )}
-          <span className="max-w-[180px] truncate" dir="auto">
-            {attachment.file.name}
-          </span>
-          <button
-            type="button"
-            aria-label={t`Remove ${attachment.file.name}`}
-            onClick={() => onRemove(attachment)}
-            className="text-muted-foreground hover:text-foreground"
+      {attachments.map((attachment) => {
+        const { file } = attachment;
+        const share = isXlsxAttachment(file.name, file.type) && onShareWorkbook;
+        return (
+          <div
+            key={attachment.id}
+            className={`flex items-center gap-2 border border-border bg-muted px-3 py-1.5 text-body-sm text-foreground/75 ${share ? "max-w-full flex-wrap rounded-xl" : "rounded-full"}`}
           >
-            <X size={13} strokeWidth={2} />
-          </button>
-        </div>
-      ))}
+            {attachment.previewUrl ? (
+              <img
+                src={attachment.previewUrl}
+                alt={attachment.file.name}
+                className="h-8 w-8 rounded object-cover"
+              />
+            ) : (
+              <Paperclip size={14} strokeWidth={1.8} />
+            )}
+            <span className="max-w-[180px] truncate" dir="auto">
+              {attachment.file.name}
+            </span>
+            <button
+              type="button"
+              aria-label={t`Remove ${attachment.file.name}`}
+              onClick={() => {
+                onEdit();
+                onRemove(attachment);
+              }}
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <X size={13} strokeWidth={2} />
+            </button>
+            {share && (
+              <div className="basis-full">
+                {!attachment.shareWorkbookWithBot && <p>{t`Contact List only by default.`}</p>}
+                <label className="flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={attachment.shareWorkbookWithBot === true}
+                    disabled={sending}
+                    onChange={(event) => {
+                      onEdit();
+                      share(attachment, event.currentTarget.checked);
+                    }}
+                  />
+                  {t`Allow the bot to read this entire workbook`}
+                </label>
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

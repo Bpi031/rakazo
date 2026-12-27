@@ -1,3 +1,4 @@
+import { Trans } from "@lingui/react/macro";
 import type { LeaveSettings } from "@rakazo/contracts";
 import { leaveCategoryCodes, leaveSettingsSchema, leaveTypeLabel } from "@rakazo/contracts";
 import {
@@ -288,8 +289,12 @@ export function Policy({
           limit.
         </p>
         <p>
-          Each specialty may have up to half of its junior or senior staff away, rounded down with a
-          minimum of one. Personal caps count the full period against its starting month.
+          <Trans>
+            The daily specialty limit is half the junior or senior headcount for that month, rounded
+            down to at least one. Out1 and Out2 are excluded from the headcount. Blank participation
+            counts as In. Doctors without a specialty are excluded from this check. Personal caps
+            use the starting month.
+          </Trans>
         </p>
         <p>
           Contiguous leave covering a weekend needs a full Friday or Monday, except maternity leave.

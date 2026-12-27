@@ -38,7 +38,7 @@ async function mockWardAccount(actor: Page, userId: string, dutyRequests = false
     email: `${userId}@example.test`,
     managedServices: true,
     billingEnabled: false,
-    canManageCallRequests: dutyRequests,
+    hospitalWorkflowsAvailable: true,
     ticketBoardEnabled: false,
     labs: [],
     labsAvailable: [],
@@ -79,6 +79,11 @@ async function mockWardAccount(actor: Page, userId: string, dutyRequests = false
     botSections: [],
   };
   await actor.route("**/api/monitoring/config", (route) => route.fulfill({ json: {} }));
+  await actor.route("**/api/hospital/appStatus", (route) =>
+    route.fulfill({
+      json: { installed: true, canManage: false, canManageDutyRequests: dutyRequests },
+    }),
+  );
   await actor.route("**/api/auth/**", (route) =>
     route.fulfill({
       json: route.request().url().includes("get-session")
@@ -169,6 +174,7 @@ test("Ward Assignment checks names, preserves leave cells and sends both reviewe
     await mockWardAccount(actor, userId);
     await actor.route("**/api/hospital/**", (route) => {
       const request = route.request();
+      if (request.url().endsWith("/appStatus")) return route.fallback();
       const input = request.postDataJSON();
       if (request.url().endsWith("/permissions"))
         return route.fulfill({ json: { ward: true, directory: actor !== page, leave: false } });
@@ -557,6 +563,7 @@ async function mockNames(page: Page, doctors = names) {
   await mockWardAccount(page, "secretary");
   await page.route("**/api/hospital/**", (route) => {
     const url = route.request().url();
+    if (url.endsWith("/appStatus")) return route.fallback();
     if (url.endsWith("/permissions"))
       return route.fulfill({ json: { ward: true, directory: false, leave: false } });
     if (url.endsWith("/ward"))
@@ -580,6 +587,7 @@ test("the four hospital tools stay in the same Bot workspace and browser history
   await mockWardAccount(page, "manager", true);
   await page.route("**/api/hospital/**", (route) => {
     const action = new URL(route.request().url()).pathname.split("/").at(-1);
+    if (action === "appStatus") return route.fallback();
     const spaceId = "ward-space";
     const fixtures: Record<string, unknown> = {
       permissions: {

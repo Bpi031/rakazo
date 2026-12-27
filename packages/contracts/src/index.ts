@@ -50,6 +50,7 @@ export * from "./clients/server-updates.js";
 export * from "./computers/computer.js";
 export * from "./computers/computer-command.js";
 export * from "./computers/terminal.js";
+export * from "./doctor-account.js";
 export * from "./experiments.js";
 export * from "./hospital.js";
 export * from "./hospital-leave-rules.js";

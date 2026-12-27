@@ -29,6 +29,7 @@ import { CalendarView } from "./CalendarView";
 import { hasEffectiveLeaveInMonth } from "./calendar";
 import { ApprovedLeaveCalendar } from "./PlannedLeave";
 import { Policy, useRuleDraft } from "./Policy";
+import { pendingLeaveDuplicates } from "./pending-duplicates";
 import { currentMonth, describeLeave, Failure, RequestForm, RequestRow } from "./Requests";
 import type { RequestEditorDraft } from "./request-editor";
 
@@ -107,6 +108,7 @@ function ReviewList({
   const editingRequest =
     editing && editing !== "new" ? requests.find((request) => request.id === editing) : undefined;
   const lookup = useMemo(() => new Map(doctors.map((doctor) => [doctor.id, doctor])), [doctors]);
+  const duplicates = useMemo(() => pendingLeaveDuplicates(requests), [requests]);
   const rows = requests
     .filter((request) => {
       const doctor = lookup.get(request.doctorId);
@@ -220,6 +222,7 @@ function ReviewList({
             key={request.id}
             request={request}
             doctor={lookup.get(request.doctorId)}
+            possibleDuplicate={duplicates.has(request.id)}
             canReview
             canVerify={data.canEdit}
             editLabel={memory.drafts.has(draftKey(request.id)) ? "Resume amendment" : "Amend"}
