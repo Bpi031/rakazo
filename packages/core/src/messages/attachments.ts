@@ -269,7 +269,7 @@ function blockHistoryText(block: MessageBlock): string {
   if (block.kind === "steps") return toolStepsHistoryText(block.steps);
   if (block.kind === "chart") return `[chart: ${block.name}]`;
   if (block.kind === "agent_report")
-    return `[agent analysis: ${block.report.title}; file ${block.evidence.reportPath}; SHA-256 ${block.evidence.reportSha256}] ${block.report.summary ?? ""}`;
+    return `[agent analysis: ${block.report.title}; published ${block.evidence.publishedAt}; file ${block.evidence.reportPath}; SHA-256 ${block.evidence.reportSha256}] ${block.report.summary ?? ""}`;
   if (block.kind === "policy_review")
     return `[soft-rule draft review: ${block.reviewId}; not approval]`;
   if (block.kind === "policy_approval")

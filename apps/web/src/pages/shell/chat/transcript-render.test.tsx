@@ -15,14 +15,17 @@ vi.mock("./message-view", async () => {
   return {
     MessageView: memo(function MessageView({
       message,
+      hasPolicyHistory,
       separateAnswers,
     }: {
       message: { id: string };
+      hasPolicyHistory?: boolean;
       separateAnswers?: ReadonlySet<MessageBlock>;
     }) {
       messageRenders.set(message.id, (messageRenders.get(message.id) ?? 0) + 1);
       return createElement("div", {
         "data-testid": `message-${message.id}`,
+        "data-policy-history": hasPolicyHistory || undefined,
         "data-separate-answer": separateAnswers ? "linked" : undefined,
       });
     }),
@@ -68,6 +71,20 @@ function message(id: string, text: string): ThreadMessage {
     blocks: [{ kind: "text", text }],
   };
 }
+
+it("only shares the roster display hint with the reviewing bot in this direct chat", () => {
+  const review = message("review", "");
+  const follow = message("follow", "Later");
+  const peer = { ...message("peer", "Other bot"), botId: "other" };
+  for (const botId of ["bot", "other"]) {
+    const card: MessageBlock = { kind: "policy_approval", botId, reviewId: "a".repeat(64) };
+    act(() => root.render(<Host messages={[{ ...review, blocks: [card] }, follow, peer]} />));
+    const hint = (id: string) =>
+      container.querySelector(`[data-testid="message-${id}"]`)?.hasAttribute("data-policy-history");
+    expect(hint("follow")).toBe(botId === "bot");
+    expect(hint("peer")).toBe(false);
+  }
+});
 
 function Host({ messages }: { messages: ThreadMessage[] }) {
   const scrollRef = useRef<HTMLDivElement>(null);

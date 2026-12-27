@@ -47,6 +47,19 @@ it("renders exact reported steps, unknown counters and safe text without actions
     ),
   );
   expect(host.querySelector('[data-testid="token-counter-scope"]')?.textContent).toBe("This turn");
+  await act(async () =>
+    root.render(
+      <AgentStatusPanel
+        value={{ ...value, explanation: "Checking `Round`." }}
+        live={false}
+        rosterReply
+      />,
+    ),
+  );
+  expect(host.querySelector("summary")?.textContent).not.toContain("110 tokens");
+  expect(host.querySelector("details")?.textContent).toContain("110");
+  expect(host.querySelector(".rk-chat-markdown")?.textContent).toBe("Checking Round.");
+  expect(host.querySelector("code")).toBeNull();
   await act(async () => root.unmount());
   host.remove();
 });

@@ -101,10 +101,14 @@ export function PolicyReviewCard({ botId, reviewId }: { botId: string; reviewId:
               {review.review.afterCnl}
             </pre>
             <p className="mt-2 break-all text-label">Review digest: {review.digest}</p>
+            {review.applied && (
+              <p className="mt-2 break-all text-label">{review.applied.policyPath}</p>
+            )}
           </details>
           {review.applied ? (
-            <p role="status" className="break-all text-body">
-              {review.applied.policyPath}. No solve started; no policy approval granted.
+            <p role="status" className="break-words text-body">
+              <bdi>{review.applied.policyPath.split("/").at(-1)}</bdi>. No solve started; no policy
+              approval granted.
             </p>
           ) : (
             <>

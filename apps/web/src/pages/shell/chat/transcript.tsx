@@ -211,6 +211,23 @@ export const Transcript = memo(function Transcript({
       expanded.has(markerId) ? expanded : new Set(expanded).add(markerId),
     );
   }, [scrollRequest, transcript]);
+  // Only a matching policy card in this direct chat can inform other legacy replies.
+  const reviewedBotId = useMemo(() => {
+    if (!("botId" in artifactTarget)) return;
+    const { botId } = artifactTarget;
+    return transcript.messages.some(
+      (item) =>
+        item.role === "bot" &&
+        (!item.botId || item.botId === botId) &&
+        item.blocks.some(
+          (block) =>
+            (block.kind === "policy_review" || block.kind === "policy_approval") &&
+            block.botId === botId,
+        ),
+    )
+      ? botId
+      : undefined;
+  }, [transcript.messages, artifactTarget]);
   const messages = useMemo(
     () => expandPeerReplies(transcript, expandedPeerMarkers),
     [transcript, expandedPeerMarkers],
@@ -803,6 +820,9 @@ export const Transcript = memo(function Transcript({
                         }
                         memberName={memberName}
                         peerBot={peerBot}
+                        hasPolicyHistory={
+                          !!reviewedBotId && (!message.botId || message.botId === reviewedBotId)
+                        }
                         replyParent={
                           message.replyToMessageId
                             ? messageById.get(message.replyToMessageId)

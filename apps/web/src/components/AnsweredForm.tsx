@@ -14,10 +14,12 @@ export function answeredFields(form: QuestionForm, answer: string) {
 }
 export function AnsweredForm({
   question,
+  rosterReply,
   form,
   answer,
 }: {
   question: string;
+  rosterReply?: boolean;
   form: QuestionForm;
   answer: string;
 }) {
@@ -28,7 +30,7 @@ export function AnsweredForm({
       className="w-full min-w-0 max-w-3xl space-y-3 rounded-lg border border-border p-4"
     >
       <div className="min-w-0 text-body leading-relaxed">
-        <QuestionFormPrompt question={question} />
+        <QuestionFormPrompt rosterReply={rosterReply} question={question} />
       </div>
       {fields ? (
         <dl className="divide-y divide-border/60 border-t border-border/60 text-body">

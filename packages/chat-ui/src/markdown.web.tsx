@@ -677,17 +677,27 @@ const VerbatimContext = createContext(false);
 const workspaceFile =
   /^(?:(?:\.\/)?(?:workspace|rost-reviewed-jobs)\/|\/home\/rakazo\/)(?:[^/\r\n]+\/)*([^/\r\n]+\.[a-zA-Z0-9]{1,12})(?::\d+(?::\d+)?)?$/u;
 
-function RosterFileReference({ path, filename }: { path: string; filename: string }) {
+function rosterReferenceLabel(value: string) {
+  // Only fold a whole digest or a single file, never a comparison or command.
+  const digest = /^((?:[a-z0-9_-]{0,40}sha-?256|digest|checksum)\s*[:=]\s*)?([a-f0-9]{64})$/i.exec(
+    value,
+  );
+  if (digest?.[2]) return `${digest[1] ?? ""}${digest[2].slice(0, 8)}\u2026${value.slice(-4)}`;
+  if (/\s(?:--?|(?:\.\/)?workspace\/|\/home\/rakazo\/)|[|;<>]/.test(value)) return;
+  return workspaceFile.exec(value)?.[1];
+}
+
+function RosterReference({ value, label }: { value: string; label: string }) {
   const [expanded, setExpanded] = useState(false);
   return (
     <button
       type="button"
       className="rk-roster-source"
-      title={path}
+      title={value}
       aria-expanded={expanded}
       onClick={() => setExpanded(!expanded)}
     >
-      {expanded ? path : filename}
+      {expanded ? value : label}
     </button>
   );
 }
@@ -706,12 +716,9 @@ const components: Components = {
     if (!rosterReply || verbatim || typeof children !== "string") {
       return <code {...props}>{children}</code>;
     }
-    // Never fold an entire comparison or command into just its last filename.
-    const filename = /\s(?:--?|(?:\.\/)?workspace\/|\/home\/rakazo\/)|[|;<>]/.test(children)
-      ? undefined
-      : workspaceFile.exec(children)?.[1];
-    return filename ? (
-      <RosterFileReference key={children} path={children} filename={filename} />
+    const label = rosterReferenceLabel(children);
+    return label ? (
+      <RosterReference key={children} value={children} label={label} />
     ) : (
       <bdi>{children}</bdi>
     );

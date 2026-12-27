@@ -35,6 +35,12 @@ export function questionFormMarkdown(question: string): string {
 }
 
 /** Agent-authored context only. Form labels, options and answers remain literal. */
-export function QuestionFormPrompt({ question }: { question: string }) {
-  return <ChatMarkdown>{questionFormMarkdown(question)}</ChatMarkdown>;
+export function QuestionFormPrompt({
+  question,
+  rosterReply,
+}: {
+  question: string;
+  rosterReply?: boolean;
+}) {
+  return <ChatMarkdown rosterReply={rosterReply}>{questionFormMarkdown(question)}</ChatMarkdown>;
 }

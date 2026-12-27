@@ -12,7 +12,15 @@ const activityNames = {
 const number = (value: number | null | undefined) =>
   value == null ? "Unavailable" : value.toLocaleString("en-US");
 
-export function AgentStatusPanel({ value, live }: { value: AgentStatusFields; live: boolean }) {
+export function AgentStatusPanel({
+  value,
+  live,
+  rosterReply,
+}: {
+  value: AgentStatusFields;
+  live: boolean;
+  rosterReply?: boolean;
+}) {
   const completed = value.plan?.filter((step) => step.status === "completed").length ?? 0;
   return (
     <details
@@ -23,12 +31,12 @@ export function AgentStatusPanel({ value, live }: { value: AgentStatusFields; li
     >
       <summary className="cursor-pointer select-none text-muted-foreground">
         Agent status
-        {value.plan?.length ? (
+        {value.plan?.length && (!rosterReply || value.plan.length > 1) ? (
           <span className="ml-2 text-label">
             {completed}/{value.plan.length} steps
           </span>
         ) : null}
-        {value.usage?.totalTokens != null ? (
+        {!rosterReply && value.usage?.totalTokens != null ? (
           <span className="ml-2 text-label">{number(value.usage.totalTokens)} tokens</span>
         ) : null}
       </summary>
@@ -75,7 +83,7 @@ export function AgentStatusPanel({ value, live }: { value: AgentStatusFields; li
         ) : null}
         {value.explanation ? (
           <div className="min-w-0 text-muted-foreground">
-            <ChatMarkdown>{value.explanation}</ChatMarkdown>
+            <ChatMarkdown rosterReply={rosterReply}>{value.explanation}</ChatMarkdown>
           </div>
         ) : null}
         {value.activity ? (

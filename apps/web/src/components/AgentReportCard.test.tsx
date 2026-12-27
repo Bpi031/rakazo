@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { AgentReportBlock } from "@rakazo/contracts";
+import { blocksToAgentHistoryText } from "@rakazo/core";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
@@ -49,11 +50,13 @@ const block = AgentReportBlock.parse({
     authority: "agent_analysis",
   },
 });
-async function render(onCompose = vi.fn()) {
+async function render(onCompose = vi.fn(), rosterReply = false) {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  await act(async () => root.render(<AgentReportCard block={block} onCompose={onCompose} />));
+  await act(async () =>
+    root.render(<AgentReportCard block={block} rosterReply={rosterReply} onCompose={onCompose} />),
+  );
   return onCompose;
 }
 it("renders useful widgets and source evidence with null distinct from zero", async () => {
@@ -100,6 +103,27 @@ it("prepares a source-bound editable request rather than a solve or approval", a
   );
   expect(reportRequest(block, "why")).toContain("why");
 });
+it("keeps roster follow-ups readable while retaining the exact report in history", async () => {
+  const onCompose = await render(vi.fn(), true);
+  expect(host.querySelector(".rk-chat-markdown code")).toBeNull();
+  expect(host.querySelector("details")?.textContent).toContain(block.evidence.reportSha256);
+  expect(host.querySelector('[aria-label="Next page"]')).toBeNull();
+  const history = blocksToAgentHistoryText([block]);
+  expect(history).toContain(block.evidence.reportSha256);
+  expect(history).toContain(block.evidence.publishedAt);
+  const select = host.querySelectorAll<HTMLButtonElement>("tbody button")[2]!;
+  await act(async () => select.click());
+  const ask = host.querySelector<HTMLButtonElement>('[aria-label="Selected row"] button')!;
+  await act(async () => ask.click());
+  const request = onCompose.mock.calls[0]![0];
+  expect(request).toContain(block.report.title);
+  expect(request).toContain("Doctor: Example Missing");
+  expect(request).toContain("Weekend calls: Unavailable");
+  expect(request).not.toContain(block.evidence.reportSha256);
+  expect(request).not.toContain('"count":');
+  expect(request).toContain("does not approve");
+});
+
 it("renders untrusted labels as text, never executable HTML", async () => {
   host = document.createElement("div");
   document.body.append(host);
@@ -114,25 +138,30 @@ it("renders untrusted labels as text, never executable HTML", async () => {
   expect(host.querySelector("img")).toBeNull();
   expect(host.textContent).toContain("<img src=x onerror=bad()>");
 });
-it("paginates without creating hundreds of DOM rows and shows empty search explicitly", async () => {
-  const value = structuredClone(block);
-  const table = value.report.sections[1];
-  if (table?.kind !== "table") throw new Error("fixture");
-  table.rows = Array.from({ length: 30 }, (_, i) => ({ name: `Example ${i}`, count: i }));
-  host = document.createElement("div");
-  document.body.append(host);
-  root = createRoot(host);
-  await act(async () => root.render(<AgentReportCard block={value} />));
-  expect(host.querySelectorAll("tbody tr")).toHaveLength(25);
-  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')!.click());
-  expect(host.querySelectorAll("tbody tr")).toHaveLength(5);
-  expect(host.textContent).not.toContain("Ask about this row");
-  const input = host.querySelector<HTMLInputElement>('input[type="search"]')!;
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-  await act(async () => {
-    setter.call(input, "no match");
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  expect(host.querySelectorAll("tbody tr")).toHaveLength(0);
-  expect(host.textContent).toContain("No matching rows");
-});
+it.each([false, true])(
+  "paginates and shows empty search explicitly (roster: %s)",
+  async (rosterReply) => {
+    const value = structuredClone(block);
+    const table = value.report.sections[1];
+    if (table?.kind !== "table") throw new Error("fixture");
+    table.rows = Array.from({ length: 30 }, (_, i) => ({ name: `Example ${i}`, count: i }));
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root.render(<AgentReportCard rosterReply={rosterReply} block={value} />));
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(25);
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')!.click(),
+    );
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(5);
+    expect(host.textContent).not.toContain("Ask about this row");
+    const input = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(input, "no match");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(0);
+    expect(host.textContent).toContain("No matching rows");
+  },
+);

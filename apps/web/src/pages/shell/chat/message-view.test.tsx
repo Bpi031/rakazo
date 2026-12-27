@@ -51,6 +51,42 @@ type PeerBot = ComponentProps<typeof MessageView>["peerBot"];
 const missingBot: PeerBot = () => undefined;
 const existingBot: PeerBot = () => ({ color: "orange" });
 
+it("uses previous policy cards as a display hint only for bots without profiles", () => {
+  const blocks = [{ kind: "text" as const, text: "Check `Round`." }];
+  renderView("bot", blocks, { hasPolicyHistory: true });
+  expect(container.querySelector("code")).toBeNull();
+  renderView("bot", blocks, {
+    hasPolicyHistory: true,
+    peerBot: () => ({ color: "orange", profile: "general" }),
+  });
+  expect(container.querySelector("code")?.textContent).toBe("Round");
+});
+
+it("uses roster prose for questions but preserves approval text verbatim", () => {
+  const text = "Use `Round` in `workspace/jan/draft.rost`?";
+  const question = { kind: "ask" as const, status: "pending" as const, text };
+  const props = { peerBot: () => ({ color: "orange", profile: "roster" as const }) };
+  renderView("bot", [question], props);
+  expect(container.textContent).toContain("Use Round in draft.rost?");
+  expect(container.querySelector("code")).toBeNull();
+  renderView("bot", [{ ...question, approvalEffectId: "effect-1" }], props);
+  expect(container.textContent).toContain("workspace/jan/draft.rost");
+  expect(container.querySelector("code")?.textContent).toBe("Round");
+});
+
+it("folds only whole inline checksums and preserves their exact values on demand", () => {
+  const digest = "ab".repeat(32);
+  const value = `workbook_sha256: ${digest}`;
+  renderView("bot", [{ kind: "text", text: `Checked \`${value}\`\n\n\`\`\`\n${digest}\n\`\`\`` }], {
+    hasPolicyHistory: true,
+  });
+  const source = container.querySelector<HTMLButtonElement>("p button[aria-expanded]");
+  expect(source?.textContent).not.toContain(digest);
+  expect(container.querySelector("pre code")?.textContent?.trim()).toBe(digest);
+  act(() => source?.click());
+  expect(source?.textContent).toBe(value);
+});
+
 it("keeps roster explanations readable and reveals the exact source on request", () => {
   const path = "workspace/jan2027/revisions/month.rost:909";
   const text = `**Minimum**: \`>= 1\` \`Cardiac\` doctor on \`Round\` (\`${path}\`).`;

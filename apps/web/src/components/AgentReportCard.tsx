@@ -12,7 +12,14 @@ import { useMemo, useState } from "react";
 import "../pages/workspace-motion.css";
 
 type Table = Extract<AgentReport["sections"][number], { kind: "table" }>;
-export function reportRequest(block: AgentReportMessage, request: string) {
+export function reportRequest(block: AgentReportMessage, request: string, rosterReply = false) {
+  if (rosterReply) {
+    const published = new Date(block.evidence.publishedAt).toLocaleString(undefined, {
+      dateStyle: "medium",
+      timeStyle: "long",
+    });
+    return `Regarding "${block.report.title}" (${published}):\n${request}\n\nPlease review only. This does not approve a policy or authorize a run.`;
+  }
   return `Regarding "${block.report.title}" (report SHA-256 ${block.evidence.reportSha256}):\n${request}\n\nReview this request first. This card selection is not policy approval or additional solve allowance.`;
 }
 export function orderedReportRows(table: Table, query: string, key?: string, descending = false) {
@@ -40,9 +47,11 @@ export function orderedReportRows(table: Table, query: string, key?: string, des
 }
 function ReportTable({
   table,
+  rosterReply,
   onRequest,
 }: {
   table: Table;
+  rosterReply?: boolean;
   onRequest?: (request: string) => void;
 }) {
   const [query, setQuery] = useState("");
@@ -56,6 +65,14 @@ function ReportTable({
   const pages = Math.max(1, Math.ceil(rows.length / 25));
   const current = Math.min(page, pages - 1);
   const display = (value: unknown) => (value === null ? "Unavailable" : String(value));
+  function rowRequest(index: number) {
+    const row = table.rows[index]!;
+    if (!rosterReply) return `${table.rowQuestion}\nSelected row: ${JSON.stringify(row)}`;
+    const lines = table.columns.map(({ key, label }) =>
+      `> ${label}: ${display(row[key])}`.replace(/\r?\n|\r/g, "\n> "),
+    );
+    return `${table.rowQuestion}\n\n${table.title}:\n${lines.join("\n")}`;
+  }
   return (
     <section
       className="w-full min-w-0 max-w-full border-t border-border pt-3"
@@ -169,11 +186,7 @@ function ReportTable({
           <button
             type="button"
             className="mt-3 inline-flex items-center gap-2 text-body underline"
-            onClick={() =>
-              onRequest(
-                `${table.rowQuestion}\nSelected row: ${JSON.stringify(table.rows[expanded])}`,
-              )
-            }
+            onClick={() => onRequest(rowRequest(expanded))}
           >
             <MessageSquare size={14} />
             Ask about this row
@@ -185,51 +198,55 @@ function ReportTable({
           No matching rows.
         </p>
       )}
-      <div className="mt-2 flex items-center justify-between text-label text-muted-foreground">
-        <span>{rows.length} rows</span>
-        <span className="inline-flex items-center gap-2">
-          <button
-            type="button"
-            title="Previous page"
-            aria-label="Previous page"
-            disabled={current === 0}
-            onClick={() => {
-              setPage(current - 1);
-              setExpanded(null);
-            }}
-            className="p-1 disabled:opacity-30"
-          >
-            <ChevronLeft size={16} />
-          </button>
-          {current + 1} / {pages}
-          <button
-            type="button"
-            title="Next page"
-            aria-label="Next page"
-            disabled={current + 1 >= pages}
-            onClick={() => {
-              setPage(current + 1);
-              setExpanded(null);
-            }}
-            className="p-1 disabled:opacity-30"
-          >
-            <ChevronRight size={16} />
-          </button>
-        </span>
-      </div>
+      {(!rosterReply || pages > 1) && (
+        <div className="mt-2 flex items-center justify-between text-label text-muted-foreground">
+          <span>{rows.length} rows</span>
+          <span className="inline-flex items-center gap-2">
+            <button
+              type="button"
+              title="Previous page"
+              aria-label="Previous page"
+              disabled={current === 0}
+              onClick={() => {
+                setPage(current - 1);
+                setExpanded(null);
+              }}
+              className="p-1 disabled:opacity-30"
+            >
+              <ChevronLeft size={16} />
+            </button>
+            {current + 1} / {pages}
+            <button
+              type="button"
+              title="Next page"
+              aria-label="Next page"
+              disabled={current + 1 >= pages}
+              onClick={() => {
+                setPage(current + 1);
+                setExpanded(null);
+              }}
+              className="p-1 disabled:opacity-30"
+            >
+              <ChevronRight size={16} />
+            </button>
+          </span>
+        </div>
+      )}
     </section>
   );
 }
 export function AgentReportCard({
   block,
+  rosterReply,
   onCompose,
 }: {
   block: AgentReportMessage;
+  rosterReply?: boolean;
   onCompose?: (request: string) => void;
 }) {
   const [notice, setNotice] = useState("");
   const request = (text: string) => {
-    onCompose?.(reportRequest(block, text));
+    onCompose?.(reportRequest(block, text, rosterReply));
     setNotice("Request added to your message.");
   };
   return (
@@ -243,7 +260,7 @@ export function AgentReportCard({
         <h3 className="mt-1 break-words text-body-lg font-semibold">{block.report.title}</h3>
         {block.report.summary && (
           <div className="mt-2 min-w-0 text-body">
-            <ChatMarkdown>{block.report.summary}</ChatMarkdown>
+            <ChatMarkdown rosterReply={rosterReply}>{block.report.summary}</ChatMarkdown>
           </div>
         )}
       </header>
@@ -267,12 +284,17 @@ export function AgentReportCard({
             ))}
           </dl>
         ) : section.kind === "table" ? (
-          <ReportTable key={index} table={section} onRequest={onCompose ? request : undefined} />
+          <ReportTable
+            rosterReply={rosterReply}
+            key={index}
+            table={section}
+            onRequest={onCompose ? request : undefined}
+          />
         ) : (
           <section key={index} className="border-t border-border pt-3">
             <h4 className="text-body font-medium">{section.title}</h4>
             <div className="mt-2 min-w-0 text-body">
-              <ChatMarkdown>{section.text}</ChatMarkdown>
+              <ChatMarkdown rosterReply={rosterReply}>{section.text}</ChatMarkdown>
             </div>
           </section>
         ),

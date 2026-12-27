@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { rosterReplyGuidance } from "./policy/roster-edit.prompt.js";
 import { runtimeInstructions } from "./runs/turn/run-model-turn.js";
 
 const parts = {
@@ -20,6 +21,18 @@ const parts = {
 };
 const runtimeInstructionContext = (input: Parameters<typeof runtimeInstructions>[1]) =>
   runtimeInstructions(true, input);
+it("keeps roster presentation guidance in the live and managed prompts, never in ordinary chat", () => {
+  for (const managed of [false, true]) {
+    const roster = runtimeInstructions(managed, { ...parts, rosterStorage: true });
+    const general = runtimeInstructions(managed, { ...parts, rosterStorage: false });
+    expect(roster.instructions.split(rosterReplyGuidance)).toHaveLength(2);
+    expect(general.instructions).not.toContain(rosterReplyGuidance);
+    if (managed) {
+      expect(roster.sessionInstructions).toContain(rosterReplyGuidance);
+      expect(general.sessionInstructions).not.toContain(rosterReplyGuidance);
+    }
+  }
+});
 it("keeps live memory in each turn while excluding it from resume compatibility", () => {
   const one = runtimeInstructionContext(parts),
     two = runtimeInstructionContext({

@@ -8,12 +8,14 @@ import { errorText } from "../lib/query/user-error";
 
 export function QuestionCard({
   question,
+  rosterReply,
   actions,
   detail,
   detailFormat,
   onAnswer,
 }: {
   question: string;
+  rosterReply?: boolean;
   actions: readonly { id: string; label: string }[];
   detail?: string;
   detailFormat?: "text" | "code";
@@ -66,7 +68,7 @@ export function QuestionCard({
         </Button>
       </header>
       <div id={titleId} className="break-words text-body-lg leading-relaxed text-foreground">
-        <ChatMarkdown>{question}</ChatMarkdown>
+        <ChatMarkdown rosterReply={rosterReply}>{question}</ChatMarkdown>
       </div>
       {detail ? (
         detailFormat === "text" ? (

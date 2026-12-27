@@ -85,6 +85,7 @@ export const MessageView = memo(function MessageView({
   speakerName,
   memberName,
   peerBot,
+  hasPolicyHistory,
   replyParent,
   onJumpToMessage,
   onRefresh,
@@ -133,6 +134,7 @@ export const MessageView = memo(function MessageView({
   hideSenderLabel?: boolean;
   speakerName?: string;
   memberName?: (botId: string | undefined) => string | undefined;
+  hasPolicyHistory?: boolean;
   peerBot: (botId: string) =>
     | {
         name?: string;
@@ -230,12 +232,16 @@ export const MessageView = memo(function MessageView({
     message.role === "bot" &&
     (profile === "roster" ||
       (profile == null &&
-        blocks.some(
-          (block) =>
-            block.kind === "policy_review" ||
-            block.kind === "policy_approval" ||
-            ((block.kind === "text" || block.kind === "progress") && /\.rost\b/i.test(block.text)),
-        )));
+        (hasPolicyHistory ||
+          blocks.some(
+            (block) =>
+              block.kind === "policy_review" ||
+              block.kind === "policy_approval" ||
+              ((block.kind === "text" || block.kind === "progress" || block.kind === "ask") &&
+                /\.rost\b/i.test(block.text)) ||
+              (block.kind === "agent_report" &&
+                block.report.sourcePaths.some((path) => path.endsWith(".rost"))),
+          ))));
   const speakerColorDef = useMemo(
     () => resolvePersonaColorDef(message.botId ?? "bot", speakerBot?.color),
     [message.botId, speakerBot?.color],
@@ -546,9 +552,18 @@ export const MessageView = memo(function MessageView({
             );
           }
           if (block.kind === "agent_status")
-            return <AgentStatusPanel key={i} value={block} live={isLive} />;
+            return (
+              <AgentStatusPanel rosterReply={rosterReply} key={i} value={block} live={isLive} />
+            );
           if (block.kind === "agent_report")
-            return <AgentReportCard key={i} block={block} onCompose={onCompose} />;
+            return (
+              <AgentReportCard
+                rosterReply={rosterReply}
+                key={i}
+                block={block}
+                onCompose={onCompose}
+              />
+            );
           if (block.kind === "policy_review" || block.kind === "policy_approval") {
             if (!("botId" in artifactTarget) || artifactTarget.botId !== block.botId)
               return (
@@ -752,6 +767,7 @@ export const MessageView = memo(function MessageView({
                   />
                 ) : (
                   <AskCard
+                    rosterReply={rosterReply}
                     block={block}
                     answerIsSeparate={separateAnswers?.has(block)}
                     canAnswer={canAnswer}

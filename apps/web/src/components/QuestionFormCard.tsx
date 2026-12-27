@@ -8,10 +8,12 @@ import { QuestionFormPrompt } from "./QuestionFormPrompt";
 
 export function QuestionFormCard({
   question,
+  rosterReply,
   form,
   onAnswer,
 }: {
   question: string;
+  rosterReply?: boolean;
   form: QuestionForm;
   onAnswer: (answer: string) => Promise<void>;
 }) {
@@ -57,7 +59,7 @@ export function QuestionFormCard({
     >
       <header className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1 text-body leading-relaxed">
-          <QuestionFormPrompt question={question} />
+          <QuestionFormPrompt rosterReply={rosterReply} question={question} />
         </div>
         <button
           type="button"

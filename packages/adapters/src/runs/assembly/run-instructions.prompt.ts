@@ -1,7 +1,7 @@
 import { FLEET_WRITE_TOOL_NAMES } from "@rakazo/contracts";
 import { runReadsThreadHistory, toolRequiresExplicitApproval } from "@rakazo/core";
 import { MODEL_CANNOT_SEE_MESSAGE } from "../../models/model-vision.prompt.js";
-import { rosterMemoryGuidance } from "../../policy/roster-edit.prompt.js";
+import { rosterMemoryGuidance, rosterReplyGuidance } from "../../policy/roster-edit.prompt.js";
 import { SCHEDULE_TOOL_NAMES } from "../../tools/schedule-tools.js";
 import type { UserComputerState } from "../tools/run-tools-user-computer.js";
 import { DESKTOP_HELD_FOR_TAKEOVER_MESSAGE } from "../turn/takeover-resume.prompt.js";
@@ -520,6 +520,7 @@ export function userTurnInstructions(parts: {
     userComputerInstruction(parts.userComputer),
     parts.groupContext,
     parts.messagingContext,
+    parts.rosterStorage ? rosterReplyGuidance : undefined,
     parts.currentTurnDataInPrompt ? undefined : parts.redactedMemoryContext,
     parts.currentTurnDataInPrompt ? undefined : parts.redactedScratchpadContext,
     parts.redactedTicketContext,

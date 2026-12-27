@@ -134,6 +134,7 @@ function approvalActionLabel(
 }
 
 export type AskCardProps = {
+  rosterReply?: boolean;
   block: AskBlock;
   canAnswer: boolean;
   answerIsSeparate?: boolean;
@@ -159,9 +160,23 @@ export function AskCard(props: AskCardProps) {
     !block.routineUpdate
   ) {
     if (block.form && block.status === "answered")
-      return <AnsweredForm question={block.text} form={block.form} answer={block.answer ?? ""} />;
+      return (
+        <AnsweredForm
+          rosterReply={props.rosterReply}
+          question={block.text}
+          form={block.form}
+          answer={block.answer ?? ""}
+        />
+      );
     if (block.form && canAnswer && block.status !== "answered")
-      return <QuestionFormCard question={block.text} form={block.form} onAnswer={onAnswer} />;
+      return (
+        <QuestionFormCard
+          rosterReply={props.rosterReply}
+          question={block.text}
+          form={block.form}
+          onAnswer={onAnswer}
+        />
+      );
     if (
       block.actions?.length &&
       !block.actions.some(({ id }) => id === AGENT_IMPORT_ASK_ACTION_ID) &&
@@ -170,6 +185,7 @@ export function AskCard(props: AskCardProps) {
     )
       return (
         <QuestionCard
+          rosterReply={props.rosterReply}
           question={block.text}
           actions={block.actions}
           detail={block.detail}
@@ -187,6 +203,7 @@ export function AskCard(props: AskCardProps) {
 
 function PromptAskCard({
   block,
+  rosterReply: roster,
   canAnswer,
   answerIsSeparate,
   onAnswer,
@@ -202,6 +219,8 @@ function PromptAskCard({
   const [error, setError] = useState<string | null>(null);
   const submitting = pendingAction !== null;
   const answered = block.status === "answered" || acceptedAnswer !== undefined;
+  const rosterReply =
+    roster && isQuestionAskBlock(block) && !block.settingsUpdate && !block.routineUpdate;
   const answeredQuestion = answered && isQuestionAskBlock(block);
   const displayedAnswer = block.status === "answered" ? block.answer : acceptedAnswer;
   const approvalActions = isApprovalAskBlock(block) ? block.actions : undefined;
@@ -325,7 +344,7 @@ function PromptAskCard({
         {block.instructionUpdate ? (
           <Trans>Update instructions?</Trans>
         ) : (
-          <ChatMarkdown>{block.text}</ChatMarkdown>
+          <ChatMarkdown rosterReply={rosterReply}>{block.text}</ChatMarkdown>
         )}
       </div>
       {routineUpdate ? (

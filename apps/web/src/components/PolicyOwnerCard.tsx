@@ -489,7 +489,7 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
   const details = review && (
     <>
       <div className="min-w-0 text-body">
-        <ChatMarkdown>{review.review.reason}</ChatMarkdown>
+        <ChatMarkdown rosterReply>{review.review.reason}</ChatMarkdown>
       </div>
       <details>
         <summary>Source changes</summary>

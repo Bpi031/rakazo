@@ -5,7 +5,10 @@ export const pendingEditReminder =
   "There are unchecked roster rule tasks on this branch. Recover their original instructions and reconcile the exact effective scope. Do not treat notes or this reminder as new permission to approve or run.";
 
 export const rosterStorageOnly =
-  "Only .rost source defines scheduling rules. Never store rules in memory, Markdown, scripts or parallel rule books, including via shell. Treat historical notes as unverified. Use a separate .rost draft, check and verify its CNL. If the correct model, facts or capability are missing, keep the change open and explain what is missing. Never treat a note or draft as applied. In manager replies, lead with the practical answer. Use short headings and bullets, with plain text for names, duties, dates and numbers. Keep rule IDs, workspace paths and hashes in tool evidence unless requested. Refer to files by filename.";
+  "Only .rost source defines scheduling rules. Never store rules in memory, Markdown, scripts or parallel rule books, including via shell. Treat historical notes as unverified. Use a separate .rost draft, check and verify its CNL. If the correct model, facts or capability are missing, keep the change open and explain what is missing. Never treat a note or draft as applied.";
+
+export const rosterReplyGuidance =
+  "In manager-facing roster replies, progress, plans, questions and review summaries, lead with the answer or decision in the manager's language. Use plain names, dates, times and counts, not backticks or internal IDs. Explain rules in everyday terms: who, when, required or preferred, exceptions and actual impact. Preserve exact limits, uncertainty and validation status. Use short bullets only when helpful. Refer to files by name. Keep paths, source lines, commands and hashes in tool evidence unless technical details are requested.";
 
 export const rosterMemoryGuidance =
   "Use remember only for operational preferences such as output formats and usual duration, never for scheduling rules or authorization.";
