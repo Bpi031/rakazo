@@ -55,6 +55,32 @@ function validServerRequestId(id) {
   return typeof id === "string" || Number.isSafeInteger(id);
 }
 
+// Plain sessions can receive all or part of a reply only in item/completed.
+// Keep just the outstanding prefixes. A null entry marks an already closed item.
+function plainTextStream() {
+  const prefixes = new Map();
+  let pendingChars = 0;
+  return (id, text, complete) => {
+    const key = id || undefined;
+    const previous = prefixes.get(key);
+    if (previous === null) return "";
+    if (!complete) {
+      pendingChars += text.length;
+      if (pendingChars > MAX_FRAME_BYTES) throw new Error("Codex message exceeds cap");
+      prefixes.set(key, (previous ?? "") + text);
+      return text;
+    }
+    // Older supervisors emitted deltas without itemId.
+    const prefix = previous ?? prefixes.get(undefined) ?? "";
+    if (!text.startsWith(prefix)) throw runtimeFailure({ code: "INFERENCE_RESPONSE_INVALID" });
+    if (previous === undefined) prefixes.delete(undefined);
+    pendingChars -= prefix.length;
+    if (key !== undefined) prefixes.set(key, null);
+    else prefixes.delete(key);
+    return text.slice(prefix.length);
+  };
+}
+
 // One run owns one private stdio session. Rakazo persists questions and authorized
 // history; no model-supplied checkpoint or provider fallback is trusted here.
 export class CodexProtocolRuntime {
@@ -202,6 +228,7 @@ export class CodexProtocolRuntime {
       forked = false,
       watching = false;
     const messagePhases = new Map();
+    const plainText = preparation ? undefined : plainTextStream();
     const recordAnswer = (id, phase, text, complete = false) => {
       if (typeof id !== "string" || !id) throw new Error("Invalid Codex message identity");
       // Unknown phases are the legacy fallback. A declared terminal answer takes precedence.
@@ -957,7 +984,10 @@ export class CodexProtocolRuntime {
             const phase = messagePhases.get(p.itemId);
             if (phase === "commentary") yield { type: "text", text: p.delta };
             else recordAnswer(p.itemId, phase, p.delta);
-          } else yield { type: "text", text: p.delta };
+          } else {
+            const text = plainText(p.itemId, p.delta, false);
+            if (text) yield { type: "text", text };
+          }
         } else if (message.method === "thread/tokenUsage/updated") {
           if (p.threadId !== threadId || p.turnId !== turnId)
             throw new Error("Unbound Codex usage event");
@@ -1066,7 +1096,12 @@ export class CodexProtocolRuntime {
           if (!turnId || p.threadId !== threadId || p.turnId !== turnId)
             throw new Error("Unbound Codex item event");
           if (compacting) continue;
-          if (preparation && p.item?.type === "agentMessage") {
+          if (plainText && p.item?.type === "agentMessage" && message.method === "item/completed") {
+            if (typeof p.item.text === "string") {
+              const text = plainText(p.item.id, p.item.text, true);
+              if (text) yield { type: "text", text };
+            }
+          } else if (preparation && p.item?.type === "agentMessage") {
             const { id, text } = p.item;
             const phase = p.item.phase ?? messagePhases.get(id);
             messagePhases.set(id, phase);

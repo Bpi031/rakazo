@@ -1268,6 +1268,62 @@ describe("model reply failures", () => {
     params: { threadId: "t", turnId: "v", itemId, delta: text },
   });
 
+  it.each([[], ["Roster "], ["Roster ", "ready"]].map((chunks) => ({ chunks })))(
+    "delivers plain completed text once after $chunks",
+    async ({ chunks }) => {
+      const final = item("item/completed", "final", "Roster ready", "final_answer");
+      const f = scenario([], null, undefined, [
+        delta("progress", "Checking. "),
+        item("item/completed", "progress", "Checking. ", "commentary"),
+        ...chunks.map((part) => delta("final", part)),
+        final,
+        final,
+        ...(chunks.length === 2 ? [delta("final", "ready")] : []),
+        done,
+      ]);
+      const request: AgentRunRequest = f.request;
+      request.nativeControl = undefined;
+      await f.run();
+      expect(
+        f.events
+          .filter((e) => e.type === "text")
+          .map((e) => e.text)
+          .join(""),
+      ).toBe("Checking. Roster ready");
+      expect(f.events.at(-1)).toEqual({ type: "done" });
+      expect(f.sent.filter((event) => event.method === "turn/start")).toHaveLength(1);
+    },
+  );
+
+  it("does not repeat plain text sent by an older adapter without a delta item ID", async () => {
+    const f = scenario([], null, undefined, [
+      { method: "item/agentMessage/delta", params: { threadId: "t", turnId: "v", delta: "Ready" } },
+      item("item/completed", "answer", "Ready.", "final_answer"),
+      done,
+    ]);
+    const request: AgentRunRequest = f.request;
+    request.nativeControl = undefined;
+    await f.run();
+    expect(
+      f.events
+        .filter((e) => e.type === "text")
+        .map((e) => e.text)
+        .join(""),
+    ).toBe("Ready.");
+  });
+
+  it("never joins contradictory streamed and completed text into one reply", async () => {
+    const f = scenario([], null, undefined, [
+      delta("answer", "No roster"),
+      item("item/completed", "answer", "A roster was delivered", "final_answer"),
+      done,
+    ]);
+    const request: AgentRunRequest = f.request;
+    request.nativeControl = undefined;
+    await expect(f.run()).rejects.toThrow(/^ROST_MODEL_RESPONSE_INVALID:/);
+    expect(f.events.some((e) => e.type === "done")).toBe(false);
+  });
+
   it("never treats a documented partial answer as a final receipt", async () => {
     const f = scenario([], null, undefined, [
       item("item/started", "partial", "", "partial_answer"),

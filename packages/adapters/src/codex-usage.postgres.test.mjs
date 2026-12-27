@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { createDb, recordUsage } from "@rakazo/db";
+import { asSystem, createDb, recordUsage, runAsTenant } from "@rakazo/db";
 import { describe, expect, it } from "vitest";
 import { CodexProtocolRuntime } from "./codex-protocol.mjs";
 import { validateCodexQuestion } from "./codex-question-validation.ts";
@@ -15,11 +15,13 @@ describe.skipIf(!url)("Codex question usage with real PostgreSQL", () => {
       expect(address.pathname).toBe("/rost_usage_smoke");
       const { prisma, pool } = createDb(url);
       const id = `usage-smoke-${randomUUID()}`;
+      const system = asSystem(prisma);
+      const tenant = { spaceId: id, userId: id };
       try {
-        await prisma.organization.create({
+        await system.organization.create({
           data: { id, name: id, slug: id, createdAt: new Date() },
         });
-        await prisma.space.create({ data: { id, name: id, organizationId: id } });
+        await system.space.create({ data: { id, name: id, organizationId: id } });
         const queue = [],
           finished = [],
           recorded = [];
@@ -131,7 +133,7 @@ describe.skipIf(!url)("Codex question usage with real PostgreSQL", () => {
           },
           onUsage: async (event) => {
             expect(closed).toBe(true);
-            await recordUsage(prisma, event, attribution);
+            await runAsTenant(tenant, () => recordUsage(prisma, event, attribution));
             recorded.push(event);
           },
         };
@@ -142,13 +144,17 @@ describe.skipIf(!url)("Codex question usage with real PostgreSQL", () => {
           validateQuestion: validateCodexQuestion,
         }).run(request, { spaceId: id, userId: id, botId: id, runId: id })) {
           if (event.type === "ask")
-            expect(await prisma.usageRecord.count({ where: { spaceId: id } })).toBe(1);
+            expect(
+              await runAsTenant(tenant, () => prisma.usageRecord.count({ where: { spaceId: id } })),
+            ).toBe(1);
           events.push(event);
         }
         expect(events.filter((e) => e.type === "ask")).toHaveLength(1);
         expect(recorded).toHaveLength(1);
-        await recordUsage(prisma, recorded[0], attribution);
-        const rows = await prisma.usageRecord.findMany({ where: { spaceId: id } });
+        await runAsTenant(tenant, () => recordUsage(prisma, recorded[0], attribution));
+        const rows = await runAsTenant(tenant, () =>
+          prisma.usageRecord.findMany({ where: { spaceId: id } }),
+        );
         expect(rows).toHaveLength(1);
         expect(rows[0]).toMatchObject({
           provider: "codex-foundry",
@@ -166,7 +172,7 @@ describe.skipIf(!url)("Codex question usage with real PostgreSQL", () => {
         expect(finished).toHaveLength(1);
         expect(finished[0]).toMatchObject({ completed: false, paused: true });
       } finally {
-        await prisma.organization.deleteMany({ where: { id } });
+        await system.organization.deleteMany({ where: { id } });
         await prisma.$disconnect();
         await pool.end();
       }
