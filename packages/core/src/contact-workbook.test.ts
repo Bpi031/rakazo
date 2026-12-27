@@ -114,6 +114,38 @@ it.each([3, 7])("keeps the standard layout with a Specialty column at index %i",
   expect(mappedContactRows(book, { sheet, headerRow: 1, columns: mapping })).toEqual(expected);
 });
 
+it("keeps eligible calls in both the manual and chat imports and rejects conflicting rotation headings", () => {
+  const legacy = {
+    A: "Full Name (English)",
+    B: "Short Name (English)",
+    C: "Post",
+    D: "CMS Code",
+    E: "Priority",
+    F: "Rotate Out",
+    G: "Team",
+  };
+  const withColumn = (label: string, value: string) =>
+    workbook({
+      name: sheet,
+      rows: row(1, { ...legacy, H: label }) + row(2, { A: "Sam", D: "007", H: value }),
+    });
+  const book = withColumn("Eligible call", "A/B");
+  const { mapping, standard } = inspectContactWorkbook(book);
+  const expected = [{ line: 2, values: ["Sam", "", "", "007", "", "", "", "", "A/B"] }];
+  expect(mappedContactRows(book, { sheet, headerRow: 1, columns: mapping })).toEqual(expected);
+  expect(readStandardContactRows(book)).toEqual(expected);
+  expect(standard).toBe(true);
+
+  const duplicate = withColumn("Rotation", "Out2");
+  expect(inspectContactWorkbook(duplicate)).toMatchObject({
+    standard: false,
+    ambiguous: ["participation"],
+  });
+  expect(() => readStandardContactRows(duplicate)).toThrowError(
+    expect.objectContaining({ code: "header", line: 1 }),
+  );
+});
+
 it("maps reordered bilingual headings, preserves text codes and source rows, and ignores unselected cells", () => {
   const rows =
     row(1, { A: "Monthly list" }) +

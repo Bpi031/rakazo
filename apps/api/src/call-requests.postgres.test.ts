@@ -441,6 +441,81 @@ describePostgres("call requests (PostgreSQL)", () => {
     );
   });
 
+  it("keeps duties and the five-request quota with the registered Guest when a Corp ID returns", async () => {
+    const corpId = "DUTY-01";
+    async function enroll(name: string) {
+      const data = registration(corpId, name);
+      await registeredSession(data);
+      await editDirectory((state) => {
+        state.doctors.find((d) => d.corpId === corpId)!.verified = true;
+      });
+      return registeredSession(data);
+    }
+    const first = await enroll("Original Guest");
+    const month = "2099-02";
+    const submit = (token: string, confirmedName: string, day: number) =>
+      service.submit(
+        portalId,
+        token,
+        input(day, { corpId, confirmedName, date: `${month}-1${day}` }),
+      );
+    const original = await submit(first, "Original Guest", 0);
+    for (let day = 1; day < 5; day++) await submit(first, "Original Guest", day);
+    // An older installation also wrote a duty without a registration link.
+    await prisma.callRequest.create({
+      data: {
+        spaceId,
+        corpId,
+        name: "Original Guest",
+        nameKey: "original guest",
+        date: `${month}-20`,
+        type: "no_call",
+      },
+    });
+    expect((await service.manage(owner, month)).requests.every((r) => !r.identity)).toBe(true);
+    await editDirectory((state) => {
+      const doctor = state.doctors.find((d) => d.corpId === corpId)!;
+      state.history.find((h) => h.action === "guestRegistration" && h.detail === doctor.id)!.at =
+        "2019-12-01T00:00:00.000Z";
+    });
+    const second = await enroll("New Guest");
+    await expect(
+      service.submit(
+        portalId,
+        second,
+        input(1, {
+          corpId,
+          confirmedName: "New Guest",
+          date: "2020-01-01",
+        }),
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+    const prior = await service.manage(owner, month);
+    expect(prior.requests).toHaveLength(6);
+    for (const row of prior.requests)
+      expect(row).toMatchObject({ name: "Original Guest", identity: "missing" });
+    const replacement = await submit(second, "New Guest", 0);
+    const view = await service.manage(owner, month);
+    expect(view.requests.filter((r) => !r.identity).map((r) => r.id)).toEqual([
+      replacement.request.id,
+    ]);
+    for (let day = 1; day < 5; day++) await submit(second, "New Guest", day);
+    await expect(submit(second, "New Guest", 5)).rejects.toMatchObject({ status: 409 });
+    await expect(
+      service.managerRemove(owner, replacement.request.id, {
+        expectedName: "New Guest",
+        expectedGroupIds: [original.request.id, replacement.request.id],
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    await service.managerRemove(owner, original.request.id, {
+      expectedName: "Original Guest",
+      expectedGroupIds: [original.request.id],
+    });
+    expect(
+      (await service.manage(owner, month)).requests.some((r) => r.id === replacement.request.id),
+    ).toBe(true);
+  });
+
   it("limits Leave viewing, amendments and retries to the registering session, even for the same doctor", async () => {
     const data = leaveInput();
     expect(await service.applyGuestLeave(portalId, sessionToken, data)).toEqual({ ok: true });

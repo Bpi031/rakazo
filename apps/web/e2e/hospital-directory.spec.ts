@@ -162,23 +162,24 @@ test("a private workbook starts restricted and an explicit grant applies to just
   await expect(
     page.getByRole("button", { name: "Doctor Contact List", exact: true }),
   ).toBeVisible();
-  await page
-    .getByTestId("composer-bar")
-    .locator('input[type="file"]')
-    .setInputFiles(
-      ["Doctors.xlsx", "Ward.xlsx"].map((name) => ({
-        name,
-        mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        buffer: Buffer.from(monthlyWorkbook()),
-      })),
-    );
+  await page.getByRole("button", { name: "Attach file", exact: true }).click();
+  const picker = page.waitForEvent("filechooser");
+  await page.getByRole("menuitem", { name: "Contact List only" }).click();
+  await (await picker).setFiles(
+    ["Doctors.xlsx", "Ward.xlsx"].map((name) => ({
+      name,
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      buffer: Buffer.from(monthlyWorkbook()),
+    })),
+  );
   const grants = page.getByRole("checkbox", { name: "Allow the bot to read this entire workbook" });
   await expect(grants).toHaveCount(2);
   await expect(grants.first()).not.toBeChecked();
   await expect(grants.last()).not.toBeChecked();
   await grants.last().check();
+  await expect(grants.last()).toBeChecked();
   await expect(grants.first()).not.toBeChecked();
-  await expect(page.getByText("Contact List only by default.")).toHaveCount(1);
+  await expect(page.getByText("Contact List only", { exact: true })).toHaveCount(1);
   await captureScreenshot(page, testInfo, "private-workbooks");
 });
 

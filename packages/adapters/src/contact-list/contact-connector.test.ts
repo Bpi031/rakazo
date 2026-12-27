@@ -1,141 +1,26 @@
-import { createHash } from "node:crypto";
-import type { AdapterContext, ToolAsk } from "@rakazo/adapter-kit";
+import { randomUUID } from "node:crypto";
+import type { ToolAsk } from "@rakazo/adapter-kit";
 import { contactChatRequest } from "@rakazo/contracts";
 import { inspectContactWorkbook } from "@rakazo/core/contact-workbook";
-import type { PrismaClient } from "@rakazo/db";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
-import { ConnectorRegistry } from "../integrations/connector-registry.js";
-import { ContactListConnector } from "./contact-connector.js";
-import { doctorsForMonth, HospitalStore, initialState } from "./hospital-store.js";
+import { createApprovedEffectReplayQueue } from "../approvals/approval-effect.js";
+import type { RunContext } from "../runs/assembly/run-context.js";
+import { resolveToolRequest } from "../runs/tools/run-tool-request.js";
+import { serializeToolResult } from "../runtime/pi/tools/pi-runtime-tools.js";
+import {
+  accept,
+  bytes,
+  change,
+  file,
+  reusedGuestContacts,
+  setupContacts as setup,
+  upload,
+} from "./contact-connector.test-support.js";
+import { directoryKey, registrationKey } from "./contact-months.js";
+import { doctorsForMonth } from "./hospital-store.js";
 
 vi.mock("@rakazo/core/contact-workbook", () => ({ inspectContactWorkbook: vi.fn() }));
-const bytes = new Uint8Array([1, 2, 3]);
-const upload = {
-  id: "file1",
-  name: "Doctors.xlsx",
-  size: bytes.byteLength,
-  storageKey: "private-key",
-  hash: createHash("sha256").update(bytes).digest("hex"),
-};
-
-const file = {
-  kind: "file",
-  artifactId: "file1",
-  name: "Doctors.xlsx",
-  size: 123,
-  mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-};
-const accept = { action: "accept", values: {} } as const;
-const change = { changes: [{ corpId: "test", resetPassword: true }] };
-async function setup() {
-  const records = new Map<string, unknown>();
-  let locked = false;
-  const run = {
-    threadId: "thread",
-    sourceMessageId: "source",
-    branchId: null,
-    checkpointGeneration: 0,
-    thread: { activeBranchId: null as string | null, checkpointGeneration: 0 },
-  };
-  const source = {
-    id: "source",
-    seq: 2,
-    blocks: [{ kind: "text", text: "Please update the doctor list" }] as object[],
-  };
-  const db = {
-    hospitalRecord: {
-      findUnique: async ({ where }: { where: { spaceId_key: { key: string } } }) =>
-        records.get(where.spaceId_key.key),
-      upsert: async ({ create }: { create: { key: string } }) => records.set(create.key, create),
-      deleteMany: async ({ where }: { where: { key: string } }) => records.delete(where.key),
-    },
-    spaceMember: {
-      findUnique: vi.fn(async () => ({ member: { role: "member" }, organizationId: "org" })),
-    },
-    teamMemberControl: { findUnique: vi.fn(async () => ({ state: "active" })) },
-    run: { findFirst: vi.fn(async () => run) },
-    message: {
-      findFirst: vi.fn(async () => source),
-      findMany: vi.fn(async () => [source, { id: "old", blocks: [file] }]),
-    },
-    artifact: {
-      findFirst: vi.fn(async (): Promise<typeof upload | null> => upload),
-    },
-    $executeRaw: async () => {
-      locked = true;
-    },
-    $transaction: async (fn: (tx: unknown) => Promise<unknown>) => {
-      try {
-        return await fn(db);
-      } finally {
-        locked = false;
-      }
-    },
-  };
-  const prisma = db as unknown as PrismaClient;
-  const context: AdapterContext = {
-    operationId: "op",
-    traceId: "trace",
-    userId: "owner",
-    spaceId: "space",
-    runId: "run",
-    botId: "bot",
-    signal: new AbortController().signal,
-  };
-  const store = new HospitalStore(prisma, "space", "secret");
-  const state = initialState();
-  state.roles.owner = "manager";
-  state.doctors.push({
-    id: "d",
-    name: "Doctor",
-    corpId: "TEST",
-    active: true,
-    verified: true,
-    aliases: [],
-    position: "MO",
-    specialty: "",
-    employee: true,
-    senior: false,
-    email: "dr@example.org",
-  });
-  state.months["2027-01"] = {
-    d: { team: "A", participation: "In", priority: "P", eligibleCall: "Yes" },
-  };
-  await store.put("app-installation", { active: true, generation: 3 });
-  await store.put("directory", state);
-  const artifacts = { get: vi.fn(async () => bytes) };
-  const registry = new ConnectorRegistry([new ContactListConnector(prisma, "secret", artifacts)]);
-  const discover = () => registry.discoverTools(context);
-  const tools = await discover();
-  const call = async (
-    toolName: string,
-    args: Record<string, unknown> = {},
-    askPerson?: ToolAsk,
-  ) => {
-    const tool = tools.find((t) => t.route?.toolName === toolName)!;
-    const events = [];
-    for await (const ev of registry.execute(
-      { tool: tool.name, route: tool.route, executionId: "execution", args },
-      { ...context, askPerson },
-    ))
-      events.push(ev);
-    return events[0];
-  };
-  return {
-    tools,
-    discover,
-    call,
-    run,
-    source,
-    store,
-    state,
-    db,
-    records,
-    artifacts,
-    locked: () => locked,
-  };
-}
 
 it("discovers tools without an account and limits regular reads to scheduling data", async () => {
   const { tools, call, db, state, store } = await setup();
@@ -146,6 +31,7 @@ it("discovers tools without an account and limits regular reads to scheduling da
       "review_doctor_excel",
       "get_contact_email",
       "inspect_doctor_excel_headers",
+      "review_unchanged_contacts",
     ].map((n) => `mcp__contact_list__${n}`),
   );
   expect(db.run.findFirst).toHaveBeenCalledWith(
@@ -165,6 +51,8 @@ it("discovers tools without an account and limits regular reads to scheduling da
   expect(await call("list_doctors", { month: "2027-01" })).toEqual({
     type: "result",
     data: {
+      scope: "directory_only",
+      defaulted: 0,
       contacts: [
         {
           corpId: "TEST",
@@ -179,10 +67,165 @@ it("discovers tools without an account and limits regular reads to scheduling da
         },
       ],
       month: "2027-01",
+      pending: 0,
       nextOffset: null,
     },
   });
   expect((await call("list_doctors", { email: true }))?.type).toBe("error");
+});
+
+it("withholds scheduling participation while a missing doctor awaits manager review", async () => {
+  const { store, call } = await setup();
+  const month = "2027-01";
+  const queue = { month, absent: ["d"], reviewed: [] };
+  await store.put("contact-list-presence", queue);
+  const pending = await call("list_doctors", { month });
+  expect(pending).toMatchObject({
+    type: "result",
+    data: { contacts: [{ corpId: "TEST", missingReviewRequired: true, monthConfirmed: false }] },
+  });
+  expect(pending).not.toHaveProperty("data.contacts.0.participation");
+  expect(await call("list_doctors", { month: "2027-02" })).toMatchObject({
+    data: { contacts: [{ participation: "In", monthConfirmed: false }] },
+  });
+  await store.put("contact-list-presence", { ...queue, reviewed: ["d"] });
+  expect(await call("list_doctors", { month })).toMatchObject({
+    data: { contacts: [{ participation: "In", monthConfirmed: true }] },
+  });
+});
+
+async function pagedDirectory() {
+  const fixture = await setup();
+  const { store, state } = fixture;
+  for (let i = 1; i <= 50; i++)
+    state.doctors.push({ ...state.doctors[0]!, id: String(i), corpId: `D${i}` });
+  await store.put("directory", state);
+  return fixture;
+}
+
+it("reports outstanding monthly reviews outside the current page or search", async () => {
+  const { store, call } = await pagedDirectory();
+  const month = "2027-01";
+  await store.put("contact-list-presence", { month, absent: ["50"], reviewed: [] });
+  expect(await call("list_doctors", { month })).toMatchObject({
+    data: { nextOffset: 50, pending: 1, defaulted: 49 },
+  });
+  expect(await call("list_doctors", { month, corpId: "TEST" })).toMatchObject({
+    data: { nextOffset: null, pending: 1, defaulted: 49, contacts: [{ corpId: "TEST" }] },
+  });
+});
+
+it("distinguishes a directory default from confirmed participation and approved leave", async () => {
+  const { store, state, call, tools } = await setup();
+  expect(tools.find((t) => t.route?.toolName === "list_doctors")?.description).toContain(
+    "Export All Supplement",
+  );
+  const month = "2027-02";
+  state.requests.push({
+    id: "leave",
+    doctorId: "d",
+    versions: [
+      {
+        version: 1,
+        status: "approved",
+        type: "L6",
+        start: "2027-02-03",
+        end: "2027-02-04",
+        startHalf: "FULL",
+        endHalf: "FULL",
+        submittedAt: "2027-01-05T00:00:00Z",
+        notes: "Private reason",
+      },
+    ],
+  });
+  await store.put("directory", state);
+  const result = await call("list_doctors", { month });
+  expect(result).toMatchObject({
+    data: {
+      scope: "directory_only",
+      pending: 0,
+      defaulted: 1,
+      contacts: [{ participation: "In", monthConfirmed: false }],
+    },
+  });
+  expect(JSON.stringify(result)).not.toMatch(/Private reason|2027-02-03/);
+  await store.put("contact-list-presence", { month, absent: ["d"], reviewed: [] });
+  expect(await call("list_doctors", { month })).toMatchObject({
+    data: { pending: 1, defaulted: 0 },
+  });
+  expect(await call("list_doctors")).not.toHaveProperty("data.defaulted");
+});
+
+it("does not combine contact pages from different monthly rosters", async () => {
+  const { store, state, call } = await pagedDirectory();
+  const month = "2027-01";
+  const first = await call("list_doctors", { month });
+  if (first?.type !== "result") throw new Error("Missing first page");
+  const { pageVersion, nextOffset: offset } = z
+    .object({ pageVersion: z.string(), nextOffset: z.literal(50) })
+    .parse(first.data);
+  const next = () => call("list_doctors", { month, offset, pageVersion });
+  expect(await call("list_doctors", { month, offset })).toMatchObject({
+    data: { status: "page_version_required" },
+  });
+  expect(await call("list_doctors", { month: "2027-02", offset, pageVersion })).toMatchObject({
+    data: { status: "directory_changed" },
+  });
+  state.revision++;
+  await store.put("directory", state);
+  expect(await next()).toMatchObject({
+    data: { contacts: [{ corpId: "D50" }], nextOffset: null },
+  });
+  state.doctors[0]!.active = false;
+  await store.put("directory", state);
+  expect(await next()).toEqual({ type: "result", data: { status: "directory_changed" } });
+});
+
+it("keeps large contact pages intact through Rakazo's model-facing serializer", async () => {
+  const { store, state, call } = await pagedDirectory();
+  state.doctors.splice(40);
+  for (const doctor of state.doctors) doctor.aliases = ["a".repeat(120), "b".repeat(120)];
+  await store.put("directory", state);
+  const month = "2027-01";
+  const ids: string[] = [];
+  let args: Record<string, unknown> = { month };
+  for (let i = 0; i < state.doctors.length; i++) {
+    const event = await call("list_doctors", args);
+    if (event?.type !== "result") throw new Error("Contact page failed");
+    const text = serializeToolResult(
+      event.data,
+      "current",
+      "mcp__contact_list__list_doctors",
+      args,
+    );
+    const page = z
+      .object({
+        contacts: z.array(z.object({ corpId: z.string() })).min(1),
+        nextOffset: z.number().nullable(),
+        pageVersion: z.string().optional(),
+      })
+      .parse(JSON.parse(text));
+    ids.push(...page.contacts.map((d) => d.corpId));
+    if (page.nextOffset === null) break;
+    expect(page.nextOffset).toBe(ids.length);
+    expect(page.pageVersion).toBeTruthy();
+    args = { month, offset: page.nextOffset, pageVersion: page.pageVersion };
+  }
+  expect(ids).toEqual(state.doctors.map((d) => d.corpId));
+});
+
+it("retains the doctor's scheduling fields when their aliases alone exceed one page", async () => {
+  const { store, state, call } = await setup();
+  state.doctors[0]!.aliases = Array.from({ length: 60 }, (_, i) => String(i) + '"'.repeat(115));
+  await store.put("directory", state);
+  const event = await call("list_doctors", { month: "2027-01" });
+  expect(event).toMatchObject({
+    data: {
+      contacts: [{ corpId: "TEST", aliasesOmitted: true, participation: "In", team: "A" }],
+      nextOffset: null,
+    },
+  });
+  expect(event).not.toHaveProperty("data.contacts.0.aliases");
 });
 
 it("keeps partial roster fields visible to the bot without confirming participation for legacy readers", async () => {
@@ -238,7 +281,7 @@ it("rechecks membership, manager role, active branch, and installation generatio
   expect(await discover()).toEqual([]);
   expect((await call("list_doctors"))?.type).toBe("error");
   db.spaceMember.findUnique.mockResolvedValue({ member: { role: "admin" }, organizationId: "org" });
-  expect(await discover()).toHaveLength(5);
+  expect(await discover()).toHaveLength(6);
   db.teamMemberControl.findUnique.mockResolvedValueOnce({ state: "suspended" });
   expect((await call("list_doctors"))?.type).toBe("error");
   run.thread.activeBranchId = "new";
@@ -269,7 +312,7 @@ it("selects a previous owner upload in this branch and leaves an unspecified mon
   });
   expect(await call("review_doctor_excel", {}, ask)).toEqual({
     type: "result",
-    data: { status: "declined" },
+    data: { status: "unconfirmed" },
   });
   expect(db.message.findMany).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -303,6 +346,23 @@ it("selects a previous owner upload in this branch and leaves an unspecified mon
   db.artifact.findFirst.mockResolvedValueOnce(null);
   expect((await call("review_doctor_excel", { artifactId: "file1" }, ask))?.type).toBe("error");
   expect(ask).toHaveBeenCalledTimes(1);
+});
+
+it("never guesses an older workbook when the newest attachment cannot be imported", async () => {
+  const { call, source, artifacts } = await setup();
+  const ask = vi.fn<ToolAsk>(async () => ({ action: "decline" }));
+  source.blocks.push({
+    ...file,
+    artifactId: "new",
+    name: "April.xls",
+    mimeType: "application/vnd.ms-excel",
+  });
+  expect((await call("review_doctor_excel", {}, ask))?.type).toBe("error");
+  expect((await call("inspect_doctor_excel_headers", {}, ask))?.type).toBe("error");
+  expect(artifacts.get).not.toHaveBeenCalled();
+  expect(ask).not.toHaveBeenCalled();
+  await call("review_doctor_excel", { fileName: file.name }, ask);
+  expect(ask.mock.calls[0]?.[0].contactReview?.artifactId).toBe(file.artifactId);
 });
 
 it("passes explicit layout suggestions straight to the review card without inspecting headers", async () => {
@@ -405,6 +465,150 @@ it("rejects arbitrary rows and skips ambiguous, risky or weakly matched headers"
   expect(ask).not.toHaveBeenCalled();
 });
 
+it("can ask to repeat membership but cannot select accounts or read credentials", async () => {
+  const { call, store } = await setup();
+  const tool = "review_unchanged_contacts";
+  const ask = vi.fn<ToolAsk>(async (question) => {
+    const { requestId } = question.contactReview!;
+    const request = await store.get(`contact-chat:${requestId}`, contactChatRequest);
+    expect(request).toMatchObject({
+      month: "2027-02",
+      repeatPrevious: true,
+      reviewBasis: confirmed.version,
+    });
+    expect(JSON.stringify(question)).not.toContain(confirmed.version);
+    await store.put(`contact-receipt:${requestId}`, {
+      updated: 0,
+      pending: 1,
+      monthRecorded: true,
+      accountsCreated: 0,
+      deactivated: 1,
+      issued: ["secret"],
+    });
+    return accept;
+  });
+  for (const args of [{}, { month: "2027-13" }, { month: "2027-02", deactivate: ["one"] }])
+    expect((await call(tool, args, ask))?.type).toBe("error");
+  const unavailable = {
+    type: "result",
+    data: { status: "complete_workbook_required", month: "2027-02" },
+  };
+  expect(await call(tool, { month: "2027-02" }, ask)).toEqual(unavailable);
+  const confirmed = {
+    generation: 3,
+    version: randomUUID(),
+    directory: directoryKey(await store.read()),
+    codes: ["TEST"],
+    months: [{ month: "2027-01", absent: [] }],
+  };
+  await store.put("contact-list-months", { ...confirmed, generation: 2 });
+  expect(await call(tool, { month: "2027-02" }, ask)).toEqual(unavailable);
+  await store.put("contact-list-months", { ...confirmed, directory: "outdated" });
+  expect(await call(tool, { month: "2027-02" }, ask)).toEqual(unavailable);
+  expect(ask).not.toHaveBeenCalled();
+  await store.put("contact-list-months", confirmed);
+  expect(await call(tool, { month: "2027-02" }, ask)).toEqual({
+    type: "result",
+    data: {
+      status: "applied",
+      updated: 0,
+      pending: 1,
+      monthRecorded: true,
+      accountsCreated: 0,
+      deactivated: 1,
+    },
+  });
+});
+
+it("binds a Rakazo tool approval to the discovered installation, including on resume", async () => {
+  const { tools, store, discover } = await setup();
+  const name = tools.find((t) => t.route?.toolName === "list_doctors")!.name;
+  const resolve = (offered: typeof tools, approved?: unknown) =>
+    resolveToolRequest(
+      {
+        deps: {},
+        tools: {
+          connector: new Map(offered.map((t) => [t.name, t])),
+          approvedReplays: createApprovedEffectReplayQueue(
+            approved ? [{ kind: name, request: approved, idempotencyKey: "reviewed" }] : [],
+          ),
+        },
+      } as unknown as RunContext,
+      name,
+      { month: "2027-02" },
+      "test",
+    );
+  const first = await resolve(tools);
+  if ("error" in first) throw new Error(first.error);
+  const approved = JSON.parse(JSON.stringify(first.effectRequest));
+  expect(await resolve(tools, approved)).toMatchObject({
+    approvedEffectKey: "reviewed",
+    args: { month: "2027-02" },
+  });
+  await store.put("app-installation", { active: true, generation: 4 });
+  expect(await resolve(await discover(), approved)).toMatchObject({
+    error: expect.stringMatching(/different connector resource/i),
+  });
+});
+
+it("does not mistake a cancelled wait for a manager decline or lose a committed review", async () => {
+  const { call, store } = await setup();
+  const cancel: ToolAsk = async () => ({ action: "cancel" });
+  expect(await call("get_contact_email", { corpId: "TEST" }, cancel)).toEqual({
+    type: "result",
+    data: { status: "cancelled" },
+  });
+  expect(await call("review_doctor_excel", {}, cancel)).toEqual({
+    type: "result",
+    data: { status: "unconfirmed" },
+  });
+  const confirmed = {
+    updated: 1,
+    pending: 2,
+    month: "2027-03",
+    monthRecorded: true,
+    accountsCreated: 1,
+    deactivated: 0,
+  };
+  expect(
+    await call("review_doctor_excel", { month: "2027-02" }, async (q) => {
+      await store.put(`contact-receipt:${q.contactReview!.requestId}`, {
+        ...confirmed,
+        password: "never-return-this",
+      });
+      return { action: "cancel" };
+    }),
+  ).toEqual({ type: "result", data: { status: "applied", ...confirmed } });
+});
+
+it("recovers a committed review when the question event stream fails after the save", async () => {
+  const { call, store, records } = await setup();
+  const saved = { month: "2027-02", updated: 1, pending: 0 };
+  const ask = vi.fn<ToolAsk>(async (q) => {
+    await store.put(`contact-receipt:${q.contactReview!.requestId}`, {
+      ...saved,
+      issued: ["private"],
+    });
+    throw new Error("Question stream interrupted");
+  });
+  expect(await call("review_doctor_excel", {}, ask)).toEqual({
+    type: "result",
+    data: { status: "applied", ...saved },
+  });
+  expect(ask).toHaveBeenCalledTimes(1);
+  expect([...records.keys()].some((k) => k.startsWith("contact-chat:"))).toBe(false);
+});
+
+it("reports an interrupted wait without a receipt as unconfirmed and closes the request", async () => {
+  const { call, records } = await setup();
+  expect(
+    await call("propose_contact_changes", change, async () => {
+      throw new Error("Question stream interrupted");
+    }),
+  ).toEqual({ type: "result", data: { status: "unconfirmed" } });
+  expect([...records.keys()].some((k) => k.startsWith("contact-chat:"))).toBe(false);
+});
+
 it("requires a valid proposal and uses only the native card's receipt to report completion", async () => {
   const { call, store, locked } = await setup();
   const ask = vi.fn<ToolAsk>(async (question) => {
@@ -433,6 +637,59 @@ it("requires a valid proposal and uses only the native card's receipt to report 
     type: "result",
     data: { status: "applied", updated: 1, pending: 0 },
   });
+});
+
+it("binds a chat edit to the Guest registration, not just a reused Corp ID", async () => {
+  const { call, store, state } = await setup();
+  const doctor = state.doctors[0]!;
+  doctor.rotating = true;
+  await store.put("directory", state);
+  const changes = [{ corpId: doctor.corpId, team: "B" }];
+  const original = registrationKey(state, changes);
+  const result = await call(
+    "propose_contact_changes",
+    { month: "2027-01", changes },
+    async (question) => {
+      const key = `contact-chat:${question.contactReview!.requestId}`;
+      expect((await store.get(key, contactChatRequest))?.reviewBasis).toBe(original);
+      expect(JSON.stringify(question)).not.toContain(original);
+      return { action: "decline" };
+    },
+  );
+  expect(result).toEqual({ type: "result", data: { status: "declined" } });
+  state.doctors[0] = { ...doctor, id: "replacement" };
+  expect(registrationKey(state, changes)).not.toBe(original);
+});
+
+it("does not turn a historical Guest lookup or edit into an action on a new registration", async () => {
+  const { call } = await reusedGuestContacts();
+  const ask = vi.fn<ToolAsk>(async () => accept);
+  const month = "2020-02";
+  const corpId = "TEST";
+  const listed = await call("list_doctors", { month, corpId });
+  expect(listed).toMatchObject({
+    data: { contacts: [{ corpId, name: "Former Guest", archivedGuest: true }] },
+  });
+  expect(JSON.stringify(listed)).not.toContain("@example.org");
+  for (const [name, args] of [
+    ["get_contact_email", { corpId }],
+    ["propose_contact_changes", change],
+  ] as const) {
+    expect(await call(name, args, ask)).toEqual({
+      type: "result",
+      data: { status: "month_required" },
+    });
+    expect(await call(name, { ...args, month }, ask)).toEqual({
+      type: "result",
+      data: { status: "archived_guest", month },
+    });
+  }
+  expect(ask).not.toHaveBeenCalled();
+  expect(await call("get_contact_email", { corpId, month: "2027-01" }, ask)).toMatchObject({
+    data: { corpId, email: "dr@example.org" },
+  });
+  expect(ask).toHaveBeenCalledTimes(1);
+  expect(ask.mock.calls[0]![0].message).toContain("2027-01");
 });
 
 it("requires fresh consent for each private lookup and refuses stale authorization", async () => {

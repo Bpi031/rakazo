@@ -205,6 +205,16 @@ function labels(label: string): ContactColumn[] {
   return [...new Set(matches.filter((v): v is ContactColumn => !!v))];
 }
 
+function mappedLetters(columns: Mapping) {
+  const letters = fields.map((field) => columns[field]?.trim().toUpperCase());
+  // Preserve the Specialty slot if Eligible call is present without it.
+  if (!columns.eligibleCall) {
+    letters.pop();
+    if (!columns.specialty) letters.pop();
+  }
+  return letters;
+}
+
 function standardLetters(columns: Header[]) {
   const header = new Map(columns.map(({ label, letter }) => [key(label), letter]));
   if (
@@ -212,20 +222,21 @@ function standardLetters(columns: Header[]) {
     fields.every((field) => header.has(key(contactTemplate[field])))
   )
     return fields.map((field) => header.get(key(contactTemplate[field]))!);
-  // The legacy hospital workbook keeps seven fields in order, with optional Specialty.
-  const specialty = columns.filter(({ label }) => {
-    const matches = labels(label);
-    return matches.length === 1 && matches[0] === "specialty";
-  });
-  if (specialty.length > 1) return;
-  const group = columns.slice(0, original.length + specialty.length);
-  if (group.some(({ letter }, i) => letter !== "ABCDEFGH"[i])) return;
+  // The seven original fields stay in order. A second recognized heading
+  // is not a side note: it requires an explicit column choice in chat.
+  const { mapping, ambiguous } = suggest(columns);
+  if (ambiguous.length) return;
+  const width = original.length + Number(!!mapping.specialty) + Number(!!mapping.eligibleCall);
+  const group = columns.slice(0, width);
+  if (group.length !== width || group.some(({ letter }, i) => letter !== "ABCDEFGHI"[i])) return;
   const normalize = (s: string) => s.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
-  const ordered = group.filter((column) => column !== specialty[0]);
+  const ordered = group.filter(
+    ({ letter }) => letter !== mapping.specialty && letter !== mapping.eligibleCall,
+  );
   if (ordered.length !== original.length) return;
   if (!original.every((label, i) => normalize(ordered[i]?.label ?? "") === normalize(label)))
     return;
-  return [...ordered, ...specialty].map((column) => column.letter);
+  return mappedLetters(mapping);
 }
 
 function suggest(columns: Header[], hints: ContactLayout["columns"] = {}) {
@@ -407,7 +418,7 @@ export function inspectContactWorkbook(
       !hints.columns &&
       selected.originalShape &&
       !ambiguous.length &&
-      standardLetters(columns)?.length === columns.length;
+      standardLetters(columns)?.filter(Boolean).length === columns.length;
     return { sheets, sheet, headerRow, columns, mapping, ambiguous, alternatives, standard };
   });
 }
@@ -435,11 +446,7 @@ export function mappedContactRows(
     if (!name) throw new ContactWorkbookError("sheet");
     if (!headerRow || !Number.isSafeInteger(headerRow) || headerRow < 1 || headerRow > 1048576)
       throw new ContactWorkbookError("header");
-    const letters = fields.map((field) => columns[field]?.trim().toUpperCase());
-    if (!columns.eligibleCall) {
-      letters.pop();
-      if (!columns.specialty) letters.pop();
-    }
+    const letters = mappedLetters(columns);
     const mapped = letters.filter((v): v is string => !!v);
     if (!letters[0] || !letters[3] || mapped.some((letter) => !/^[A-Z]{1,3}$/.test(letter)))
       throw new ContactWorkbookError("mapping");

@@ -216,7 +216,12 @@ function Preview({
       const { directory } = file;
       const { skipped, ...data } = batch;
       if (!data.changes.length) return { skipped, preview: null };
-      const workbook = { ...data, revision: directory.revision, month };
+      const workbook = {
+        ...data,
+        skippedCount: skipped.length,
+        revision: directory.revision,
+        month,
+      };
       const preview = await hospitalApi(
         "chatContacts",
         { ...input, workbook },
@@ -361,12 +366,13 @@ function Preview({
           preview={preview}
           secondaryAction={decline}
           busy={busy || !!failed || loading}
-          onConfirm={(selections) =>
+          onConfirm={(selections, deactivate) =>
             onConfirm({
               requestId,
               draftId: preview.draftId,
               reviewKey: preview.reviewKey,
               selections,
+              ...(deactivate?.length && { deactivate }),
             })
           }
         />

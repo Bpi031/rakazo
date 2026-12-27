@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { contactMonths, contactReviewRun } from "@rakazo/adapters";
 import type {
   Actor,
   ContactField,
@@ -22,7 +23,8 @@ import { guard } from "../hospital-directory.js";
 import { hospitalGeneration } from "../hospital-installation.js";
 import type { HospitalState, HospitalStore } from "../hospital-store.js";
 import { doctorsForMonth } from "../hospital-store.js";
-import { markMissing, presence, resolveAbsent } from "./absence.js";
+import { markMissing, missingForMonth, removeReturned, resolveAbsent } from "./absence.js";
+import { clearOmissions, correctedDoctors, recordMonth, reviewMonth } from "./monthly.js";
 
 const proposal = z.strictObject({
   reviewKey: z.uuid(),
@@ -34,7 +36,9 @@ const proposal = z.strictObject({
   scope: hospitalActions.prepareContacts.shape.scope,
   month: hospitalActions.directory.shape.month,
   revision: z.number().int(),
-  changes: z.array(contactChange).min(1).max(1000),
+  changes: z.array(contactChange).max(1000),
+  repeatPrevious: z.literal(true).optional(),
+  skippedCount: hospitalActions.prepareContacts.shape.skippedCount,
   skippedCodes: hospitalActions.prepareContacts.shape.skippedCodes,
 });
 type Draft = z.infer<typeof proposal>;
@@ -61,6 +65,14 @@ function isMonthlyField(field: ContactField) {
 const listed = (draft: Draft) =>
   new Set([...draft.skippedCodes, ...draft.changes.map((row) => row.corpId)]);
 
+// A skipped code prevents a false omission on older imports, but is not a
+// verified return. Only positively identified rows may reset a streak.
+function matchedCodes(draft: Draft, rows: ContactProposal["rows"]) {
+  const excluded = new Set(draft.skippedCodes);
+  for (const row of rows) if (row.blocked) excluded.add(row.corpId);
+  return new Set(draft.changes.map((row) => row.corpId).filter((code) => !excluded.has(code)));
+}
+
 async function prepare(store: HospitalStore, state: HospitalState, draft: Draft) {
   guard(
     new Set(draft.changes.map((row) => row.corpId)).size === draft.changes.length,
@@ -75,6 +87,7 @@ async function prepare(store: HospitalStore, state: HospitalState, draft: Draft)
 
 async function chatRequest(
   store: HospitalStore,
+  state: HospitalState,
   owner: string,
   generation: number,
   chat: NonNullable<Draft["chat"]>,
@@ -86,19 +99,26 @@ async function chatRequest(
     "Review no longer available.",
     404,
   );
-  const run = await store.tx.run.findFirst({
-    where: {
-      id: request.runId,
-      spaceId: store.spaceId,
-      userId: owner,
-      status: "running",
-      thread: { spaceId: store.spaceId, groupId: null, externalConversationId: null },
-    },
-    select: { threadId: true, branchId: true, thread: { select: { activeBranchId: true } } },
-  });
-  guard(run && run.thread.activeBranchId === run.branchId, "This conversation has changed.", 409);
+  if (request.changes || request.repeatPrevious) {
+    const basis = request.changes
+      ? contactMonths.registrationKey(state, request.changes)
+      : (await contactMonths.read(store, generation))?.version;
+    guard(
+      request.reviewBasis ? request.reviewBasis === basis : request.revision === state.revision,
+      "The contact list changed. Ask the bot for a new review.",
+      409,
+    );
+  }
+  const run = await contactReviewRun(store, request.runId, owner);
+  guard(run, "This conversation has changed.", 409);
   const message = await store.tx.message.findFirst({
-    where: { id: messageId, runId: request.runId, threadId: run.threadId, role: "bot" },
+    where: {
+      id: messageId,
+      runId: request.runId,
+      threadId: run.threadId,
+      branchId: run.branchId,
+      role: "bot",
+    },
     select: { id: true, blocks: true },
   });
   guard(
@@ -117,17 +137,9 @@ async function chatRequest(
   return { request, threadId: run.threadId };
 }
 
-async function review(
-  store: HospitalStore,
-  state: HospitalState,
-  draft: Draft,
-  draftId: string,
-): Promise<{ preview: ContactProposal; snapshot: string }> {
+async function review(store: HospitalStore, state: HospitalState, draft: Draft, draftId: string) {
   const { month, changes, source, revision, scope } = draft;
-  const roster = doctorsForMonth(state, month);
-  const historical = new Set(
-    state.pastGuests?.filter((p) => roster.includes(p.doctor)).map((p) => p.doctor.corpId),
-  );
+  const roster = new Map(doctorsForMonth(state, month).map((d) => [d.corpId, d]));
   const existing = new Map<string, HospitalDoctor[]>();
   for (const d of state.doctors) existing.set(d.corpId, [...(existing.get(d.corpId) ?? []), d]);
   const rows: ContactProposal["rows"] = [];
@@ -136,16 +148,18 @@ async function review(
     const { corpId } = change;
     const group = existing.get(corpId) ?? [];
     const d = group[0];
+    const visible = roster.get(corpId);
     const monthly = d && state.months[month]?.[d.id];
     const row: ContactProposal["rows"][number] = {
       corpId,
-      name: d?.name ?? change.name ?? "",
+      name: visible?.name ?? change.name ?? "",
       isNew: !d,
       fields: [],
     };
-    // Never upgrade an unverified self-registration or reactivate an account through import.
+    // A Corp ID may refer to an archived Guest or no registration in this month.
+    // Only a matching current record (or a genuinely new doctor) can be edited.
     if (
-      historical.has(corpId) ||
+      visible?.id !== d?.id ||
       group.length > 1 ||
       (d && (!d.active || !d.verified)) ||
       (!d && !change.name) ||
@@ -181,27 +195,42 @@ async function review(
       targets.push([d.id, !!d.rotating, credentials ? (account?.version ?? "") : !!account?.login]);
     }
   }
-  const missing: ContactProposal["missing"] = [];
-  const returned: ContactProposal["returned"] = [];
-  if (source === "excel" && scope === "full") {
-    const saved = await presence(store, month);
-    const codes = listed(draft);
-    const reviewed = new Set(saved.reviewed);
-    const absent = new Set(saved.absent);
-    if (month >= saved.month)
-      for (const d of state.doctors) {
-        if (d.active && d.verified && codes.has(d.corpId) && absent.has(d.id))
-          returned.push({ name: d.name, corpId: d.corpId });
-        if (d.active && d.verified && !codes.has(d.corpId) && !reviewed.has(d.id))
-          missing.push({ name: d.name, corpId: d.corpId });
-      }
+  const complete =
+    draft.skippedCount === 0 && !draft.skippedCodes.length && !rows.some((r) => r.blocked);
+  const evidence =
+    source === "excel" && scope === "full"
+      ? await reviewMonth(store, state, draft, listed(draft), complete)
+      : undefined;
+  const { monthly, missing = [], returned = [] } = evidence ?? {};
+  const correction =
+    source === "excel" && draft.skippedCount !== undefined && monthly?.status !== "record";
+  const returnedIds: string[] = [];
+  if (correction) {
+    const matches = matchedCodes(draft, rows);
+    for (const d of await correctedDoctors(store, state, draft.generation, month, matches)) {
+      returned.push({ name: d.name, corpId: d.corpId });
+      returnedIds.push(d.id);
+    }
   }
   // Leave submissions and approvals share the directory revision. Only the reviewed changes,
   // their target identities and the account actions they imply must still match under the lock.
   const snapshot = createHash("sha256")
-    .update(JSON.stringify({ scope, rows, targets, missing, returned }))
+    .update(
+      JSON.stringify({
+        scope,
+        rows,
+        targets,
+        missing,
+        returned,
+        returnedIds,
+        monthly,
+        version: evidence?.version,
+        accounts: evidence?.targets,
+        months: evidence?.months,
+      }),
+    )
     .digest("hex");
-  const preview = {
+  const preview: ContactProposal = {
     draftId,
     reviewKey: draft.reviewKey,
     month,
@@ -210,8 +239,9 @@ async function review(
     rows,
     missing,
     returned,
+    monthly,
   };
-  return { preview, snapshot };
+  return { preview, snapshot, evidence, correction, returnedIds };
 }
 
 async function apply(
@@ -219,16 +249,24 @@ async function apply(
   state: HospitalState,
   userId: string,
   draft: Draft,
-  preview: ContactProposal,
+  { preview, evidence, correction, returnedIds }: Awaited<ReturnType<typeof review>>,
   input: HospitalInput<"confirmContacts">,
 ) {
-  const { selections, draftId } = input;
+  const { selections, draftId, deactivate = [] } = input;
+  const record = evidence?.monthly.status === "record";
   guard(
-    selections.length || preview.missing.length || preview.returned.length,
+    selections.length || preview.missing.length || preview.returned.length || record,
     "No changes selected.",
     400,
   );
   const { month, source } = draft;
+  const eligible = new Set(preview.missing.map((d) => d.deactivateId).filter(Boolean));
+  guard(
+    new Set(deactivate).size === deactivate.length &&
+      deactivate.every((id) => record && eligible.has(id)),
+    "Only reviewed accounts missing for three consecutive months can be deactivated.",
+    400,
+  );
   guard(
     new Set(selections.map((s) => s.corpId)).size === selections.length,
     "Duplicate selection.",
@@ -309,26 +347,71 @@ async function apply(
       rotating: doctor.rotating,
     });
   }
-  const pending =
-    source === "excel" && draft.scope === "full"
-      ? await markMissing(store, state, month, listed(draft))
-      : [];
+  for (const id of deactivate) {
+    const doctor = state.doctors.find((d) => d.id === id);
+    guard(doctor?.active && doctor.verified && !doctor.rotating, "Review this account again.", 409);
+    doctor.active = false;
+    delete state.bindings[id];
+    await revokeDoctorAccount(store, id);
+  }
+  if (evidence && (record || draft.skippedCount === undefined))
+    await markMissing(store, state, month, evidence.codes);
   const issued = await provisionDoctorAccounts(store, state, changed);
+  if (record && evidence) await recordMonth(store, state, draft.generation, evidence);
+  else if (source === "excel") {
+    await clearOmissions(store, state, draft.generation, month, matchedCodes(draft, preview.rows));
+    if (correction) await removeReturned(store, month, new Set(returnedIds));
+  }
+  // Targeted edits can leave earlier absences open even when no new ones were added.
+  const pending = await missingForMonth(store, state, month);
   await store.save(
     state,
     userId,
     "confirmContacts",
-    JSON.stringify({ source, scope: draft.scope, draftId, month, history, pending }),
+    JSON.stringify({
+      source,
+      scope: draft.scope,
+      draftId,
+      month,
+      history,
+      pending,
+      monthly: preview.monthly,
+      returnedIds,
+      deactivated: deactivate,
+      issued: issued.length,
+    }),
   );
   await store.remove(draftKey(draftId));
-  return { updated: changed.length, issued, pending: pending.length };
+  return {
+    updated: changed.length,
+    issued,
+    pending: pending.length,
+    ...(deactivate.length ? { deactivated: deactivate.length } : {}),
+    ...(draft.skippedCount !== undefined ? { monthRecorded: !!record } : {}),
+  };
+}
+
+function repeated(month: string) {
+  return {
+    month,
+    scope: "full" as const,
+    repeatPrevious: true as const,
+    changes: [],
+    skippedCodes: [],
+    skippedCount: 0,
+  };
 }
 
 export async function contactAction(
   store: HospitalStore,
   state: HospitalState,
   actor: Actor,
-  action: "prepareContacts" | "chatContacts" | "confirmContacts" | "resolveAbsent",
+  action:
+    | "prepareContacts"
+    | "repeatContacts"
+    | "chatContacts"
+    | "confirmContacts"
+    | "resolveAbsent",
   input: unknown,
   notify: (threadId: string, seq: number) => void,
 ) {
@@ -337,8 +420,11 @@ export async function contactAction(
     return resolveAbsent(store, state, userId, hospitalActions.resolveAbsent.parse(input));
   const generation = await hospitalGeneration(store);
   guard(generation);
-  if (action === "prepareContacts") {
-    const data = hospitalActions.prepareContacts.parse(input);
+  if (action === "prepareContacts" || action === "repeatContacts") {
+    const data =
+      action === "repeatContacts"
+        ? repeated(hospitalActions.repeatContacts.parse(input).month)
+        : hospitalActions.prepareContacts.parse(input);
     const draft: Draft = {
       ...data,
       revision: state.revision,
@@ -351,12 +437,14 @@ export async function contactAction(
   }
   if (action === "chatContacts") {
     const { workbook, ...chat } = hospitalActions.chatContacts.parse(input);
-    const { request } = await chatRequest(store, userId, generation, chat);
+    const { request } = await chatRequest(store, state, userId, generation, chat);
     guard(!!request.artifactId === !!workbook, "Review the attached workbook.", 400);
     const draft = proposal.parse({
-      ...(workbook ?? { month: request.month, changes: request.changes, skippedCodes: [] }),
+      ...(request.repeatPrevious && request.month
+        ? repeated(request.month)
+        : (workbook ?? { month: request.month, changes: request.changes, skippedCodes: [] })),
       chat,
-      source: workbook ? "excel" : "bot",
+      source: workbook || request.repeatPrevious ? "excel" : "bot",
       owner: userId,
       generation,
       reviewKey: randomUUID(),
@@ -377,14 +465,14 @@ export async function contactAction(
     "Review the proposed changes before confirming.",
   );
   guard(draft.chat || draft.source === "excel");
-  const { preview, snapshot } = await review(store, state, draft, draftId);
+  const current = await review(store, state, draft, draftId);
   guard(
-    snapshot === draft.snapshot,
+    current.snapshot === draft.snapshot,
     "The contact list changed. Reload the review before confirming.",
     409,
   );
-  if (!draft.chat) return apply(store, state, userId, draft, preview, confirmation);
-  const { request, threadId } = await chatRequest(store, userId, generation, draft.chat);
+  if (!draft.chat) return apply(store, state, userId, draft, current, confirmation);
+  const { request, threadId } = await chatRequest(store, state, userId, generation, draft.chat);
   const { requestId, messageId } = draft.chat;
   const seq = await acceptContactReview(store.tx, {
     threadId,
@@ -395,10 +483,35 @@ export async function contactAction(
     runId: request.runId,
   });
   guard(seq !== undefined, "This review has closed.", 409);
-  const result = await apply(store, state, userId, draft, preview, confirmation);
+  const result = await apply(store, state, userId, draft, current, confirmation);
+  const priorAccounts = new Set(
+    current.preview.rows.filter((row) => row.account === "personal").map((row) => row.corpId),
+  );
+  const credentialsReissued = result.issued.filter((item) => priorAccounts.has(item.corpId)).length;
+  // A saved row can still have unchecked edits. Report counts only, never the selections.
+  const selected = new Map(confirmation.selections.map((s) => [s.corpId, s]));
+  const incompleteRows = current.preview.rows.filter((row) => {
+    const choice = selected.get(row.corpId);
+    return (
+      !choice ||
+      (row.resetPassword && !choice.resetPassword) ||
+      row.fields.some(({ field }) => !choice.fields.includes(field))
+    );
+  }).length;
   await store.put(
     `contact-receipt:${requestId}`,
-    { updated: result.updated, pending: result.pending },
+    {
+      month: draft.month,
+      updated: result.updated,
+      incompleteRows: incompleteRows || undefined,
+      skippedRows: draft.skippedCount || undefined,
+      absencesCleared: current.returnedIds.length || undefined,
+      pending: result.pending,
+      accountsCreated: result.issued.length - credentialsReissued,
+      credentialsReissued,
+      deactivated: result.deactivated ?? 0,
+      monthRecorded: result.monthRecorded,
+    },
     new Date(Date.now() + 15 * 60_000),
   );
   await store.remove(`contact-chat:${requestId}`);

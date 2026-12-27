@@ -173,8 +173,11 @@ export function ContactCheck({
     setRows(undefined);
     setError("");
   }
-  async function review(selections?: HospitalInput<"confirmContacts">["selections"]) {
-    if (!batch || !unlocked || !view.canManageDirectory) return;
+  async function review(
+    selections?: HospitalInput<"confirmContacts">["selections"],
+    deactivate?: string[],
+  ) {
+    if (!unlocked || !view.canManageDirectory) return;
     setBusy(true);
     setError("");
     const options = { spaceId: view.spaceId };
@@ -182,12 +185,17 @@ export function ContactCheck({
       if (preview && selections) {
         const result = await hospitalApi(
           "confirmContacts",
-          { draftId: preview.draftId, reviewKey: preview.reviewKey, selections },
+          {
+            draftId: preview.draftId,
+            reviewKey: preview.reviewKey,
+            selections,
+            ...(deactivate?.length && { deactivate }),
+          },
           options,
         );
         close();
         onSaved(result);
-      } else {
+      } else if (batch) {
         setScope(batch.scope);
         setPreview(
           await hospitalApi(
@@ -198,9 +206,15 @@ export function ContactCheck({
               revision: view.revision,
               changes: batch.changes,
               skippedCodes: batch.skippedCodes,
+              skippedCount: batch.skipped.length,
             },
             options,
           ),
+        );
+      } else if (view.repeatFrom) {
+        setOpen(true);
+        setPreview(
+          await hospitalApi("repeatContacts", { month, revision: view.revision }, options),
         );
       }
     } catch (e) {
@@ -254,6 +268,11 @@ export function ContactCheck({
       >
         <Trans>Check Excel</Trans>
       </Button>
+      {unlocked && view.canManageDirectory && view.repeatFrom && (
+        <Button type="button" variant="outline" disabled={busy} onClick={() => review()}>
+          <Trans>Same contacts as {view.repeatFrom}</Trans>
+        </Button>
+      )}
       <Dialog
         open={open}
         onOpenChange={(next) => {
@@ -324,7 +343,7 @@ export function ContactCheck({
                 </div>
               )}
             </>
-          ) : (
+          ) : busy || error ? null : (
             <p role="alert" className="text-sm">
               <Trans>
                 Could not read the list. Choose a single-sheet .xlsx file up to 5 MB with up to

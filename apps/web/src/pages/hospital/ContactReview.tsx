@@ -50,7 +50,10 @@ export function WorkbookScope({
         onValueChange={onChange}
       />
       {value === "partial" ? (
-        <Trans>Blank cells and unlisted doctors stay unchanged.</Trans>
+        <Trans>
+          Blank cells and unlisted doctors stay unchanged. This month will not count toward
+          deactivation.
+        </Trans>
       ) : (
         <span>
           <Trans>Flag unlisted doctors for review.</Trans>{" "}
@@ -70,10 +73,14 @@ export function ContactReview({
   preview: ContactProposal;
   busy: boolean;
   secondaryAction?: React.ReactNode;
-  onConfirm: (selections: HospitalInput<"confirmContacts">["selections"]) => void;
+  onConfirm: (
+    selections: HospitalInput<"confirmContacts">["selections"],
+    deactivate?: string[],
+  ) => void;
 }) {
   const { t } = useLingui();
-  const { rows, month, missing, returned = [], reviewKey } = preview;
+  const { rows, month, missing, returned = [], reviewKey, monthly } = preview;
+  const record = monthly?.status === "record";
   // On reload carry only matching choices forward. Changed values, new rows and credential
   // operations need a fresh decision, even when a Corp ID has stayed the same.
   const [included, setIncluded] = useState(() => {
@@ -88,6 +95,9 @@ export function ContactReview({
   });
   const [resets, setResets] = useState(new Set<string>());
   const [guests, setGuests] = useState(new Set<string>());
+  const [removals, setRemovals] = useState(new Set<string>());
+  const eligible = missing.flatMap((d) => (d.deactivateId ? [{ ...d, id: d.deactivateId }] : []));
+  const deactivate = eligible.filter((d) => removals.has(`${reviewKey}:${d.id}`)).map((d) => d.id);
   const fieldLabels: Record<ContactField, string> = {
     name: t`Name`,
     alias: t`Add alias`,
@@ -134,17 +144,71 @@ export function ContactReview({
   return (
     <>
       <p className="text-sm">
-        <Trans>
-          Review changes for {month}. New doctors will be verified. Guest access is independent of
-          Rotate Out.
-        </Trans>
+        {monthly?.repeatFrom ? (
+          <Trans>
+            Confirm the same doctor list as {monthly.repeatFrom} for {month}. Monthly roster fields
+            will not be copied.
+          </Trans>
+        ) : (
+          <Trans>
+            Review changes for {month}. New doctors will be verified. Guest access is independent of
+            Rotate Out.
+          </Trans>
+        )}
       </p>
+      {record && (
+        <p className="text-sm text-muted-foreground">
+          <Trans>
+            Confirming counts {month} once. After three consecutive missing months, you can choose
+            which accounts to deactivate.
+          </Trans>
+        </p>
+      )}
+      {monthly?.status === "incomplete" && (
+        <p className="text-sm text-destructive">
+          <Trans>
+            Only valid rows can be imported. Resolve skipped or blocked rows and upload again to
+            count this month.
+          </Trans>
+        </p>
+      )}
+      {monthly?.status === "historical" && (
+        <p className="text-sm">
+          <Trans>This older list cannot advance the missing-month count.</Trans>
+        </p>
+      )}
       <p aria-live="polite" className="text-sm font-medium">
         <Trans>
           New doctors {added} · Guests {guestCount} · Temporary passwords {passwords}
         </Trans>
       </p>
       <div className="max-h-[48dvh] overflow-auto rounded-md border divide-y">
+        {!!eligible.length && (
+          <fieldset className="space-y-2 p-3 text-sm">
+            <legend className="float-start w-full font-medium">
+              <Trans>Missing for at least three consecutive months</Trans>
+            </legend>
+            <p className="clear-both text-muted-foreground">
+              <Trans>
+                Selected doctors will lose access and be signed out. Their past requests will be
+                kept.
+              </Trans>
+            </p>
+            {eligible.map(({ id, name, corpId }) => (
+              <label key={id} className="flex items-center gap-2 wrap-anywhere">
+                <input
+                  type="checkbox"
+                  disabled={busy}
+                  checked={deactivate.includes(id)}
+                  onChange={() => setRemovals(toggle(removals, `${reviewKey}:${id}`))}
+                />
+                <Trans>
+                  Deactivate {name} ({corpId})
+                </Trans>
+              </label>
+            ))}
+          </fieldset>
+        )}
         {!rows.length && !missing.length && !returned.length && (
           <p className="p-3 text-sm">
             <Trans>No changes found.</Trans>
@@ -262,11 +326,20 @@ export function ContactReview({
         {!!missing.length && (
           <details className="p-3 text-sm">
             <summary className="cursor-pointer">
-              <Trans>Missing from this list ({missing.length}). Flag for review only.</Trans>
+              {record ? (
+                <Trans>Missing from this list ({missing.length})</Trans>
+              ) : (
+                <Trans>Missing from this list ({missing.length}). Flag for review only.</Trans>
+              )}
             </summary>
             {missing.map((d) => (
               <p key={d.corpId}>
-                {d.name} ({d.corpId})
+                {d.name} ({d.corpId}){" "}
+                {d.consecutive && (
+                  <span className="text-muted-foreground">
+                    <Trans>Consecutive months: {d.consecutive} of 3</Trans>
+                  </span>
+                )}
               </p>
             ))}
           </details>
@@ -275,10 +348,19 @@ export function ContactReview({
       <div className="flex flex-wrap items-center justify-end gap-2">
         {secondaryAction}
         <Button
-          disabled={busy || (!count && !missing.length && !returned.length)}
-          onClick={() => onConfirm(selections)}
+          variant={deactivate.length ? "destructive" : "default"}
+          disabled={busy || (!record && !count && !missing.length && !returned.length)}
+          onClick={() =>
+            deactivate.length ? onConfirm(selections, deactivate) : onConfirm(selections)
+          }
         >
-          {count ? <Trans>Confirm changes ({count})</Trans> : <Trans>Confirm list review</Trans>}
+          {deactivate.length ? (
+            <Trans>Confirm and deactivate ({deactivate.length})</Trans>
+          ) : count ? (
+            <Trans>Confirm changes ({count})</Trans>
+          ) : (
+            <Trans>Confirm list review</Trans>
+          )}
         </Button>
       </div>
     </>
@@ -322,7 +404,7 @@ export function AbsentDoctors({
   return (
     <details className="rounded-md border p-3 text-sm">
       <summary className="cursor-pointer font-medium">
-        <Trans>Missing from the latest list ({people.length})</Trans>
+        <Trans>Missing from the latest list ({people.length})</Trans> · {month}
       </summary>
       {error && (
         <p role="alert" className="text-destructive">
@@ -342,15 +424,10 @@ export function AbsentDoctors({
               { value: "keep", label: t`Keep` },
               { value: "Out1", label: t`Rotate out (Out1)` },
               { value: "Out2", label: t`Rotate out (Out2)` },
-              { value: "remove", label: t`Remove from active list and disable account` },
             ]}
             onValueChange={(v) => setChoices(new Map(choices).set(id, v))}
           />
-          <Button
-            variant={choices.get(id) === "remove" ? "destructive" : "outline"}
-            disabled={busy}
-            onClick={() => resolve(id)}
-          >
+          <Button variant="outline" disabled={busy} onClick={() => resolve(id)}>
             <Trans>Confirm review</Trans>
           </Button>
         </div>

@@ -97,7 +97,7 @@ export function WardExchange({
   const acknowledgementId = useId();
   const source = workbook?.nativeWorkbook;
   const contactName = `Doctor locations - ${month}.xlsx`;
-  const { handoff } = view;
+  const { handoff, pendingContactCount = 0 } = view;
   const located = new Set(analysis?.assignments.map((entry) => entry.corpId));
   const unlocated = view.doctors.filter((doctor) => !located.has(doctor.corpId));
   const toConfirm = view.doctors.filter(
@@ -138,6 +138,7 @@ export function WardExchange({
         !source ||
         !ready ||
         !view.canPublish ||
+        pendingContactCount > 0 ||
         !baseline ||
         reviewRequired
       )
@@ -365,6 +366,7 @@ export function WardExchange({
   );
   if (
     !handoff &&
+    !pendingContactCount &&
     !(view.canPublish && source && view.doctors.length) &&
     !view.legacyHandoff &&
     !view.history?.length
@@ -381,6 +383,14 @@ export function WardExchange({
             : "flex shrink-0 flex-wrap items-center gap-2 px-4 pt-2 text-body-sm"
       }
     >
+      {pendingContactCount > 0 && (
+        <p role="status" className="w-full text-body-sm text-warning">
+          <Trans>
+            Missing doctors for {month}: {pendingContactCount}. A manager needs to review them in
+            Doctor Contact List before sharing the current files.
+          </Trans>
+        </p>
+      )}
       {handoff && (
         <>
           <div className={source ? "me-auto min-w-0 max-w-full" : "space-y-1"}>
@@ -395,7 +405,7 @@ export function WardExchange({
               {new Date(handoff.updatedAt).toLocaleString()}
             </time>
           </div>
-          {handoff.stale ? (
+          {pendingContactCount ? null : handoff.stale ? (
             <span role="status" className="text-warning">
               <Trans>Monthly data changed. Review and share a new copy.</Trans>
             </span>
@@ -503,7 +513,7 @@ export function WardExchange({
         <Button
           size="sm"
           className="ms-auto"
-          disabled={disabled || !ready || !baseline || reviewRequired}
+          disabled={disabled || !ready || !baseline || reviewRequired || pendingContactCount > 0}
           onClick={() => {
             setAcknowledged(false);
             prepare.reset();
@@ -603,6 +613,7 @@ export function WardExchange({
                   !ready ||
                   disabled ||
                   !prepared ||
+                  pendingContactCount > 0 ||
                   reviewRequired ||
                   (prepared.toConfirm.length > 0 && !acknowledged)
                 }

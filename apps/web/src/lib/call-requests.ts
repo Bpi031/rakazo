@@ -101,8 +101,9 @@ export function groupCallRequests(rows: readonly CallRequestRow[]) {
 export function callRequestGroup(row: CallRequestRow, requests: readonly CallRequestRow[]) {
   return requests
     .filter((candidate) =>
-      row.corpId
-        ? candidate.corpId === row.corpId &&
+      row.corpId && row.identity !== "missing"
+        ? candidate.identity !== "missing" &&
+          candidate.corpId === row.corpId &&
           candidate.date === row.date &&
           candidate.kind === row.kind
         : candidate.id === row.id,

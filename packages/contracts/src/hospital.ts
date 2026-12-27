@@ -61,6 +61,7 @@ export type HospitalWardBatch = {
 };
 export type HospitalWardView = {
   publicationToken: string;
+  pendingContactCount?: number;
   canPublish: boolean;
   canDownload: boolean;
   doctors: HospitalWardDoctor[];
@@ -165,6 +166,9 @@ export const contactChatRequest = z.strictObject({
   artifactId: id.optional(),
   fileName: z.string().min(1).max(512).optional(),
   changes: z.array(contactChange).min(1).max(100).optional(),
+  repeatPrevious: z.literal(true).optional(),
+  // Private worker-to-API record. Older pending requests only carry revision.
+  reviewBasis: z.union([z.uuid(), z.hex().length(64)]).optional(),
 });
 export type ContactChatRequest = z.infer<typeof contactChatRequest>;
 export type ContactField = Exclude<keyof ContactChange, "corpId" | "resetPassword">;
@@ -184,7 +188,8 @@ export type ContactProposal = {
     resetPassword?: boolean;
     fields: { field: ContactField; before: string; after: string }[];
   }[];
-  missing: { corpId: string; name: string }[];
+  monthly?: { status: "record" | "incomplete" | "historical"; repeatFrom?: string };
+  missing: { corpId: string; name: string; consecutive?: number; deactivateId?: string }[];
   returned: { corpId: string; name: string }[];
 };
 const workbook = z.strictObject({
@@ -196,10 +201,13 @@ const workbook = z.strictObject({
     .min(1)
     .max(1000),
   skippedCodes: z.array(corpId).max(1000),
+  // Older importers cannot distinguish a clean sheet from rows missing a Corp ID.
+  skippedCount: z.number().int().nonnegative().optional(),
 });
 export const hospitalActions = {
   ...doctorAccountActions,
   prepareContacts: workbook,
+  repeatContacts: z.strictObject({ month, revision }),
   chatContacts: z.strictObject({
     requestId: z.uuid(),
     messageId: id,
@@ -209,6 +217,7 @@ export const hospitalActions = {
     requestId: z.uuid().optional(),
     draftId: z.uuid(),
     reviewKey: z.uuid(),
+    deactivate: z.array(id).max(1000).optional(),
     selections: z
       .array(
         z.strictObject({
@@ -224,7 +233,7 @@ export const hospitalActions = {
     revision,
     month,
     doctorId: id,
-    decision: z.enum(["keep", "Out1", "Out2", "remove"]),
+    decision: z.enum(["keep", "Out1", "Out2"]),
   }),
   appStatus: z.strictObject({}),
   installApp: z.strictObject({}),
@@ -311,6 +320,7 @@ export type DirectoryView = {
   passwordReviewKeys?: Record<string, string>;
   archivedDoctorIds?: string[];
   missingDoctors?: string[];
+  repeatFrom?: string;
   members: { userId: string; name: string; role: HospitalAccess }[];
 };
 export type HospitalAppStatus = {
@@ -336,8 +346,15 @@ type Results = DoctorAccountResults & {
     };
   };
   prepareContacts: ContactProposal;
+  repeatContacts: ContactProposal;
   chatContacts: ContactProposal;
-  confirmContacts: { updated: number; issued: DoctorCredential[]; pending: number };
+  confirmContacts: {
+    updated: number;
+    issued: DoctorCredential[];
+    pending: number;
+    deactivated?: number;
+    monthRecorded?: boolean;
+  };
   appStatus: HospitalAppStatus;
   installApp: HospitalAppStatus;
   uninstallApp: HospitalAppStatus;

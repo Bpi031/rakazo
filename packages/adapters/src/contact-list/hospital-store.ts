@@ -12,7 +12,7 @@ import { openAesGcm, sealAesGcm } from "@rakazo/core/node/aes-gcm";
 import type { Prisma } from "@rakazo/db";
 import { z } from "zod";
 import type { PastGuest } from "./guest-history.js";
-import { separatePastGuests } from "./guest-history.js";
+import { doctorsForMonth, separatePastGuests } from "./guest-history.js";
 
 export type HospitalTx = Prisma.TransactionClient;
 export class HospitalError extends Error {
@@ -24,7 +24,7 @@ export class HospitalError extends Error {
   }
 }
 
-export { doctorsForMonth } from "./guest-history.js";
+export { doctorsForMonth };
 
 const schema = z.object({
   bindings: z.record(z.string(), z.string()).default({}),
@@ -46,6 +46,53 @@ export type HospitalState = z.infer<typeof schema> & {
   pastGuests?: PastGuest[];
   guestStarts?: Map<string, string>;
 };
+const contactPresenceSchema = z.object({
+  month: z.string(),
+  absent: z.array(z.string()),
+  reviewed: z.array(z.string()),
+});
+export const contactPresenceKey = "contact-list-presence";
+export const priorPresenceKey = (month: string) => `${contactPresenceKey}:${month}`;
+export async function latestContactPresence(store: HospitalStore) {
+  return (
+    (await store.get(contactPresenceKey, contactPresenceSchema)) ?? {
+      month: "",
+      absent: [],
+      reviewed: [],
+    }
+  );
+}
+export async function contactPresence(store: HospitalStore, month: string) {
+  const saved = await latestContactPresence(store);
+  // Omission history identifies returning doctors. A decision only covers the reviewed month.
+  return saved.month === month ? saved : { ...saved, reviewed: [] };
+}
+// Never use the latest month's pending decisions as the review for a different month.
+export async function contactReviewQueue(store: HospitalStore, month: string) {
+  const latest = await latestContactPresence(store);
+  if (latest.month === month) return { key: contactPresenceKey, queue: latest };
+  if (latest.month < month) return null;
+  const key = priorPresenceKey(month);
+  const queue = await store.get(key, contactPresenceSchema);
+  return queue?.month === month ? { key, queue } : null;
+}
+// Historical Guest profiles are read-only. A later registration with the same
+// corporate ID is not a substitute for the doctor in the selected month.
+export function contactReviewDoctors(state: HospitalState, month: string) {
+  const visible = new Set(doctorsForMonth(state, month).map((d) => d.id));
+  return state.doctors.filter((d) => d.active && d.verified && visible.has(d.id));
+}
+export async function pendingContactIds(store: HospitalStore, state: HospitalState, month: string) {
+  const saved = await contactReviewQueue(store, month);
+  if (!saved) return new Set<string>();
+  const missing = new Set(saved.queue.absent);
+  for (const id of saved.queue.reviewed) missing.delete(id);
+  return new Set(
+    contactReviewDoctors(state, month)
+      .filter((d) => missing.has(d.id))
+      .map((d) => d.id),
+  );
+}
 // Older readers treat every stored month row as confirmed and reject blank participation.
 const unconfirmedRows = z.array(
   monthlyDoctor.omit({ participation: true }).extend({ month: z.string(), doctorId: z.string() }),
@@ -101,7 +148,7 @@ export class HospitalStore {
   async remove(key: string) {
     await this.tx.hospitalRecord.deleteMany({ where: { spaceId: this.spaceId, key } });
   }
-  async read() {
+  async read(): Promise<HospitalState> {
     const state = (await this.get("directory", schema)) ?? initialState();
     const deadline = await this.get("leave-deadline", z.number().int().min(1).max(31));
     if (deadline) state.settings = { ...state.settings, deadlineDay: deadline };

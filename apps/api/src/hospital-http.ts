@@ -7,6 +7,7 @@ import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { ZodError } from "zod";
 import { monthlyDutyRequests } from "./call-requests.js";
+import { missingForMonth, requireReviewedContacts } from "./contact-list/absence.js";
 import { contactAction } from "./contact-list/proposals.js";
 import { DoctorLoginLimited, resetDoctorPassword } from "./doctor-account.js";
 import type { LoginEffects } from "./hospital-auth.js";
@@ -99,6 +100,7 @@ export function mountHospital(
             }
             if (
               action === "prepareContacts" ||
+              action === "repeatContacts" ||
               action === "confirmContacts" ||
               action === "chatContacts" ||
               action === "resolveAbsent"
@@ -124,9 +126,10 @@ export function mountHospital(
             if (action === "supplement") {
               guard(rights.canSchedule, "Roster manager access required");
               const { month } = hospitalActions.supplement.parse(input);
+              requireReviewedContacts(await missingForMonth(store, state, month), month);
               // Directory and leave live in state. Duty writers share the same Space lock.
               const roster = doctorsForMonth(state, month);
-              const requests = await monthlyDutyRequests(tx, spaceId, month, roster);
+              const requests = await monthlyDutyRequests(store, state, month);
               const doctors = roster
                 .filter((d) => rights.canEdit || (d.active && d.verified))
                 .map(({ id, corpId, name, position, active, verified }) => ({

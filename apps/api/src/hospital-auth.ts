@@ -74,5 +74,5 @@ export async function doctorAction(
   if (action === "mine" || action === "apply")
     return leaveAction(store, state, doctor.id, action, input, doctor);
   guard(!doctor.rotating, "Use the guest link for duty requests.");
-  return personalDuty(store, doctor, action, input);
+  return personalDuty(store, state, doctor, action, input);
 }

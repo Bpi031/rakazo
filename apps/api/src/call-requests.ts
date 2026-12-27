@@ -29,10 +29,12 @@ import {
 } from "@rakazo/contracts";
 import { openAesGcm, sealAesGcm } from "@rakazo/core/node/aes-gcm";
 import type { Prisma, PrismaClient } from "@rakazo/db";
+import { z } from "zod";
 
 import { CallRequestError } from "./call-request-error.js";
 import { GuestSession } from "./guest-session.js";
 import { hospitalGeneration } from "./hospital-installation.js";
+import type { HospitalState } from "./hospital-store.js";
 import { doctorsForMonth, HospitalError, HospitalStore } from "./hospital-store.js";
 
 type Tx = Prisma.TransactionClient;
@@ -93,8 +95,40 @@ function guestPrefix(token: string) {
   return `duty-${hashToken(token).slice(0, 32)}-`;
 }
 
+function personalPrefix(spaceId: string, doctorId: string) {
+  return `personal-${hashToken(JSON.stringify([spaceId, doctorId]))}-`;
+}
+
+// Personal request IDs already bind the profile. Guest IDs bind the session for
+// retries and withdrawal; keep their profile in the same transaction, beyond logout.
+const dutyOwnersKey = (month: string) => `guest-duty-owners:${month}`;
+async function dutyDirectory(store: HospitalStore, state: HospitalState, month: string) {
+  const owners = (await store.get(dutyOwnersKey(month), z.record(z.string(), z.string()))) ?? {};
+  const doctors = new Map<string, HospitalDoctor>();
+  for (const doctor of doctorsForMonth(state, month)) {
+    if (!doctors.get(doctor.corpId)?.verified) doctors.set(doctor.corpId, doctor);
+  }
+  const reused = new Set<string>();
+  const codes = new Set(state.doctors.map((d) => d.corpId));
+  for (const { doctor } of state.pastGuests ?? []) {
+    if (codes.has(doctor.corpId)) reused.add(doctor.corpId);
+    codes.add(doctor.corpId);
+  }
+  function resolve({ id, corpId }: { id: string; corpId: string | null }) {
+    const doctor = corpId && doctors.get(corpId);
+    if (!doctor) return;
+    if (id.startsWith("personal-"))
+      return id.startsWith(personalPrefix(store.spaceId, doctor.id)) ? doctor : undefined;
+    if (Object.hasOwn(owners, id)) return owners[id] === doctor.id ? doctor : undefined;
+    // Older, unbound rows can only follow a Corp ID that was never reassigned.
+    if (!reused.has(doctor.corpId)) return doctor;
+  }
+  return { owners, doctors, resolve };
+}
+
 async function createDuty(
   store: HospitalStore,
+  state: HospitalState,
   doctor: HospitalDoctor,
   { date, kind }: CallRequestInput,
   requestId: string,
@@ -111,7 +145,13 @@ async function createDuty(
   const month = date.slice(0, 7);
   const lockId = JSON.stringify(["call-requests", spaceId, corpId, month]);
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockId}, 0))`;
-  const count = await tx.callRequest.count({
+  const { owners, doctors, resolve } = await dutyDirectory(store, state, month);
+  if (doctors.get(corpId)?.id !== doctor.id) {
+    const message = "This registration is not active for the selected month.";
+    if (portalId) throw new CallRequestError(409, message);
+    throw new HospitalError(message, 409);
+  }
+  const existing = await tx.callRequest.findMany({
     where: {
       spaceId,
       corpId,
@@ -119,7 +159,9 @@ async function createDuty(
       date: { startsWith: `${month}-` },
       deletedAt: null,
     },
+    select: { id: true },
   });
+  const count = existing.filter(({ id }) => resolve({ id, corpId })).length;
   if (count >= CALL_REQUEST_MONTHLY_LIMIT) return null;
   const request = await tx.callRequest.create({
     data: {
@@ -136,6 +178,7 @@ async function createDuty(
     },
     select: { id: true, name: true, createdAt: true },
   });
+  if (portalId) await store.put(dutyOwnersKey(month), { ...owners, [request.id]: doctor.id });
   return { ...publicRow(request), id: request.id, date, kind };
 }
 
@@ -143,12 +186,13 @@ async function createDuty(
 // guest's assertion of one. Legacy requests stay in the manager's review scope.
 export async function personalDuty(
   store: HospitalStore,
+  state: HospitalState,
   doctor: HospitalDoctor,
   action: HospitalAction,
   raw: unknown,
 ) {
   const { tx, spaceId } = store;
-  const prefix = `personal-${hashToken(JSON.stringify([spaceId, doctor.id]))}-`;
+  const prefix = personalPrefix(spaceId, doctor.id);
   const scope = {
     spaceId,
     corpId: doctor.corpId,
@@ -202,18 +246,19 @@ export async function personalDuty(
   }
   if (input.confirmedName !== doctor.name)
     throw new HospitalError("Your name changed. Sign in again.", 409);
-  const request = await createDuty(store, doctor, input, id, null, null);
+  const request = await createDuty(store, state, doctor, input, id, null, null);
   if (!request) throw new HospitalError("A maximum of 5 requests is allowed per month", 409);
   return { request };
 }
 
 // Use the caller's transaction and directory lock for both management and the monthly export.
 export async function monthlyDutyRequests(
-  tx: Tx,
-  spaceId: string,
+  store: HospitalStore,
+  state: HospitalState,
   month: string,
-  doctors: readonly HospitalDoctor[],
 ): Promise<CallRequestRow[]> {
+  const { tx, spaceId } = store;
+  const { resolve } = await dutyDirectory(store, state, month);
   const records = await tx.callRequest.findMany({
     where: {
       spaceId,
@@ -234,9 +279,7 @@ export async function monthlyDutyRequests(
     },
   });
   const requests = records.map((record): CallRequestRow => {
-    const doctor =
-      doctors.find((d) => d.corpId === record.corpId && d.verified) ??
-      doctors.find((d) => d.corpId === record.corpId);
+    const doctor = resolve(record);
     const identity = !doctor
       ? "missing"
       : !doctor.active
@@ -639,7 +682,7 @@ export class CallRequestService {
         const { id, spaceId, session } = await this.authorizePortal(tx, portalId, sessionToken);
         const { corpId: inputId, date, kind } = input;
         const store = new HospitalStore(tx, spaceId, this.directoryKey);
-        const { doctor } = await session.requireDoctor(inputId);
+        const { doctor, state } = await session.requireDoctor(inputId);
         const prior = await tx.callRequest.findUnique({ where: { id: requestId } });
         if (prior) {
           if (
@@ -664,6 +707,7 @@ export class CallRequestService {
           );
         const request = await createDuty(
           store,
+          state,
           doctor,
           input,
           requestId,
@@ -714,7 +758,7 @@ export class CallRequestService {
       const store = new HospitalStore(tx, spaceId, this.directoryKey);
       await store.lock();
       const state = await store.read();
-      const requests = await monthlyDutyRequests(tx, spaceId, month, doctorsForMonth(state, month));
+      const requests = await monthlyDutyRequests(store, state, month);
       return { spaceId, month, requests };
     });
   }
@@ -737,12 +781,16 @@ export class CallRequestService {
         },
         select: { id: true },
       });
-      const active = records.map((record) => record.id).sort();
       const state = await store.read();
-      const doctors = doctorsForMonth(state, row.date.slice(0, 7));
-      const doctor =
-        doctors.find((d) => d.corpId === row.corpId && d.verified) ??
-        doctors.find((d) => d.corpId === row.corpId);
+      const { resolve } = await dutyDirectory(store, state, row.date.slice(0, 7));
+      const doctor = resolve(row);
+      // An unlinked request is its own decision, not a duplicate from the new registration.
+      const active = doctor
+        ? records
+            .filter(({ id }) => resolve({ id, corpId: row.corpId })?.id === doctor.id)
+            .map(({ id }) => id)
+            .sort()
+        : [row.id];
       if (
         JSON.stringify(active) !== JSON.stringify([...input.expectedGroupIds].sort()) ||
         (doctor?.name ?? row.name) !== input.expectedName

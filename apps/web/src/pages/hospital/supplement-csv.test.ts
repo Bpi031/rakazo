@@ -109,6 +109,7 @@ describe("schedule supplement CSV", () => {
           duty("legacy", "02", "other", "DR-01"),
           duty("unknown", "07", "prefer_call", "UNKNOWN"),
           duty("unmatched", "07", "no_duty", null),
+          { ...duty("former-guest", "07", "no_duty", "DR-01"), identity: "missing" },
           { ...duty("inactive", "08", "no_call", "DR-03"), identity: "inactive" },
         ],
       },
@@ -116,7 +117,7 @@ describe("schedule supplement CSV", () => {
     expect(result).toEqual({
       ok: true,
       csv: `${header}\r\nDR-01,"Same ""Name"", MD",RS,Alpha,0,Out2,"1-4, 5am, 6-8, 10-12","12-no-call, 12-prefer-call, 18-no-duty, 29-prefer-round, 30-no-round"\r\nDR-02,"Same ""Name"", MD",RS,,,In,"5pm, 6am",3-no-call`,
-      omitted: { contacts: 2, monthly: 2, leave: 1, duty: 4, duplicateDuty: 1 },
+      omitted: { contacts: 2, monthly: 2, leave: 1, duty: 5, duplicateDuty: 1 },
       defaulted: [{ id: "b", name: 'Same "Name", MD', corpId: "DR-02" }],
     });
   });

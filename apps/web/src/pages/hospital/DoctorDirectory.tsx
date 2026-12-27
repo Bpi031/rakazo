@@ -502,7 +502,9 @@ function DirectoryPage() {
           <p role="status" className="text-sm">
             <Trans>
               Doctors updated: {report.updated}. Pending review: {report.pending}.
-            </Trans>
+            </Trans>{" "}
+            {report.monthRecorded && <Trans>Monthly list confirmed.</Trans>}{" "}
+            {report.deactivated && <Trans>Accounts deactivated: {report.deactivated}.</Trans>}
           </p>
         )}
         {authorizedManager && !!report?.issued.length && (

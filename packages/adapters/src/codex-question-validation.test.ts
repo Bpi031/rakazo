@@ -14,6 +14,10 @@ import { CodexProtocolRuntime } from "./codex-protocol.mjs";
 import { validateCodexQuestion } from "./codex-question-validation.js";
 import { managedModelPhase } from "./codex-transport.mjs";
 import {
+  contactScenarios,
+  contactToolFixture,
+} from "./contact-list/contact-connector.test-support.js";
+import {
   NativeAttemptLostError,
   NativeFileObservationRejected,
   NativeSessionBusyError,
@@ -887,6 +891,47 @@ describe("tool result control", () => {
     },
     { method: "turn/completed", params: { threadId: "t", turn: { id: "v", status: "completed" } } },
   ];
+
+  it.each(contactScenarios)("routes a contact MCP call once: %s", async (mode) => {
+    const {
+      tools,
+      tool: contact,
+      ask,
+      execute,
+      expected,
+      args,
+      prompts,
+    } = await contactToolFixture(mode);
+    const name = `rakazo__${contact.name}`;
+    const f = scenario([], null, undefined, [
+      { ...tool, params: { ...tool.params, tool: name, arguments: args } },
+      ...final,
+    ]);
+    const dispatch = vi.fn(execute);
+    const request: AgentRunRequest = f.request;
+    request.tools = tools;
+    request.executeTool = dispatch;
+    f.request.nativeControl.receipt = async () => ({ message: "Reviewed", status: "complete" });
+    await f.run();
+    expect(f.sent.find((m) => m.method === "thread/start")?.params).toMatchObject({
+      dynamicTools: tools.map((t) => ({
+        name: `rakazo__${t.name}`,
+        description: t.description,
+        inputSchema: t.inputSchema,
+      })),
+    });
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      contact.name,
+      args,
+      expect.any(String),
+      contact.route,
+    );
+    expect(ask).toHaveBeenCalledTimes(prompts);
+    const reply = protocolReply.parse(f.sent.find((m) => m.id === tool.id)?.result);
+    expect(reply.success).toBe(true);
+    expect(JSON.parse(reply.contentItems[0]!.text)).toEqual(expected);
+    expect(f.events.at(-1)).toEqual({ type: "done" });
+  });
 
   it("does not dispatch a second tool under the same Codex server request ID", async () => {
     const repeated = { ...tool, params: { ...tool.params, callId: "unrelated-call" } };

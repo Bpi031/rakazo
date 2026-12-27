@@ -8,14 +8,14 @@ import type { HospitalStore } from "./hospital-store.js";
 
 const installation = z.object({ active: z.boolean(), generation: z.number().int().positive() });
 
-// The caller supplies the executor's identity. Tool arguments never select a space,
-// user, thread or branch, and registration is not itself an authorization to run.
-export async function contactScope(store: HospitalStore, context: AdapterContext) {
-  const { runId, botId, userId, spaceId } = context;
-  if (!runId || !botId || spaceId !== store.spaceId || context.signal.aborted) return;
-  const installed = await store.get("app-installation", installation);
-  if (!installed?.active) return;
-  const { tx } = store;
+// The worker and the manager's confirmation must agree on the live conversation.
+export async function contactReviewRun(
+  store: HospitalStore,
+  runId: string,
+  userId: string,
+  botId?: string,
+) {
+  const { tx, spaceId } = store;
   const run = await tx.run.findFirst({
     where: {
       id: runId,
@@ -52,6 +52,19 @@ export async function contactScope(store: HospitalStore, context: AdapterContext
     run.thread.checkpointGeneration !== run.checkpointGeneration
   )
     return;
+  return run;
+}
+
+// The caller supplies the executor's identity. Tool arguments never select a space,
+// user, thread or branch, and registration is not itself an authorization to run.
+export async function contactScope(store: HospitalStore, context: AdapterContext) {
+  const { runId, botId, userId, spaceId } = context;
+  if (!runId || !botId || spaceId !== store.spaceId || context.signal.aborted) return;
+  const installed = await store.get("app-installation", installation);
+  if (!installed?.active) return;
+  const { tx } = store;
+  const run = await contactReviewRun(store, runId, userId, botId);
+  if (!run?.sourceMessageId) return;
   const messages = {
     threadId: run.threadId,
     branchId: run.branchId,
@@ -106,18 +119,25 @@ export async function reviewFile(
     select: { id: true, blocks: true },
     take: 50,
   });
+  const automatic = !input.artifactId && !input.fileName;
   for (const row of rows) {
     const { intact, blocks } = readMessageBlocks(row);
-    if (!intact || blocks.some((b) => b.kind === "channel_message")) continue;
-    const files = blocks.flatMap((b) => {
-      if (b.kind !== "file") return [];
+    if (!intact || blocks.some((b) => b.kind === "channel_message")) {
+      if (automatic) return;
+      continue;
+    }
+    const attachments = blocks.filter((b) => b.kind === "file");
+    if (!attachments.length) continue;
+    const files = [];
+    for (const b of attachments) {
       const item = MessageBlock.safeParse(b).data;
-      if (item?.kind !== "file" || !item.name.toLowerCase().endsWith(".xlsx")) return [];
-      if (input.artifactId && input.artifactId !== item.artifactId) return [];
-      if (input.fileName && input.fileName !== item.name) return [];
-      return [item];
-    });
-    if (!files.length) continue;
+      if (item?.kind !== "file") return;
+      if (!item.name.toLowerCase().endsWith(".xlsx")) continue;
+      if (input.artifactId && input.artifactId !== item.artifactId) continue;
+      if (input.fileName && input.fileName !== item.name) continue;
+      files.push(item);
+    }
+    if (!files.length && !automatic) continue;
     if (files.length !== 1) return;
     const selected = files[0]!;
     const file = await store.tx.artifact.findFirst({

@@ -5,6 +5,7 @@ import type { Actor, HospitalAction, HospitalDoctor } from "@rakazo/contracts";
 import { hospitalActions, hospitalPositionSenior } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import { missingForMonth } from "./contact-list/absence.js";
+import { repeatFrom } from "./contact-list/monthly.js";
 import { passwordReviewKeys, revokeDoctorAccount } from "./doctor-account.js";
 import { plannedLeave } from "./hospital-planned.js";
 import type { HospitalState, HospitalStore } from "./hospital-store.js";
@@ -145,6 +146,7 @@ export async function directoryAction(
         ? await passwordReviewKeys(store, state.doctors)
         : undefined,
       missingDoctors: rights.canManageDirectory ? await missingForMonth(store, state, month) : [],
+      repeatFrom: rights.canManageDirectory ? await repeatFrom(store, state, month) : undefined,
       members: members
         .filter((m) => !managerRole(m.member.role))
         .map((m) => ({
@@ -178,10 +180,12 @@ export async function directoryAction(
         "This monthly roster changed. Refresh to compare your edits.",
         409,
       );
+    const doctor = state.doctors.find((d) => d.id === doctorId);
+    guard(doctor?.verified && doctor.active, "Choose a verified doctor", 400);
     guard(
-      state.doctors.some((d) => d.id === doctorId && d.verified && d.active),
-      "Choose a verified doctor",
-      400,
+      doctorsForMonth(state, month).some((d) => d.id === doctorId),
+      "This registration is not available for the selected month. Refresh the directory.",
+      409,
     );
     // Older tabs send a default In even when the manager only edited Team.
     guard(

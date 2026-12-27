@@ -92,6 +92,26 @@ function fixture(name = "Secretary Example") {
 }
 
 describe("ward publication batches", () => {
+  it("keeps historical downloads but pauses live handoffs during a missing-doctor review", async () => {
+    const { state, records, publish, view, download } = fixture();
+    state.months[month] = {
+      [person.id]: { team: "A", priority: "1", eligibleCall: "Yes", participation: "In" },
+    };
+    await publish("A");
+    const original = await view();
+    const batchId = original.handoff!.batchId;
+    const queue = { month, absent: [person.id], reviewed: [] };
+    records.set("contact-list-presence", queue);
+    const held = await view();
+    expect(held.handoff?.stale).toBe(true);
+    expect(held.publicationToken).not.toBe(original.publicationToken);
+    await expect(download(batchId)).rejects.toThrow(/missing/i);
+    await expect(download(batchId, true)).resolves.toMatchObject({ archived: true });
+    await expect(publish("B")).rejects.toThrow(/missing/i);
+    records.set("contact-list-presence", { ...queue, reviewed: [person.id] });
+    await expect(download(batchId)).resolves.toMatchObject({ archived: false });
+  });
+
   it("does not advertise an account identifier as a publisher name", async () => {
     const { publish, view } = fixture("223b334f-5404-497b-8d49-0aefa7bded90");
     await publish("A");

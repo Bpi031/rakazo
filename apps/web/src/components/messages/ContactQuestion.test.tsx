@@ -183,6 +183,7 @@ it("requires the roster month, only sends valid rows and allows decline without 
         month: "2027-01",
         scope: "full",
         skippedCodes: [],
+        skippedCount: 1,
         changes: [expect.objectContaining({ corpId: "001", participation: "In" })],
       },
     },
@@ -193,6 +194,38 @@ it("requires the roster month, only sends valid rows and allows decline without 
   await act(async () => button("Decline").click());
   expect(answer).toHaveBeenCalledWith({ action: "decline", botId: "bot", messageId: "message" });
   expect(api).toHaveBeenCalledTimes(2);
+});
+
+it("only sends an explicitly selected deactivation and clears it on a fresh review", async () => {
+  const ready = {
+    ...proposal,
+    rows: [],
+    monthly: { status: "record", repeatFrom: "2026-12" },
+    missing: [
+      { corpId: "001", name: "Doctor One", consecutive: 3, deactivateId: "one" },
+      { corpId: "002", name: "Doctor Two", consecutive: 2 },
+    ],
+  };
+  api.mockResolvedValueOnce(ready);
+  await render();
+  const check = () => host.querySelector<HTMLInputElement>('fieldset input[type="checkbox"]')!;
+  expect(host.textContent).toContain("2026-12");
+  expect(host.querySelectorAll("fieldset input")).toHaveLength(1);
+  expect(check().checked).toBe(false);
+  await act(async () => check().click());
+  api.mockRejectedValueOnce(new Error("Changed"));
+  await act(async () => button("Confirm and deactivate").click());
+  expect(api).toHaveBeenLastCalledWith(
+    "confirmContacts",
+    expect.objectContaining({ deactivate: ["one"], selections: [] }),
+    { spaceId: "clinic" },
+  );
+  api.mockResolvedValueOnce({ ...ready, reviewKey: "fresh" });
+  await act(async () => button("Reload review").click());
+  expect(check().checked).toBe(false);
+  api.mockResolvedValueOnce({ issued: [] });
+  await act(async () => button("Confirm list review").click());
+  expect(api.mock.calls.at(-1)?.[1]).not.toHaveProperty("deactivate");
 });
 
 it("counts selected Guests, initial passwords and resets before confirming any changes", async () => {

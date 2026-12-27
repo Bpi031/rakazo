@@ -198,6 +198,9 @@ it("freezes only the matching effective group and treats unlinked legacy rows se
   ];
   const snapshot = callRequestGroup(row, rows).map((item) => item.id);
   expect(snapshot).toEqual(["a", "b"]);
+  const past = { ...row, id: "former", identity: "missing" as const };
+  expect(callRequestGroup(row, [...rows, past]).map((item) => item.id)).toEqual(snapshot);
+  expect(callRequestGroup(past, [...rows, past])).toEqual([past]);
   expect(rows[0]!.id).toBe("b");
   rows.push({ ...row, id: "c" });
   expect(snapshot).toEqual(["a", "b"]);

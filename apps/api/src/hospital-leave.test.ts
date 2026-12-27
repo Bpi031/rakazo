@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import type { HospitalDoctor, LeaveEntry } from "@rakazo/contracts";
 import { firstLeaveStart } from "@rakazo/contracts";
 import { describe, expect, it, vi } from "vitest";
-import { markMissing, missingForMonth, resolveAbsent } from "./contact-list/absence.js";
+import {
+  markMissing,
+  missingForMonth,
+  removeReturned,
+  resolveAbsent,
+} from "./contact-list/absence.js";
 import { leaveAction, leaveReviewState } from "./hospital-leave.js";
 import { approvedLeaveView } from "./hospital-planned.js";
 import type { HospitalStore } from "./hospital-store.js";
@@ -57,6 +62,76 @@ function fixture() {
 }
 
 describe("Leave write consistency", () => {
+  it("clears only the listed doctor in the corrected month", async () => {
+    const { store, state, doctor } = fixture();
+    const second = { ...doctor, id: "second", corpId: "D2" };
+    state.doctors.push(second);
+    for (const month of ["2027-01", "2027-02"]) {
+      await markMissing(store, state, month, new Set(["D3"]));
+    }
+    await removeReturned(store, "2027-01", new Set([doctor.id]));
+    expect(await missingForMonth(store, state, "2027-01")).toEqual([second.id]);
+    expect(await missingForMonth(store, state, "2027-02")).toEqual([doctor.id, second.id]);
+    await expect(
+      resolveAbsent(store, state, "manager", {
+        month: "2027-01",
+        revision: state.revision,
+        doctorId: doctor.id,
+        decision: "Out2",
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("does not hold an earlier month for a returning Guest who is not in that month's directory", async () => {
+    const { store, state, doctor } = fixture();
+    doctor.rotating = true;
+    state.pastGuests = [{ doctor, since: "2027-04", until: "2027-07" }];
+    const current = { ...doctor, id: "returning" };
+    state.doctors = [current];
+    state.guestStarts = new Map([[current.id, "2027-08"]]);
+    const month = "2027-04";
+    expect(await markMissing(store, state, month, new Set())).toEqual([]);
+    // Already saved queues can also refer to the wrong registration.
+    await store.put("contact-list-presence", {
+      month,
+      absent: [doctor.id, current.id],
+      reviewed: [],
+    });
+    expect(await missingForMonth(store, state, month)).toEqual([]);
+    await expect(
+      resolveAbsent(store, state, "manager", {
+        month,
+        revision: state.revision,
+        doctorId: current.id,
+        decision: "Out1",
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(await markMissing(store, state, "2027-08", new Set())).toEqual([current.id]);
+  });
+
+  it("keeps unresolved months separate after importing the next contact list", async () => {
+    const { store, state, doctor } = fixture();
+    const january = "2027-01",
+      february = "2027-02";
+    const codes = new Set(["D2"]);
+    await markMissing(store, state, january, codes);
+    await markMissing(store, state, february, codes);
+    expect(await missingForMonth(store, state, january)).toEqual([doctor.id]);
+    await resolveAbsent(store, state, "manager", {
+      month: january,
+      revision: state.revision,
+      doctorId: doctor.id,
+      decision: "Out2",
+    });
+    expect(await missingForMonth(store, state, january)).toEqual([]);
+    expect(await missingForMonth(store, state, february)).toEqual([doctor.id]);
+    expect(state.months[january]?.[doctor.id]?.participation).toBe("Out2");
+    expect(state.months[february]).toBeUndefined();
+    await markMissing(store, state, "2027-03", new Set([doctor.corpId]));
+    expect(await missingForMonth(store, state, february)).toEqual([doctor.id]);
+    expect(await missingForMonth(store, state, january)).toEqual([]);
+  });
+
   it("reopens a continuing omission in the next monthly review, not on a repeat import", async () => {
     const { store, state, doctor } = fixture();
     const month = "2027-01";

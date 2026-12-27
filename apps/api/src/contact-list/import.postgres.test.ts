@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { ContactListConnector } from "@rakazo/adapters";
 import type {
+  ContactChange,
   ContactProposal,
   DirectoryView,
   HospitalResult,
@@ -13,6 +14,7 @@ import { strToU8, zipSync } from "fflate";
 import { Hono } from "hono";
 import { expect, it } from "vitest";
 import { mountHospital } from "../hospital-http.js";
+import { HospitalStore } from "../hospital-store.js";
 
 it.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)(
   "binds contact confirmations to the manager, installation and reviewed data across concurrent writes",
@@ -91,7 +93,7 @@ it.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)(
       }));
       const batch = { revision: initial.revision, month, changes, skippedCodes: [], scope: "full" };
       expect((await send("prepareContacts", batch, other)).status).toBe(403);
-      const proposal = await ok<ContactProposal>("prepareContacts", batch);
+      const proposal = await ok<ContactProposal>("prepareContacts", { ...batch, skippedCount: 0 });
       expect((await read()).doctors).toHaveLength(0);
       const selections = proposal.rows.map(({ corpId, fields }) => ({
         corpId,
@@ -113,6 +115,15 @@ it.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)(
       expect(result.issued.some((d) => d.corpId === "D1")).toBe(false);
       expect((await send("confirmContacts", input)).status).toBe(404);
       const first = await read();
+      // The persisted directory separates Guest flags from doctor profiles.
+      const marchView = await ok<DirectoryView>("directory", { month: "2030-03" });
+      expect(marchView.repeatFrom).toBe(month);
+      const repeatPreview = await ok<ContactProposal>("repeatContacts", {
+        month: "2030-03",
+        revision: first.revision,
+      });
+      expect(repeatPreview.monthly?.repeatFrom).toBe(month);
+      expect(repeatPreview.rows).toEqual([]);
       const imported = first.doctors.find((d) => d.corpId === "D0")!;
       expect(imported.specialty).toBe("Medicine");
       expect(first.monthly[imported.id]?.eligibleCall).toBe("A/B");
@@ -336,23 +347,33 @@ it.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)(
           },
         });
         const layout = { sheet: "Staff", headerRow: 2, columns: { corpId: "B" } };
-        const ask = async (excel: boolean) => {
+        const ask = async (
+          excel: boolean,
+          unchangedMonth?: string,
+          editMonth = month,
+          edits: ContactChange[] = [
+            { corpId: "D0", team: "C", resetPassword: true },
+            { corpId: "D1", resetPassword: true },
+          ],
+        ) => {
           const messageId = randomUUID();
           const ready = deferred<string>();
           const answer = deferred<ToolQuestionAnswer>();
           const tool = tools.find((t) =>
-            t.name.endsWith(excel ? "__review_doctor_excel" : "__propose_contact_changes"),
+            t.name.endsWith(
+              unchangedMonth
+                ? "__review_unchanged_contacts"
+                : excel
+                  ? "__review_doctor_excel"
+                  : "__propose_contact_changes",
+            ),
           );
           if (!tool) throw Error("Contact tool not available");
-          const args = excel
-            ? { month, layout }
-            : {
-                month,
-                changes: [
-                  { corpId: "D0", team: "C", resetPassword: true },
-                  { corpId: "D1", resetPassword: true },
-                ],
-              };
+          const args = unchangedMonth
+            ? { month: unchangedMonth }
+            : excel
+              ? { month, layout }
+              : { month: editMonth, changes: edits };
           const result = connector
             .execute(
               { tool: tool.name, route: tool.route, executionId: randomUUID(), args },
@@ -395,8 +416,9 @@ it.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)(
           return {
             requestId,
             messageId,
-            finish: async (input: ToolQuestionAnswer) => {
-              answer.resolve(input);
+            finish: async (input: ToolQuestionAnswer | Error) => {
+              if (input instanceof Error) answer.reject(input);
+              else answer.resolve(input);
               return (await result).value;
             },
           };
@@ -467,6 +489,17 @@ it.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)(
           draftId: updated.draftId,
           reviewKey: updated.reviewKey,
         };
+        await prisma.thread.update({ where: { id: threadId }, data: { checkpointBlocked: true } });
+        expect((await send("confirmContacts", confirmation)).status).toBe(409);
+        await prisma.thread.update({
+          where: { id: threadId },
+          data: { checkpointBlocked: false, checkpointGeneration: { increment: 1 } },
+        });
+        expect((await send("chatContacts", chat)).status).toBe(409);
+        await prisma.thread.update({
+          where: { id: threadId },
+          data: { checkpointGeneration: { decrement: 1 } },
+        });
         const leave = await ok<HospitalResult<"leave">>("leave", { month });
         const { id } = leave.requests[0]!;
         await ok("review", {
@@ -498,8 +531,417 @@ it.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)(
         expect((await read()).monthly[d0.id]?.team).toBe("C");
         expect(await finish({ action: "accept", values: {} })).toEqual({
           type: "result",
-          data: { status: "applied", updated: 1, pending: 0 },
+          data: {
+            status: "applied",
+            month,
+            updated: 1,
+            incompleteRows: 1,
+            pending: 0,
+            accountsCreated: 0,
+            credentialsReissued: 1,
+            deactivated: 0,
+          },
         });
+
+        // The same review works from the directory and the native chat question.
+        const target = first.doctors.find((d) => d.corpId === "D2")!;
+        const listed = changes
+          .filter((row) => row.corpId !== "D1" && row.corpId !== "D2")
+          .map(({ corpId }) => ({ corpId }));
+        const full = async (month: string, skippedCount = 0) =>
+          ok<ContactProposal>("prepareContacts", {
+            ...batch,
+            changes: listed,
+            month,
+            skippedCount,
+            revision: (await read()).revision,
+          });
+        const approval = ({ draftId, reviewKey }: ContactProposal, deactivate: string[] = []) => ({
+          draftId,
+          reviewKey,
+          selections: [],
+          deactivate,
+        });
+        const repeat = async (month: string) =>
+          ok<ContactProposal>("repeatContacts", { month, revision: (await read()).revision });
+        const incomplete = await full("2030-10", 1);
+        expect(incomplete.monthly?.status).toBe("incomplete");
+        expect(incomplete.missing).toEqual([]);
+        expect((await send("repeatContacts", { month: "2030-11", revision: 0 })).status).toBe(409);
+        const september = await full("2030-09");
+        await ok("confirmContacts", approval(september));
+        const correction = await ok<ContactProposal>("prepareContacts", {
+          ...batch,
+          month: "2030-09",
+          scope: "partial",
+          skippedCount: 1,
+          skippedCodes: ["D1"],
+          changes: [{ corpId: "D2", name: target.name }],
+          revision: (await read()).revision,
+        });
+        expect(correction.returned.map((d) => d.corpId)).toEqual(["D2"]);
+        expect(await ok("confirmContacts", approval(correction))).toMatchObject({
+          monthRecorded: false,
+          pending: 1,
+        });
+        expect((await ok<DirectoryView>("directory", { month: "2030-09" })).missingDoctors).toEqual(
+          [doctorId],
+        );
+        await ok("confirmContacts", approval(await full("2030-09")));
+        // The directory profiles stay identical, but the manager corrects the source
+        // month before the first preview of the bot's repeat request.
+        const { finish: stopOctober, ...october } = await ask(false, "2030-10");
+        const correctedSeptember = await ok<ContactProposal>("prepareContacts", {
+          ...batch,
+          changes: [...listed, { corpId: "D2" }],
+          month: "2030-09",
+          skippedCount: 0,
+          revision: (await read()).revision,
+        });
+        await ok("confirmContacts", approval(correctedSeptember));
+        expect((await send("chatContacts", october)).status).toBe(409);
+        expect(await stopOctober({ action: "decline" })).toMatchObject({
+          data: { status: "declined" },
+        });
+        expect((await repeat("2030-10")).missing.some((d) => d.corpId === "D2")).toBe(false);
+        await ok("confirmContacts", approval(await full("2030-09")));
+        const staleOctober = await repeat("2030-10");
+        const partialReturn = await ok<ContactProposal>("prepareContacts", {
+          ...batch,
+          month: "2030-10",
+          revision: (await read()).revision,
+          scope: "partial",
+          skippedCount: 0,
+          changes: [{ corpId: "D2", participation: "Out1" }],
+        });
+        expect(
+          await ok("confirmContacts", {
+            ...approval(partialReturn),
+            selections: [{ corpId: "D2", fields: ["participation"] }],
+          }),
+        ).toMatchObject({ monthRecorded: false, updated: 1, issued: [] });
+        expect((await send("confirmContacts", approval(staleOctober))).status).toBe(409);
+        for (const m of ["2030-11", "2030-11"]) {
+          const draft = await full(m);
+          expect(draft.missing.find((d) => d.corpId === "D2")?.consecutive).toBe(1);
+          expect((await send("confirmContacts", approval(draft, [target.id]))).status).toBe(400);
+          expect(await ok("confirmContacts", approval(draft))).toMatchObject({
+            issued: [],
+            monthRecorded: true,
+          });
+        }
+        expect((await ok<DirectoryView>("directory", { month: "2030-12" })).repeatFrom).toBe(
+          "2030-11",
+        );
+        expect(
+          (await send("repeatContacts", { month: "2030-12", revision: 0 }, other)).status,
+        ).toBe(403);
+        const { finish: finishEdit, ...edit } = await ask(true);
+        const editDraft = await ok<ContactProposal>("chatContacts", {
+          ...edit,
+          workbook: {
+            ...batch,
+            month: "2030-11",
+            scope: "partial",
+            revision: (await read()).revision,
+            changes: [{ corpId: "D0", team: "F" }],
+            skippedCount: 1,
+          },
+        });
+        await ok("confirmContacts", {
+          ...approval(editDraft),
+          requestId: edit.requestId,
+          selections: [{ corpId: "D0", fields: ["team"] }],
+        });
+        // The server committed the edit but the worker missed the notification.
+        expect(await finishEdit(new Error("Question stream closed"))).toEqual({
+          type: "result",
+          data: {
+            status: "applied",
+            month: "2030-11",
+            monthRecorded: false,
+            updated: 1,
+            skippedRows: 1,
+            pending: 2,
+            accountsCreated: 0,
+            credentialsReissued: 0,
+            deactivated: 0,
+          },
+        });
+        const { finish: finishDirect, ...direct } = await ask(false, undefined, "2030-11");
+        const directDraft = await ok<ContactProposal>("chatContacts", direct);
+        await ok("confirmContacts", {
+          ...approval(directDraft),
+          requestId: direct.requestId,
+          selections: [{ corpId: "D0", fields: ["team"] }],
+        });
+        expect(await finishDirect({ action: "accept", values: {} })).toEqual({
+          type: "result",
+          data: {
+            status: "applied",
+            month: "2030-11",
+            updated: 1,
+            incompleteRows: 2,
+            pending: 2,
+            accountsCreated: 0,
+            credentialsReissued: 0,
+            deactivated: 0,
+          },
+        });
+        const december = await repeat("2030-12");
+        expect(december.missing.find((d) => d.corpId === "D2")?.consecutive).toBe(2);
+        await ok("confirmContacts", approval(december));
+        const list = tools.find((t) => t.name.endsWith("__list_doctors"))!;
+        const contact = async (month: string) =>
+          (
+            await connector
+              .execute(
+                {
+                  tool: list.name,
+                  route: list.route,
+                  executionId: randomUUID(),
+                  args: { month, corpId: "D2" },
+                },
+                context,
+              )
+              [Symbol.asyncIterator]()
+              .next()
+          ).value;
+        const november = { month: "2030-11" };
+        const firstPage = await connector
+          .execute(
+            { tool: list.name, route: list.route, executionId: randomUUID(), args: november },
+            context,
+          )
+          [Symbol.asyncIterator]()
+          .next();
+        expect(firstPage.value).toMatchObject({
+          type: "result",
+          data: { pending: 2, nextOffset: expect.any(Number), pageVersion: expect.any(String) },
+        });
+        expect(await contact(november.month)).toMatchObject({
+          data: { contacts: [{ missingReviewRequired: true, monthConfirmed: false }] },
+        });
+        expect((await send("supplement", november)).status).toBe(409);
+        const held = await ok<DirectoryView>("directory", november);
+        expect(held.missingDoctors).toEqual(expect.arrayContaining([doctorId, target.id]));
+        for (const id of [target.id, doctorId]) {
+          await ok("resolveAbsent", {
+            ...november,
+            doctorId: id,
+            decision: "Out1",
+            revision: (await read()).revision,
+          });
+        }
+        expect(await contact(november.month)).toMatchObject({
+          data: { contacts: [{ participation: "Out1", monthConfirmed: true }] },
+        });
+        expect((await send("supplement", november)).status).toBe(200);
+        expect(await contact("2030-12")).toMatchObject({
+          data: { contacts: [{ missingReviewRequired: true }] },
+        });
+        const staleJanuary = await repeat("2031-01");
+        expect(
+          staleJanuary.missing.filter((d) => d.deactivateId).map((d) => d.deactivateId),
+        ).toEqual([target.id]);
+        // A corrected December return invalidates an outstanding January confirmation.
+        const corrected = await ok<ContactProposal>("prepareContacts", {
+          ...batch,
+          changes: [...listed, { corpId: "D2" }],
+          month: "2030-12",
+          skippedCount: 0,
+          revision: (await read()).revision,
+        });
+        await ok("confirmContacts", approval(corrected));
+        expect((await send("confirmContacts", approval(staleJanuary, [target.id]))).status).toBe(
+          409,
+        );
+        const january = await full("2031-01");
+        expect(january.missing.find((d) => d.corpId === "D2")?.consecutive).toBe(1);
+        await ok("confirmContacts", approval(january));
+        await ok("confirmContacts", approval(await repeat("2031-02")));
+        const march = await repeat("2031-03");
+        await ok("confirmContacts", approval(march));
+        expect((await read()).doctors.find((d) => d.id === target.id)?.active).toBe(true);
+        const { finish: finishRepeat, ...chatRepeat } = await ask(false, "2031-04");
+        const april = await ok<ContactProposal>("chatContacts", chatRepeat);
+        expect(april.monthly?.repeatFrom).toBe("2031-03");
+        expect(april.missing.filter((d) => d.deactivateId)).toHaveLength(1);
+        const submit = (ids: string[]) => ({
+          ...approval(april, ids),
+          requestId: chatRepeat.requestId,
+        });
+        expect((await send("confirmContacts", submit([doctorId]))).status).toBe(400);
+        expect((await send("confirmContacts", submit([target.id, target.id]))).status).toBe(400);
+        expect(await ok("confirmContacts", submit([target.id]))).toMatchObject({
+          deactivated: 1,
+          issued: [],
+        });
+        expect(await finishRepeat({ action: "accept", values: {} })).toEqual({
+          type: "result",
+          data: {
+            status: "applied",
+            month: "2031-04",
+            credentialsReissued: 0,
+            updated: 0,
+            pending: 1,
+            accountsCreated: 0,
+            deactivated: 1,
+            monthRecorded: true,
+          },
+        });
+        expect((await read()).doctors.find((d) => d.id === target.id)?.active).toBe(false);
+        expect((await send("confirmContacts", submit([target.id]))).status).toBe(404);
+
+        // A resolved rotation review is not proof of absence. After rolling over,
+        // an unchanged profile can still be positive evidence for an earlier month.
+        const returning = first.doctors.find((d) => d.corpId === "D3")!;
+        const withoutReturning = async (month: string) =>
+          ok<ContactProposal>("prepareContacts", {
+            ...batch,
+            month,
+            skippedCount: 0,
+            changes: changes
+              .filter((d) => !["D2", "D3"].includes(d.corpId))
+              .map(({ corpId }) => ({ corpId })),
+            revision: (await read()).revision,
+          });
+        const may = "2031-05";
+        const june = "2031-06";
+        const july = "2031-07";
+        await ok("confirmContacts", approval(await withoutReturning(may)));
+        await ok("resolveAbsent", {
+          revision: (await read()).revision,
+          month: may,
+          doctorId: returning.id,
+          decision: "keep",
+        });
+        await ok("confirmContacts", approval(await repeat(june)));
+        const pendingJuly = await withoutReturning(july);
+        expect(pendingJuly.missing).toMatchObject([{ consecutive: 3, deactivateId: returning.id }]);
+        const { finish: finishReturn, ...chatReturn } = await ask(true);
+        const sighting = {
+          ...batch,
+          month: may,
+          revision: (await read()).revision,
+          scope: "partial",
+          changes: [{ corpId: returning.corpId, name: returning.name }],
+          skippedCount: 0,
+        };
+        const correctedMay = await ok<ContactProposal>("chatContacts", {
+          ...chatReturn,
+          workbook: sighting,
+        });
+        expect(correctedMay.rows).toEqual([]);
+        expect(correctedMay.returned).toEqual([{ corpId: returning.corpId, name: returning.name }]);
+        await ok("confirmContacts", { ...approval(correctedMay), requestId: chatReturn.requestId });
+        expect(await finishReturn({ action: "accept", values: {} })).toMatchObject({
+          type: "result",
+          data: {
+            status: "applied",
+            month: may,
+            updated: 0,
+            absencesCleared: 1,
+            pending: 0,
+            monthRecorded: false,
+          },
+        });
+        expect((await send("confirmContacts", approval(pendingJuly, [returning.id]))).status).toBe(
+          409,
+        );
+        expect((await ok<DirectoryView>("directory", { month: june })).missingDoctors).toEqual([
+          returning.id,
+        ]);
+        const { finish: stopJuly, ...julyReview } = await ask(false, july);
+        const revisedJuly = await ok<ContactProposal>("chatContacts", julyReview);
+        expect(revisedJuly.missing).toMatchObject([{ consecutive: 2 }]);
+        expect(revisedJuly.missing[0]?.deactivateId).toBeUndefined();
+        expect(await stopJuly({ action: "decline" })).toEqual({
+          type: "result",
+          data: { status: "declined" },
+        });
+        expect((await ok<ContactProposal>("prepareContacts", sighting)).returned).toEqual([]);
+
+        // A proposed new registration cannot turn into a rename of a different doctor.
+        const { finish: stopNew, ...newDoctor } = await ask(false, undefined, july, [
+          { corpId: "D98", name: "Proposed" },
+        ]);
+        const added = await ok<ContactProposal>("prepareContacts", {
+          ...sighting,
+          month: july,
+          revision: (await read()).revision,
+          changes: [{ corpId: "D98", name: "Registered" }],
+        });
+        await ok("confirmContacts", {
+          ...approval(added),
+          selections: [{ corpId: "D98", fields: ["name"] }],
+        });
+        expect((await send("chatContacts", newDoctor)).status).toBe(409);
+        expect(await stopNew({ action: "decline" })).toMatchObject({
+          data: { status: "declined" },
+        });
+
+        // The old Guest expired before the new Guest started. Neither registration
+        // belongs to the intervening month, even though the Corp ID matches.
+        const store = new HospitalStore(prisma, spaceId, secret);
+        const state = await store.read();
+        const currentGuest = state.doctors.find((d) => d.corpId === "D1")!;
+        const former = { ...currentGuest, id: randomUUID(), name: "Previous guest" };
+        state.doctors.push(former);
+        state.history.push({
+          actor: manager,
+          action: "guestRegistration",
+          detail: former.id,
+          at: "2001-01-01T00:00:00Z",
+        });
+        await store.save(state, manager, "fixture", "");
+        const gap = "2004-01";
+        const directory = await ok<DirectoryView>("directory", { month: gap });
+        expect(directory.doctors.some((d) => d.corpId === "D1")).toBe(false);
+        const gapBook = {
+          ...sighting,
+          month: gap,
+          revision: directory.revision,
+          changes: [{ corpId: "D1", name: "Previous guest", team: "B" }],
+        };
+        const blocked = [{ corpId: "D1", name: "Previous guest", blocked: true, fields: [] }];
+        const { finish: stopGap, ...gapChat } = await ask(true);
+        const gapReview = await ok<ContactProposal>("chatContacts", {
+          ...gapChat,
+          workbook: gapBook,
+        });
+        expect(gapReview.rows).toMatchObject(blocked);
+        await stopGap({ action: "decline" });
+        const manual = await ok<ContactProposal>("prepareContacts", gapBook);
+        expect(manual.rows).toMatchObject(blocked);
+        const historical = await ok<ContactProposal>("prepareContacts", {
+          ...gapBook,
+          month: "2001-02",
+          changes: [{ corpId: "D1", team: "B" }],
+        });
+        expect(historical.rows).toMatchObject(blocked);
+        const currentReview = await ok<ContactProposal>("prepareContacts", { ...gapBook, month });
+        expect(currentReview.rows[0]?.fields).toContainEqual(
+          expect.objectContaining({ field: "team", after: "B" }),
+        );
+        expect(
+          (
+            await send("confirmContacts", {
+              ...approval(manual),
+              selections: [{ corpId: "D1", fields: ["team"] }],
+            })
+          ).status,
+        ).toBe(400);
+        expect(
+          (
+            await send("saveMonth", {
+              month: gap,
+              revision: directory.revision,
+              doctorId: currentGuest.id,
+              fields: { team: "B", priority: "", eligibleCall: "", participation: "Out2" },
+            })
+          ).status,
+        ).toBe(409);
       });
       expect(
         (
@@ -516,6 +958,10 @@ it.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)(
       });
       await ok("uninstallApp", {}, owner);
       await ok("installApp", {}, owner);
+      expect(
+        (await send("repeatContacts", { month: "2031-05", revision: (await read()).revision }))
+          .status,
+      ).toBe(409);
       expect(
         (
           await send("confirmContacts", {

@@ -7,6 +7,7 @@ import {
   monthlyDoctor,
 } from "@rakazo/contracts";
 import { z } from "zod";
+import { missingForMonth, requireReviewedContacts } from "./contact-list/absence.js";
 import type { HospitalRights } from "./hospital-directory.js";
 import { guard } from "./hospital-directory.js";
 import type { HospitalState, HospitalStore } from "./hospital-store.js";
@@ -89,15 +90,23 @@ export async function wardAction(
         ? hospitalActions.download.parse(input)
         : hospitalActions.ward.parse(input);
   const doctors = wardDoctors(state, month);
+  const pending = await missingForMonth(store, state, month);
   const digest = hash(JSON.stringify(doctors));
   const handoff = await store.get(`published:${month}`, meta);
   const publicationToken = hash(
-    JSON.stringify([month, digest, handoff?.batchId ?? null, handoff?.updatedAt ?? null]),
+    JSON.stringify([
+      month,
+      digest,
+      handoff?.batchId ?? null,
+      handoff?.updatedAt ?? null,
+      ...pending,
+    ]),
   );
   const history = (await store.get(`ward-history:${month}`, z.array(batchMeta))) ?? [];
   if (action === "ward")
     return {
       doctors,
+      ...(pending.length && { pendingContactCount: pending.length }),
       publicationToken,
       revision: state.revision,
       canPublish,
@@ -118,19 +127,21 @@ export async function wardAction(
               contactsFilename: handoff.contactsFilename,
               updatedAt: handoff.updatedAt,
               publisher: publisherName(handoff),
-              stale: handoff.digest !== digest,
+              stale: pending.length > 0 || handoff.digest !== digest,
             }
           : null,
     };
   if (action === "download") {
     guard(canDownload);
     const { batchId, archive = false } = hospitalActions.download.parse(input);
-    if (!archive)
+    if (!archive) {
+      requireReviewedContacts(pending, month);
       guard(
         handoff?.batchId === batchId && handoff.digest === digest,
         "This handoff changed. Refresh and download the complete pair again.",
         409,
       );
+    }
     const saved = await store.get(`ward-batch:${month}:${batchId}`, batch);
     guard(saved, "This handoff is unavailable. Ask the secretary to publish a new pair.", 404);
     guard(
@@ -151,6 +162,7 @@ export async function wardAction(
     };
   }
   guard(canPublish);
+  requireReviewedContacts(pending, month);
   const {
     revision,
     filename,
