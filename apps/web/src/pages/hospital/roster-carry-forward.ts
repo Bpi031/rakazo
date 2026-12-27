@@ -10,11 +10,12 @@ export function previousRosterMonth(month: string): string | null {
 }
 
 export function planRosterCarryForward(
-  current: Pick<DirectoryView, "doctors" | "monthly">,
+  current: Pick<DirectoryView, "doctors" | "monthly" | "archivedDoctorIds">,
   previous: DirectoryView["monthly"],
 ) {
   return current.doctors.flatMap((doctor) => {
     const { id: doctorId } = doctor;
+    if (current.archivedDoctorIds?.includes(doctorId)) return [];
     if (!doctor.active || !doctor.verified || !Object.hasOwn(previous, doctorId)) return [];
     const source = previous[doctorId]!;
     const base = Object.hasOwn(current.monthly, doctorId) ? current.monthly[doctorId]! : null;

@@ -107,6 +107,7 @@ export function leaveMonthDates(month: string): string[] {
 
 export const leaveSettingsSchema = z
   .object({
+    deadlineDay: z.number().int().min(1).max(31).optional(),
     dailyJunior: z.number().int().min(0).max(10000),
     dailySenior: z.number().int().min(0).max(10000),
     totalDays: z.number().min(0).max(366),
@@ -144,6 +145,27 @@ export function leaveDayPart(
   if (entry.start === date && entry.startHalf === "PM") return "PM";
   if (entry.end === date && entry.endHalf === "AM") return "AM";
   return "FULL";
+}
+
+// Use the hospital calendar even for doctors submitting from abroad.
+export function firstLeaveStart(deadlineDay?: number, now = new Date()) {
+  if (!deadlineDay) return;
+  const local = new Date(now.getTime() + 8 * 3600000);
+  const offset = local.getUTCDate() <= deadlineDay ? 1 : 2;
+  return new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth() + offset, 1))
+    .toISOString()
+    .slice(0, 10);
+}
+
+export function withinLeaveDeadline(entry: LeaveEntry, firstStart?: string, previous?: LeaveEntry) {
+  if (!firstStart || entry.start >= firstStart) return true;
+  // Allow cancellations and reductions, but never add time to a closed request.
+  if (!previous) return false;
+  return leaveDateRange(entry.start, entry.end).every((date) => {
+    const part = leaveDayPart(entry, date);
+    const prior = leaveDayPart(previous, date);
+    return !part || prior === "FULL" || prior === part;
+  });
 }
 
 export function leaveDays(entry: LeaveEntry, holidays: readonly string[] = []): number {

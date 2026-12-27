@@ -26,7 +26,7 @@ import {
 } from "./contact-list.tool-definition.js";
 import type { ContactScope } from "./contact-scope.js";
 import { contactScope, reviewFile } from "./contact-scope.js";
-import { HospitalStore } from "./hospital-store.js";
+import { doctorsForMonth, HospitalStore } from "./hospital-store.js";
 
 const id = "contact_list";
 const source = "Doctor Contact List";
@@ -67,7 +67,7 @@ async function withContactServer<T>(
 
 function list({ state }: ContactScope, args: unknown) {
   const { corpId, month, offset = 0 } = search.args.parse(args);
-  const matches = state.doctors.filter(
+  const matches = doctorsForMonth(state, month).filter(
     (d) => d.active && d.verified && (!corpId || d.corpId === corpId),
   );
   const contacts = matches

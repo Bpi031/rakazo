@@ -40,6 +40,7 @@ export type CallRequestGuestView = {
   name: string;
 };
 export type GuestLeaveView = {
+  firstStart?: string;
   doctor: Pick<HospitalDoctor, "id" | "name" | "corpId" | "active" | "verified">;
   requests: LeaveRequest[];
   updatedByManager?: { id: string; submittedAt: string }[];

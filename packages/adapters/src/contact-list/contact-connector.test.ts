@@ -7,7 +7,7 @@ import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { ConnectorRegistry } from "../integrations/connector-registry.js";
 import { ContactListConnector } from "./contact-connector.js";
-import { HospitalStore, initialState } from "./hospital-store.js";
+import { doctorsForMonth, HospitalStore, initialState } from "./hospital-store.js";
 
 vi.mock("@rakazo/core/contact-workbook", () => ({ inspectContactWorkbook: vi.fn() }));
 const bytes = new Uint8Array([1, 2, 3]);
@@ -465,4 +465,83 @@ it("requires fresh consent for each private lookup and refuses stale authorizati
       })
     )?.type,
   ).toBe("error");
+});
+
+it("archives all Guest enrolment paths at three calendar months without losing old identities or leave", async () => {
+  const { store, state } = await setup();
+  const enrolled = "2027-01-31T12:00:00.000Z";
+  const profile = state.doctors[0]!;
+  for (const id of ["self", "manual", "excel", "recent"]) {
+    const doctor = { ...profile, id, corpId: id.toUpperCase(), rotating: true, email: "" };
+    state.doctors.push(doctor);
+    state.history.push({
+      actor: "manager",
+      at: enrolled,
+      action:
+        id === "manual" ? "saveDoctor" : id === "excel" ? "confirmContacts" : "guestRegistration",
+      detail:
+        id === "manual"
+          ? JSON.stringify({ doctorId: id, before: null, after: doctor })
+          : id === "excel"
+            ? JSON.stringify({ history: [{ doctorId: id, created: true, rotating: true }] })
+            : id,
+    });
+  }
+  state.requests.push({
+    id: "leave",
+    doctorId: "recent",
+    versions: [
+      {
+        version: 1,
+        type: "L6",
+        start: "2027-03-10",
+        end: "2027-03-10",
+        startHalf: "FULL",
+        endHalf: "FULL",
+        status: "approved",
+        notes: "",
+        submittedAt: "2027-03-01T12:00:00.000Z",
+      },
+    ],
+  });
+  state.months["2027-03"] = {
+    recent: { team: "A", eligibleCall: "", priority: "", participation: "In" },
+  };
+  await store.put("directory", state);
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2027-04-30T11:59:59Z"));
+    expect((await store.read()).doctors).toHaveLength(5);
+    vi.setSystemTime(new Date("2027-04-30T12:00:00Z"));
+    const april = await store.read();
+    expect(april.doctors.map((d) => d.id)).toEqual(["d", "recent"]);
+    expect(doctorsForMonth(april, "2027-03")).toHaveLength(5);
+    april.settings = { ...april.settings, deadlineDay: 15 };
+    await store.save(april, "owner", "settings", "");
+    vi.setSystemTime(new Date("2027-06-01T12:00:00Z"));
+    const june = await store.read();
+    expect(june.settings.deadlineDay).toBe(15);
+    expect(june.doctors.map((d) => d.id)).toEqual(["d"]);
+    expect(doctorsForMonth(june, "2027-05").map((d) => d.id)).toEqual(["d", "recent"]);
+    expect(june.requests).toEqual(state.requests);
+    expect(june.months["2027-03"]).toEqual(state.months["2027-03"]);
+    june.doctors.push({
+      ...profile,
+      id: "return",
+      corpId: "RECENT",
+      rotating: true,
+      verified: false,
+      email: "",
+    });
+    await store.save(june, "guest", "guestRegistration", "return");
+    const again = await store.read();
+    expect(doctorsForMonth(again, "2027-05").map((d) => d.id)).toEqual(["d", "recent"]);
+    expect(again.doctors.map((d) => d.id)).toEqual(["d", "return"]);
+    expect(again.requests[0]?.doctorId).toBe("recent");
+    delete again.settings.deadlineDay;
+    await store.save(again, "owner", "settings", "");
+    expect((await store.read()).settings.deadlineDay).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -11,6 +11,8 @@ import {
 import { openAesGcm, sealAesGcm } from "@rakazo/core/node/aes-gcm";
 import type { Prisma } from "@rakazo/db";
 import { z } from "zod";
+import type { PastGuest } from "./guest-history.js";
+import { separatePastGuests } from "./guest-history.js";
 
 export type HospitalTx = Prisma.TransactionClient;
 export class HospitalError extends Error {
@@ -21,6 +23,9 @@ export class HospitalError extends Error {
     super(message);
   }
 }
+
+export { doctorsForMonth } from "./guest-history.js";
+
 const schema = z.object({
   bindings: z.record(z.string(), z.string()).default({}),
   revision: z.number().int(),
@@ -37,7 +42,10 @@ const schema = z.object({
     z.object({ actor: z.string(), at: z.string(), action: z.string(), detail: z.string() }),
   ),
 });
-export type HospitalState = z.infer<typeof schema>;
+export type HospitalState = z.infer<typeof schema> & {
+  pastGuests?: PastGuest[];
+  guestStarts?: Map<string, string>;
+};
 // Older readers treat every stored month row as confirmed and reject blank participation.
 const unconfirmedRows = z.array(
   monthlyDoctor.omit({ participation: true }).extend({ month: z.string(), doctorId: z.string() }),
@@ -95,6 +103,8 @@ export class HospitalStore {
   }
   async read() {
     const state = (await this.get("directory", schema)) ?? initialState();
+    const deadline = await this.get("leave-deadline", z.number().int().min(1).max(31));
+    if (deadline) state.settings = { ...state.settings, deadlineDay: deadline };
     const rotating = new Set((await this.get("rotating-doctors", z.array(z.string()))) ?? []);
     for (const doctor of state.doctors) {
       if (rotating.has(doctor.id)) doctor.rotating = true;
@@ -115,13 +125,24 @@ export class HospitalStore {
         row.eligibleCall ||= eligibleCall;
       }
     }
+    separatePastGuests(state);
     return state;
   }
   async save(state: HospitalState, actor: string, action: string, detail: string) {
     state.revision++;
     state.history.push({ actor, action, detail, at: new Date().toISOString() });
     // Older API instances strictly validate doctor profiles during a rolling update.
-    const persisted = schema.parse(state);
+    const persisted = schema.parse({
+      ...state,
+      doctors: [...state.doctors, ...(state.pastGuests ?? []).map((p) => p.doctor)],
+    });
+    // Previous readers use a strict settings schema.
+    if (action === "settings") {
+      if (persisted.settings.deadlineDay)
+        await this.put("leave-deadline", persisted.settings.deadlineDay);
+      else await this.remove("leave-deadline");
+    }
+    delete persisted.settings.deadlineDay;
     const rotating = persisted.doctors.filter((d) => d.rotating).map((d) => d.id);
     for (const doctor of persisted.doctors) delete doctor.rotating;
     const partial: z.infer<typeof unconfirmedRows> = [];

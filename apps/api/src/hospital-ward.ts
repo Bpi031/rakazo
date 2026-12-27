@@ -10,6 +10,7 @@ import { z } from "zod";
 import type { HospitalRights } from "./hospital-directory.js";
 import { guard } from "./hospital-directory.js";
 import type { HospitalState, HospitalStore } from "./hospital-store.js";
+import { doctorsForMonth } from "./hospital-store.js";
 
 const meta = z.object({
   batchId: z.string().optional(),
@@ -53,7 +54,7 @@ function publisherName({ publisher, author }: z.infer<typeof meta>) {
 }
 
 export function wardDoctors(state: HospitalState, month: string): HospitalWardDoctor[] {
-  return state.doctors
+  return doctorsForMonth(state, month)
     .filter((d) => d.verified && d.active)
     .map((d) => {
       const { corpId, name, aliases, position, specialty, senior } = d;

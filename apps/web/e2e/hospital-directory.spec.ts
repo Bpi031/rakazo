@@ -182,6 +182,34 @@ test("a private workbook starts restricted and an explicit grant applies to just
   await captureScreenshot(page, testInfo, "private-workbooks");
 });
 
+test("past Guest profiles are read-only in the monthly directory", async ({ page }, testInfo) => {
+  await signIn(page, "maintainer");
+  await page.route("**/api/hospital/directory", (route) =>
+    route.fulfill({
+      json: {
+        spaceId: "clinic",
+        doctors: [
+          { ...doctor("01", "Alex Smith", true), rotating: true },
+          doctor("02", "Sam Lee", true),
+        ],
+        archivedDoctorIds: ["01"],
+        monthly: {},
+        duplicates: [],
+        members: [],
+        revision: 1,
+        canEdit: true,
+        canSchedule: true,
+      },
+    }),
+  );
+  await page.goto("/app/doctor-directory");
+  await page.getByRole("button", { name: "Unlock Edit" }).click();
+  const row = page.getByRole("row").filter({ hasText: "Alex Smith" });
+  await expect(row).toContainText("Archived Guest");
+  await expect(row.getByRole("button")).toHaveCount(0);
+  await captureScreenshot(page, testInfo, "guest-history");
+});
+
 test("a maintainer can check a monthly contact workbook locally without unlocking or saving", async ({
   page,
 }, testInfo) => {

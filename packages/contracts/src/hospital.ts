@@ -309,6 +309,7 @@ export type DirectoryView = {
   canSchedule: boolean;
   canManageDirectory?: boolean;
   passwordReviewKeys?: Record<string, string>;
+  archivedDoctorIds?: string[];
   missingDoctors?: string[];
   members: { userId: string; name: string; role: HospitalAccess }[];
 };
@@ -340,7 +341,7 @@ type Results = DoctorAccountResults & {
   appStatus: HospitalAppStatus;
   installApp: HospitalAppStatus;
   uninstallApp: HospitalAppStatus;
-  mine: { doctor: HospitalDoctor; requests: LeaveRequest[] };
+  mine: { firstStart?: string; doctor: HospitalDoctor; requests: LeaveRequest[] };
   permissions: {
     directory: boolean;
     leave: boolean;

@@ -33,7 +33,7 @@ import type { Prisma, PrismaClient } from "@rakazo/db";
 import { CallRequestError } from "./call-request-error.js";
 import { GuestSession } from "./guest-session.js";
 import { hospitalGeneration } from "./hospital-installation.js";
-import { HospitalError, HospitalStore } from "./hospital-store.js";
+import { doctorsForMonth, HospitalError, HospitalStore } from "./hospital-store.js";
 
 type Tx = Prisma.TransactionClient;
 const CALL_REQUEST_MONTHLY_LIMIT = 5;
@@ -714,7 +714,7 @@ export class CallRequestService {
       const store = new HospitalStore(tx, spaceId, this.directoryKey);
       await store.lock();
       const state = await store.read();
-      const requests = await monthlyDutyRequests(tx, spaceId, month, state.doctors);
+      const requests = await monthlyDutyRequests(tx, spaceId, month, doctorsForMonth(state, month));
       return { spaceId, month, requests };
     });
   }
@@ -739,9 +739,10 @@ export class CallRequestService {
       });
       const active = records.map((record) => record.id).sort();
       const state = await store.read();
+      const doctors = doctorsForMonth(state, row.date.slice(0, 7));
       const doctor =
-        state.doctors.find((d) => d.corpId === row.corpId && d.verified) ??
-        state.doctors.find((d) => d.corpId === row.corpId);
+        doctors.find((d) => d.corpId === row.corpId && d.verified) ??
+        doctors.find((d) => d.corpId === row.corpId);
       if (
         JSON.stringify(active) !== JSON.stringify([...input.expectedGroupIds].sort()) ||
         (doctor?.name ?? row.name) !== input.expectedName

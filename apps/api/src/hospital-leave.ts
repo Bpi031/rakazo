@@ -4,14 +4,17 @@ import {
   additionalLeaveReasonsSchema,
   checkLeaveDecisions,
   checkLeaveRequests,
+  firstLeaveStart,
   hospitalActions,
   latestLeave,
   leaveDateRange,
   leaveDayPart,
+  withinLeaveDeadline,
 } from "@rakazo/contracts";
 import { z } from "zod";
 import { guard } from "./hospital-directory.js";
 import type { HospitalState, HospitalStore } from "./hospital-store.js";
+import { doctorsForMonth } from "./hospital-store.js";
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export function leaveReviewState(
@@ -136,6 +139,16 @@ function overlap(left: LeaveEntry, right: LeaveEntry) {
   });
 }
 
+// A request can outlive its author's roster membership. Keep its author visible
+// without offering an expired Guest as a target for a new application.
+function leaveDoctors(state: HospitalState, month: string, requests: LeaveRequest[]) {
+  const doctors = doctorsForMonth(state, month);
+  const ids = new Set(requests.map((r) => r.doctorId));
+  const extra =
+    state.pastGuests?.filter((p) => ids.has(p.doctor.id) && !doctors.includes(p.doctor)) ?? [];
+  return [...doctors, ...extra.map(({ doctor }) => ({ ...doctor, active: false }))];
+}
+
 export async function leaveAction(
   store: HospitalStore,
   state: HospitalState,
@@ -149,6 +162,7 @@ export async function leaveAction(
     guard(doctor?.active);
     if (action === "mine")
       return {
+        firstStart: firstLeaveStart(state.settings.deadlineDay),
         doctor,
         requests: await withReasons(
           store,
@@ -237,7 +251,7 @@ export async function leaveAction(
     const onlyVisible = <T>(values: Record<string, T>) =>
       Object.fromEntries(Object.entries(values).filter(([id]) => ids.has(id)));
     return {
-      doctors: state.doctors,
+      doctors: leaveDoctors(state, month, requests),
       requests: await withReasons(store, requests),
       settings: state.settings,
       spaceId: store.spaceId,
@@ -281,6 +295,23 @@ export async function saveApplication(
     );
     // Legacy receipts lack a version. A retry acknowledges success but never grants access.
     return { requestId: prior.requestId, version: prior.version, replayed: true as const };
+  }
+  if (action === "apply" && state.settings.deadlineDay) {
+    const first = firstLeaveStart(state.settings.deadlineDay);
+    const request =
+      data.requestId &&
+      state.requests.find((r) => r.id === data.requestId && r.doctorId === doctor.id);
+    const latest = request && latestLeave(request);
+    const previous = request
+      ? latest && latest.status === "pending"
+        ? latest
+        : latestLeave(request, true)
+      : undefined;
+    guard(
+      withinLeaveDeadline(entry, first, previous),
+      `New leave must start on or after ${first}. Ask your manager for an exception.`,
+      400,
+    );
   }
   if (!data.requestId)
     guard(

@@ -292,7 +292,7 @@ test("a doctor can amend approved leave and only the reapproved dates reach the 
           expect(input.corpId).toBe(doctor.corpId);
           return route.fulfill({ json: { doctorId: doctor.id, mustChange: false } });
         case "mine":
-          return route.fulfill({ json: { doctor, requests } });
+          return route.fulfill({ json: { doctor, requests, firstStart: "2031-03-01" } });
         case "leave":
           expect(input.month).toBe(month);
           return route.fulfill({
@@ -357,6 +357,7 @@ test("a doctor can amend approved leave and only the reapproved dates reach the 
   await page.goto("/leave/clinic");
   await doctorSignIn(page, doctor.corpId);
   await page.getByRole("button", { name: "Apply for leave" }).click();
+  await expect(page.getByLabel("From", { exact: true })).toHaveAttribute("min", "2031-03-01");
   await page.getByLabel("From", { exact: true }).fill("2031-03-03");
   await page.getByLabel("To", { exact: true }).fill("2031-03-05");
   await page.getByRole("button", { name: "Submit for approval" }).click();
@@ -433,9 +434,12 @@ test("a doctor can amend approved leave and only the reapproved dates reach the 
   expect(exportedCalendar(parts).boundaries).toEqual([[3, 5.5]]);
   await manager.getByRole("tab", { name: "Rules" }).click();
   await manager.getByLabel("Juniors per day").fill("4");
+  await manager.getByLabel(/Monthly deadline/).fill("15");
+  await captureScreenshot(manager, testInfo, "monthly-deadline");
   await manager.getByRole("button", { name: "Save rules" }).click();
   await expect(manager.getByText("Rules saved")).toBeVisible();
   expect(settings.dailyJunior).toBe(4);
+  expect(settings.deadlineDay).toBe(15);
   await list.click();
   await choose(manager, "Request status", "All requests");
   await manager.getByRole("button", { name: "Enter leave" }).click();

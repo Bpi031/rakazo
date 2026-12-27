@@ -669,9 +669,10 @@ function DirectoryPage() {
                   <tbody>
                     {matches.map((d) => {
                       const monthly = view.monthly[d.id] ?? emptyMonthlyDoctor;
-                      const canSetMonth = canSchedule && d.verified && d.active;
+                      const archived = view.archivedDoctorIds?.includes(d.id);
+                      const canSetMonth = !archived && canSchedule && d.verified && d.active;
                       const trigger = (field: DirectoryField, allowed: boolean) =>
-                        allowed
+                        allowed && !archived
                           ? (button: HTMLButtonElement) => openEdit(d.id, field, button)
                           : undefined;
                       const editName = (field: DirectoryField) =>
@@ -681,13 +682,15 @@ function DirectoryPage() {
                         ["corpId", d.corpId, canEdit && !d.verified],
                         [
                           "status",
-                          !d.active
-                            ? t`Inactive`
-                            : !d.verified
-                              ? t`Pending`
-                              : d.rotating
-                                ? t`Verified (Guest)`
-                                : t`Verified`,
+                          archived
+                            ? t`Archived Guest`
+                            : !d.active
+                              ? t`Inactive`
+                              : !d.verified
+                                ? t`Pending`
+                                : d.rotating
+                                  ? t`Verified (Guest)`
+                                  : t`Verified`,
                           canEdit,
                         ],
                         ["position", d.position, canEdit],
@@ -709,14 +712,16 @@ function DirectoryPage() {
                                 disabled={disabled}
                                 onEdit={trigger("name", canEdit)}
                               />
-                              <MoreFields
-                                manager={manage}
-                                doctor={d}
-                                profile={canEdit}
-                                month={canSetMonth}
-                                disabled={disabled}
-                                onEdit={(field, button) => openEdit(d.id, field, button)}
-                              />
+                              {!archived && (
+                                <MoreFields
+                                  manager={manage}
+                                  doctor={d}
+                                  profile={canEdit}
+                                  month={canSetMonth}
+                                  disabled={disabled}
+                                  onEdit={(field, button) => openEdit(d.id, field, button)}
+                                />
+                              )}
                             </div>
                           </td>
                           {fields.map(([field, value, allowed]) => (

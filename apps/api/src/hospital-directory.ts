@@ -8,7 +8,7 @@ import { missingForMonth } from "./contact-list/absence.js";
 import { passwordReviewKeys, revokeDoctorAccount } from "./doctor-account.js";
 import { plannedLeave } from "./hospital-planned.js";
 import type { HospitalState, HospitalStore } from "./hospital-store.js";
-import { HospitalError } from "./hospital-store.js";
+import { doctorsForMonth, HospitalError } from "./hospital-store.js";
 
 export function guard(
   ok: unknown,
@@ -108,6 +108,9 @@ export async function directoryAction(
   if (action === "directory") {
     guard(canSchedule || canEdit);
     const { month } = hospitalActions.directory.parse(input);
+    const doctors = doctorsForMonth(state, month);
+    const visible = canEdit ? doctors : doctors.filter((d) => d.verified && d.active);
+    const visibleIds = new Set(visible.map((d) => d.id));
     const members = admin
       ? await store.tx.spaceMember.findMany({
           where: { spaceId },
@@ -120,15 +123,20 @@ export async function directoryAction(
     return {
       spaceId,
       revision: state.revision,
-      doctors: canEdit
-        ? state.doctors
-        : state.doctors.filter((d) => d.verified && d.active).map((d) => ({ ...d, email: "" })),
+      ...(state.pastGuests && {
+        archivedDoctorIds: state.pastGuests
+          .filter((p) => visibleIds.has(p.doctor.id))
+          .map((p) => p.doctor.id),
+      }),
+      doctors: canEdit ? doctors : visible.map((d) => ({ ...d, email: "" })),
       plannedLeave: Object.fromEntries(
-        state.doctors
+        doctors
           .filter((d) => d.verified && d.active)
           .map((d) => [d.id, plannedLeave(state, d.id, month)]),
       ),
-      monthly: state.months[month] ?? {},
+      monthly: Object.fromEntries(
+        Object.entries(state.months[month] ?? {}).filter(([id]) => visibleIds.has(id)),
+      ),
       duplicates: canEdit ? duplicatePairs(state) : [],
       canEdit,
       canSchedule,

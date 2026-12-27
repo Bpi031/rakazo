@@ -15,7 +15,7 @@ import { accessFor, directoryAction, duplicatePairs, guard } from "./hospital-di
 import { hospitalGeneration, hospitalInstallation } from "./hospital-installation.js";
 import { leaveAction } from "./hospital-leave.js";
 import { approvedLeaveView } from "./hospital-planned.js";
-import { HospitalError, HospitalStore } from "./hospital-store.js";
+import { doctorsForMonth, HospitalError, HospitalStore } from "./hospital-store.js";
 import { wardAction } from "./hospital-ward.js";
 import { requestClientIp } from "./http/client-ip.js";
 import type { WebOrigins } from "./web-origins.js";
@@ -123,8 +123,9 @@ export function mountHospital(
               guard(rights.canSchedule, "Roster manager access required");
               const { month } = hospitalActions.supplement.parse(input);
               // Directory and leave live in state. Duty writers share the same Space lock.
-              const requests = await monthlyDutyRequests(tx, spaceId, month, state.doctors);
-              const doctors = state.doctors
+              const roster = doctorsForMonth(state, month);
+              const requests = await monthlyDutyRequests(tx, spaceId, month, roster);
+              const doctors = roster
                 .filter((d) => rights.canEdit || (d.active && d.verified))
                 .map(({ id, corpId, name, position, active, verified }) => ({
                   id,
@@ -184,14 +185,14 @@ export function mountHospital(
                 }
               } else guard(rights.canReview, "Leave approver access required");
               const result = await leaveAction(store, state, actor.userId, action, input);
-              if ("doctors" in result)
+              if ("doctors" in result && result.doctors)
                 return {
                   ...result,
                   canEdit: rights.canEdit,
                   duplicateCount: duplicatePairs(state).length,
                   doctors: rights.canEdit
-                    ? state.doctors
-                    : state.doctors.map((d) => ({ ...d, email: "" })),
+                    ? result.doctors
+                    : result.doctors.map((d) => ({ ...d, email: "" })),
                 };
               return result;
             }

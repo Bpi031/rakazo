@@ -103,7 +103,8 @@ export function DoctorLeaveRequests({
             description: <Trans>Closing this window keeps your draft.</Trans>,
             returnFocus: editTrigger,
           }}
-          month={currentMonth()}
+          firstStart={data.firstStart}
+          month={data.firstStart?.slice(0, 7) ?? currentMonth()}
           doctors={[data.doctor]}
           spaceId={spaceId}
           applyGuest={applyGuest}

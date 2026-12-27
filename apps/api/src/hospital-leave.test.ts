@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { HospitalDoctor, LeaveEntry } from "@rakazo/contracts";
+import { firstLeaveStart } from "@rakazo/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { leaveAction, leaveReviewState } from "./hospital-leave.js";
 import { approvedLeaveView } from "./hospital-planned.js";
@@ -55,6 +56,47 @@ function fixture() {
 }
 
 describe("Leave write consistency", () => {
+  it("keeps the deadline day inclusive in Hong Kong, including short months and year rollover", () => {
+    expect(firstLeaveStart()).toBeUndefined();
+    expect(firstLeaveStart(15, new Date("2027-12-15T15:59:59Z"))).toBe("2028-01-01");
+    expect(firstLeaveStart(15, new Date("2027-12-15T16:00:00Z"))).toBe("2028-02-01");
+    expect(firstLeaveStart(31, new Date("2028-02-29T12:00:00Z"))).toBe("2028-03-01");
+  });
+  it("blocks late additions, preserves retries and reductions, and permits manager exceptions", async () => {
+    const { state, store, doctor, apply, entry } = fixture();
+    const operation = randomUUID();
+    const date = "2020-01-10",
+      late = { ...entry, start: date, end: date };
+    await apply(operation, late);
+    state.settings = { ...state.settings, deadlineDay: 15 };
+    await apply(operation, late);
+    await expect(apply(randomUUID(), { ...late, notes: "late" })).rejects.toThrow(
+      "New leave must start",
+    );
+    const amend = (change: Partial<LeaveEntry>) =>
+      leaveAction(
+        store,
+        state,
+        doctor.id,
+        "apply",
+        {
+          spaceId: "clinic",
+          operationId: randomUUID(),
+          requestId: state.requests[0]!.id,
+          expectedVersion: 1,
+          entry: { ...late, ...change },
+        },
+        doctor,
+      );
+    await expect(amend({ end: "2020-01-11" })).rejects.toThrow("New leave must start");
+    await amend({ excludedDates: [date] });
+    await leaveAction(store, state, "manager", "proxy", {
+      corpId: doctor.corpId,
+      operationId: randomUUID(),
+      entry: { ...late, notes: "exception" },
+    });
+    expect(state.requests).toHaveLength(2);
+  });
   it("requires a new decision when rotation changes the specialty warning", async () => {
     const { state, store, doctor, apply, entry } = fixture();
     doctor.specialty = "Medicine";

@@ -21,6 +21,7 @@ import { doctorAccount, provisionDoctorAccounts, revokeDoctorAccount } from "../
 import { guard } from "../hospital-directory.js";
 import { hospitalGeneration } from "../hospital-installation.js";
 import type { HospitalState, HospitalStore } from "../hospital-store.js";
+import { doctorsForMonth } from "../hospital-store.js";
 import { markMissing, presence, resolveAbsent } from "./absence.js";
 
 const proposal = z.strictObject({
@@ -123,6 +124,10 @@ async function review(
   draftId: string,
 ): Promise<{ preview: ContactProposal; snapshot: string }> {
   const { month, changes, source, revision, scope } = draft;
+  const roster = doctorsForMonth(state, month);
+  const historical = new Set(
+    state.pastGuests?.filter((p) => roster.includes(p.doctor)).map((p) => p.doctor.corpId),
+  );
   const existing = new Map<string, HospitalDoctor[]>();
   for (const d of state.doctors) existing.set(d.corpId, [...(existing.get(d.corpId) ?? []), d]);
   const rows: ContactProposal["rows"] = [];
@@ -140,6 +145,7 @@ async function review(
     };
     // Never upgrade an unverified self-registration or reactivate an account through import.
     if (
+      historical.has(corpId) ||
       group.length > 1 ||
       (d && (!d.active || !d.verified)) ||
       (!d && !change.name) ||

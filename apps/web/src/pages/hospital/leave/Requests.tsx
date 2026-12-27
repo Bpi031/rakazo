@@ -13,6 +13,7 @@ import {
   leaveDays,
   leaveReasonLabel,
   leaveTypeLabel,
+  withinLeaveDeadline,
 } from "@rakazo/contracts";
 import {
   AlertDialog,
@@ -103,6 +104,7 @@ export function describeLeave(entry: LeaveEntry, locale = "en") {
 }
 
 export function RequestForm({
+  firstStart,
   month,
   doctors,
   request,
@@ -117,6 +119,7 @@ export function RequestForm({
   draftStore,
   dialog,
 }: {
+  firstStart?: string;
   month: string;
   doctors: readonly (Pick<HospitalDoctor, "id" | "corpId" | "name" | "verified" | "active"> &
     Pick<Partial<HospitalDoctor>, "aliases">)[];
@@ -188,6 +191,11 @@ export function RequestForm({
   const single = entry.start === entry.end;
   const period = leaveDateRange(entry.start, entry.end);
   const days = leaveDays(entry, holidays);
+  const allowed = withinLeaveDeadline(
+    entry,
+    firstStart,
+    starting?.status === "declined" ? undefined : starting,
+  );
   const valid = period.length > 0 && (!!request || leaveDays(entry) > 0);
   const save = useManagedOperation();
   const submitActions = useRef<HTMLDivElement>(null);
@@ -202,6 +210,7 @@ export function RequestForm({
   const selectedDoctor = (request ? doctors : people).find((doctor) => doctor.corpId === corpId);
   const canSubmit =
     (applyGuest || spaceId || (request ? !!corpId : !!selectedDoctor)) &&
+    allowed &&
     valid &&
     !stale &&
     (entry.type !== "L12" || !!entry.notes.trim());
@@ -322,6 +331,13 @@ export function RequestForm({
             }}
             disabled={save.pending}
           />
+          {firstStart && (
+            <p className={allowed ? "text-sm text-muted-foreground" : "text-sm text-destructive"}>
+              <Trans>
+                New leave starts on or after {firstStart}. Contact your manager for exceptions.
+              </Trans>
+            </p>
+          )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field className="min-w-0">
               <FieldLabel htmlFor={`${id}start`}>
@@ -331,6 +347,7 @@ export function RequestForm({
                 type="date"
                 id={`${id}start`}
                 required
+                min={request ? undefined : firstStart}
                 value={entry.start}
                 onChange={(event) => {
                   const date = event.target.value;

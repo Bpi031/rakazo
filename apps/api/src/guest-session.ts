@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { CallRequestGuestView, GuestLeaveView } from "@rakazo/contracts";
 import {
   callRequestGuestInput,
+  firstLeaveStart,
   guestLeaveApplication,
   hospitalDoctorSchema,
   latestLeave,
@@ -181,6 +182,7 @@ export class GuestSession {
         verified: true,
         active: true,
       },
+      firstStart: firstLeaveStart(state.settings.deadlineDay),
       updatedByManager,
       requests: requests.map((r) => ({
         id: r.id,

@@ -408,6 +408,39 @@ describePostgres("call requests (PostgreSQL)", () => {
     ]);
   });
 
+  it("expires old Guest sessions, requires verification on return and keeps the original requests", async () => {
+    const data = registration("OLD-01", "Returning Guest");
+    await registeredSession(data);
+    await editDirectory((state) => {
+      state.doctors.find((d) => d.corpId === data.corpId)!.verified = true;
+    });
+    const token = await registeredSession(data);
+    await service.applyGuestLeave(portalId, token, leaveInput());
+    const store = new HospitalStore(prisma, spaceId, secrets.encryptionKey);
+    const state = await store.read();
+    const request = state.requests.at(-1)!;
+    request.versions[0]!.submittedAt = "2020-01-01T00:00:00.000Z";
+    state.history.find(
+      (item) => item.action === "guestRegistration" && item.detail === request.doctorId,
+    )!.at = "2019-12-01T00:00:00.000Z";
+    await store.save(state, "manager", "fixture", "");
+    await expect(service.guestLeave(portalId, token)).rejects.toMatchObject({ status: 409 });
+    const next = await signInGuest();
+    expect(await service.registerGuest(portalId, next, data)).toMatchObject({
+      state: "unverified",
+    });
+    const current = await store.read();
+    const returning = current.doctors.find((d) => d.corpId === data.corpId)!;
+    expect(returning.id).not.toBe(request.doctorId);
+    expect(current.requests.find((r) => r.id === request.id)?.doctorId).toBe(request.doctorId);
+    await expect(service.guestLeave(portalId, next)).rejects.toMatchObject({ status: 403 });
+    returning.verified = true;
+    await store.save(current, "manager", "fixture", "");
+    expect((await service.guestLeave(portalId, await registeredSession(data))).requests).toEqual(
+      [],
+    );
+  });
+
   it("limits Leave viewing, amendments and retries to the registering session, even for the same doctor", async () => {
     const data = leaveInput();
     expect(await service.applyGuestLeave(portalId, sessionToken, data)).toEqual({ ok: true });

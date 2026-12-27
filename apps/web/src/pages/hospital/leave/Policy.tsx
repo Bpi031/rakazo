@@ -20,6 +20,7 @@ function dates(value: string) {
   return [...new Set(value.split(/[\s,;]+/).filter(Boolean))].sort();
 }
 const labels: Record<string, string> = {
+  deadlineDay: "Monthly deadline",
   dailyJunior: "Juniors per day",
   dailySenior: "Seniors per day",
   totalDays: "Total days per person",
@@ -31,6 +32,7 @@ const labels: Record<string, string> = {
 
 function fields(settings: LeaveSettings): Record<string, string> {
   return {
+    deadlineDay: String(settings.deadlineDay ?? ""),
     dailyJunior: String(settings.dailyJunior),
     dailySenior: String(settings.dailySenior),
     totalDays: String(settings.totalDays),
@@ -112,6 +114,7 @@ export function Policy({
     holidays: dates(values.holidays!),
     majorHolidays: dates(values.majorHolidays!),
     wardLeaveFrom: values.wardLeaveFrom || undefined,
+    deadlineDay: values.deadlineDay ? Number(values.deadlineDay) : undefined,
     dailyJunior: Number(values.dailyJunior),
     dailySenior: Number(values.dailySenior),
     totalDays: Number(values.totalDays),
@@ -175,6 +178,28 @@ export function Policy({
           </div>
         )}
         <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor={id + "deadlineDay"}>
+              <Trans>Monthly deadline for next month’s leave</Trans>
+            </FieldLabel>
+            <Input
+              className="max-w-32"
+              id={id + "deadlineDay"}
+              type="number"
+              min={1}
+              max={31}
+              step={1}
+              placeholder="1–31"
+              value={values.deadlineDay}
+              onChange={(event) => change("deadlineDay", event.target.value)}
+            />
+            <p className="text-xs text-muted-foreground">
+              <Trans>
+                Doctors can apply through this day in Hong Kong time. Leave blank for no deadline.
+              </Trans>
+            </p>
+            {choices("deadlineDay")}
+          </Field>
           <div className="grid gap-3 sm:grid-cols-3">
             {(
               [

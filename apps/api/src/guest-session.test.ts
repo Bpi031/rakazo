@@ -56,6 +56,15 @@ it("keeps Guest leave access unchanged when replaying current or legacy receipts
   await session.authorize();
   await session.register({ corpId: "D1", email: "d1@example.test", confirmedName: "Example" });
   await session.authorize();
+  state.settings = { ...state.settings, deadlineDay: 15 };
+  expect((await session.leave()).firstStart).toBeTruthy();
+  await expect(
+    session.apply({
+      operationId: randomUUID(),
+      entry: { ...entry, start: "2020-01-01", end: "2020-01-02" },
+    }),
+  ).rejects.toThrow("New leave must start");
+  delete state.settings.deadlineDay;
   const creation = { operationId: randomUUID(), entry };
   await session.apply(creation);
   const requestId = state.requests[0]!.id;
