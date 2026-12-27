@@ -1,5 +1,6 @@
 import type { AdapterContext } from "@rakazo/adapter-kit";
 import { rosterDraftKind } from "@rakazo/contracts";
+import { ROSTER_DELIVERY_RESUME_PREFIX } from "@rakazo/core";
 import type { Prisma, Run, RunLease } from "@rakazo/db";
 import { readMessageBlocks } from "@rakazo/db";
 import { z } from "zod";
@@ -19,7 +20,6 @@ const reviewPayload = z.object({
   }),
   receipt: z.object({ decision: z.literal("approve") }),
 });
-export const ROSTER_DELIVERY_RESUME_PREFIX = "roster-delivery:";
 export function isRosterDeliveryResume(run: Pick<Run, "trigger" | "clientNonce">) {
   return run.trigger === "routine" && run.clientNonce?.startsWith(ROSTER_DELIVERY_RESUME_PREFIX);
 }

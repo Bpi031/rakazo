@@ -5,8 +5,11 @@ import {
   blocksToAgentHistoryText,
   HELPER_RESULT_TRIGGER,
   isConversationalRun,
+  isTimedRosterRun,
   messagingChannelId,
   QUEUE_HOLDING_RUN_STATUSES,
+  ROSTER_DELIVERY_RESUME_PREFIX,
+  ROSTER_RESULT_PREFIX,
   STEERING_CONTINUATION_PROMPT,
 } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "../database/client.js";
@@ -580,12 +583,22 @@ export async function handQueuedRunToWorkingRun(
           threadId: true,
           taskId: true,
           userId: true,
-          routine: { select: { watch: true } },
+          clientNonce: true,
+          routine: { select: { watch: true, jobWatch: true } },
         },
       });
       // Only a saved schedule's own instructions: a watch's note quotes what it read, and other
       // routine-trigger turns, such as check-ins, run with tools of their own.
-      if (!queued?.routine || queued.routine.watch !== null) return null;
+      // Rost must validate and deliver on its own run. Older watches have no nonce;
+      // a newer run keeps its identity even if the schedule changes while queued.
+      if (
+        !queued?.routine ||
+        queued.routine.watch !== null ||
+        queued.routine.jobWatch !== null ||
+        queued.clientNonce?.startsWith(ROSTER_RESULT_PREFIX) ||
+        queued.clientNonce?.startsWith(ROSTER_DELIVERY_RESUME_PREFIX)
+      )
+        return null;
       await tx.$queryRaw`SELECT id FROM threads WHERE id = ${queued.threadId} FOR UPDATE`;
       const candidates = await tx.run.findMany({
         where: {
@@ -602,13 +615,19 @@ export async function handQueuedRunToWorkingRun(
         select: {
           id: true,
           trigger: true,
+          clientNonce: true,
           sourceMessage: { select: { id: true, blocks: true } },
         },
       });
       // A group chat's run reads only that channel's messages; a source that lost entries may
       // have lost its channel marker, so it is taken as one.
-      const working = candidates.find(({ trigger, sourceMessage }) => {
-        if (!isConversationalRun(trigger) || NO_HANDOVER_TRIGGERS.has(trigger)) return false;
+      const working = candidates.find(({ trigger, clientNonce, sourceMessage }) => {
+        if (
+          !isConversationalRun(trigger) ||
+          NO_HANDOVER_TRIGGERS.has(trigger) ||
+          isTimedRosterRun({ trigger, clientNonce })
+        )
+          return false;
         if (!sourceMessage) return true;
         const source = readMessageBlocks(sourceMessage);
         return source.intact && !hasChannelMessage(source.blocks);

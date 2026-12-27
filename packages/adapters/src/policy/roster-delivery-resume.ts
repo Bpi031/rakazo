@@ -1,5 +1,5 @@
 import type { JobPublisher, SandboxProvider } from "@rakazo/adapter-kit";
-import { ACTIVE_RUN_STATUSES } from "@rakazo/core";
+import { ACTIVE_RUN_STATUSES, ROSTER_DELIVERY_RESUME_PREFIX } from "@rakazo/core";
 import type { Prisma, PrismaClient, Run } from "@rakazo/db";
 import { checkpointThreadLock, Prisma as DbPrisma, spaceTakesWork } from "@rakazo/db";
 import { z } from "zod";
@@ -9,7 +9,6 @@ import { hex } from "./policy-workflow-input.js";
 import {
   latestApprovedRosterReview,
   latestRosterDeliveryMessage,
-  ROSTER_DELIVERY_RESUME_PREFIX,
   readRosterDeliveryClaim,
   readRosterDeliveryTarget,
 } from "./roster-delivery.js";

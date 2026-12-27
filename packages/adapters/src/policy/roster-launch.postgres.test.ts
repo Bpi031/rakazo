@@ -530,6 +530,12 @@ describe.skipIf(!url)("fenced delegated roster launch in PostgreSQL", () => {
           if (scenario === "normal") {
             expect(start.mock.calls[0]?.[0].seconds).toBe(1500);
             expect(await workflow.get(actor, row.id)).toMatchObject({ runPhase: "monitoring" });
+            const watch = await prisma.routine.findFirstOrThrow({
+              where: { threadId: chat.threadId, active: true },
+            });
+            await prisma.routine.update({ where: { id: watch.id }, data: { active: false } });
+            expect(await workflow.get(actor, row.id)).toMatchObject({ runPhase: "attention" });
+            expect(start).toHaveBeenCalledOnce();
           }
         },
       ),

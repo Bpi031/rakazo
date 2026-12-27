@@ -579,6 +579,36 @@ function recoverIntent(row: { payload: unknown; digest: string }, id: string) {
   };
 }
 
+async function activeRosterWatch(
+  db: Pick<PrismaClient, "routine">,
+  saved: NonNullable<ReturnType<typeof recoverIntent>>,
+) {
+  if (!saved.watchId || !saved.receipt) return;
+  const { spaceId, userId, botId, threadId, computerId, checkpointGeneration } = saved.intent.scope;
+  const routine = await db.routine.findFirst({
+    where: {
+      id: saved.watchId,
+      spaceId,
+      userId,
+      botId,
+      threadId,
+      checkpointGeneration,
+      active: true,
+      nextRunAt: { not: null },
+    },
+    select: { jobWatch: true },
+  });
+  const watch = routine && progressWatchSchema.safeParse(routine.jobWatch).data;
+  if (
+    watch?.ownedLaunchId === saved.intent.id &&
+    watch.binding === saved.receipt.binding &&
+    watch.out === saved.intent.out &&
+    watch.computerId === computerId &&
+    watch.checkpointGeneration === checkpointGeneration
+  )
+    return watch;
+}
+
 /** Only the receipt for this review on the current branch can update its card. */
 export async function rosterCardProgress(
   db: PrismaClient,
@@ -634,7 +664,8 @@ export async function rosterCardProgress(
       ? "checking"
       : "attention";
   }
-  if (row.status === "watching" && saved.watchId && saved.receipt) return "monitoring";
+  if (row.status === "watching")
+    return (await activeRosterWatch(db, saved)) ? "monitoring" : "attention";
   if (row.status === "reserved" || row.status === "dispatching") return "starting";
   if (row.status === "delivery_retired") return;
   return "attention";
@@ -730,24 +761,12 @@ export async function readOwnedRosterProgress(
       case "watching":
       case "watch_unconfirmed": {
         if (!saved.receipt) return { ...month, phase: "ownership_needs_check" } as const;
-        const timer =
-          saved.watchId &&
-          (await tx.routine.findFirst({
-            where: { id: saved.watchId, spaceId, userId, botId, threadId, active: true },
-            select: { jobWatch: true },
-          }));
-        const watched = timer ? progressWatchSchema.safeParse(timer.jobWatch).data : undefined;
-        const current =
-          watched?.ownedLaunchId === row.id &&
-          watched.binding === saved.receipt.binding &&
-          watched.out === saved.intent.out &&
-          watched.computerId === computerId &&
-          watched.checkpointGeneration === checkpointGeneration;
+        const watched = await activeRosterWatch(tx, saved);
         return {
           ...month,
           phase: "solve_recorded",
-          completionWatch: current,
-          ...(current && watched.lastCheckedAt ? { lastCheckedAt: watched.lastCheckedAt } : {}),
+          completionWatch: !!watched,
+          ...(watched?.lastCheckedAt ? { lastCheckedAt: watched.lastCheckedAt } : {}),
         } as const;
       }
       case "terminal":

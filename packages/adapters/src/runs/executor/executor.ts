@@ -1,5 +1,10 @@
 import { DEFAULT_CONTEXT_STRATEGY } from "@rakazo/adapter-kit";
-import { isOwnedTimedRosterRun, isTimedRosterRun, queuedProtectedInputAnswer } from "@rakazo/core";
+import {
+  isOwnedTimedRosterRun,
+  isTimedRosterRun,
+  queuedProtectedInputAnswer,
+  ROSTER_RESULT_PREFIX,
+} from "@rakazo/core";
 import type { ThreadEvents } from "@rakazo/db";
 import { retryWhileDatabaseUnavailable } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
@@ -152,7 +157,7 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
         // unrecognized completion. Neither is permission to start another job.
         if (
           isTimedRosterRun(run) ||
-          (run.trigger === "routine" && run.clientNonce?.startsWith("roster-result:"))
+          (run.trigger === "routine" && run.clientNonce?.startsWith(ROSTER_RESULT_PREFIX))
         ) {
           await failRunBeforeTurn(
             hold.deps,

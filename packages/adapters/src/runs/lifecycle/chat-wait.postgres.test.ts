@@ -109,6 +109,42 @@ describePostgres("queued turns share a chat one at a time (PostgreSQL)", () => {
     },
   );
 
+  it.each(["roster-result:", "roster-delivery:", "legacy-watch", "timed-card"])(
+    "leaves %s work queued for its own worker instead of handing it to a busy chat",
+    async (kind) => {
+      const timed = kind === "timed-card";
+      const schedule = await routine();
+      if (kind === "legacy-watch")
+        await system.routine.update({
+          where: { id: schedule.id },
+          data: { jobWatch: { schema: "rost/job-watch/v1", ownedLaunchId: "a".repeat(64) } },
+        });
+      const working = await createRun({
+        trigger: timed ? "follow_up" : "user",
+        clientNonce: timed ? "roster-timed:test:owned-v1" : undefined,
+        status: "running",
+        startedAt: new Date(),
+      });
+      const queued = await createRun({
+        trigger: "routine",
+        status: "queued",
+        routineId: schedule.id,
+        clientNonce: kind.endsWith(":") ? kind + randomUUID() : undefined,
+        createdAt: new Date(Date.now() - CHAT_WAIT_MS - 1_000),
+      });
+
+      await holdRunForChat(deps, queued);
+      expect(await system.run.findUniqueOrThrow({ where: { id: queued.id } })).toMatchObject({
+        status: "queued",
+        sourceMessageId: null,
+      });
+      expect(await system.steeringMessage.count({ where: { runId: working.id } })).toBe(0);
+      expect(jobs).toHaveLength(1);
+      await system.run.update({ where: { id: working.id }, data: { status: "completed" } });
+      expect(await claimRun(deps, queued, "worker-2")).toBeDefined();
+    },
+  );
+
   it("starts a routine that runs alongside its chat while the chat is busy", async () => {
     await createRun({ trigger: "user", status: "running", startedAt: new Date() });
     const scheduled = await createRun({

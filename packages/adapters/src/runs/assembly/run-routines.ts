@@ -13,6 +13,7 @@ import {
   expandSkillReferencesInPrompt,
   isOneShotRoutineCrons,
   nextRoutineRunDateAcross,
+  ROSTER_RESULT_PREFIX,
 } from "@rakazo/core";
 import {
   accountDeactivated,
@@ -409,7 +410,7 @@ export async function wakeRoutine(deps: ExecutorDeps, routineId: string, schedul
         status: "queued",
         trigger: "routine",
         routineId: routine.id,
-        clientNonce: owned ? "roster-result:" + owned.saved.intent.id : timerNonce,
+        clientNonce: owned ? ROSTER_RESULT_PREFIX + owned.saved.intent.id : timerNonce,
         branchId: branch.activeBranchId,
         checkpointGeneration: branch.checkpointGeneration,
         ...(owned ? {} : routineRunModelPin(current)),

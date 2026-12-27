@@ -21,6 +21,8 @@ export const QUEUE_HOLDING_RUN_STATUSES = ACTIVE_RUN_STATUSES.filter(
 );
 export const APP_CONNECTION_FOLLOW_UP_NONCE_PREFIX = "app-connected:";
 export const ROSTER_RUN_NONCE_PREFIX = "roster-timed:";
+export const ROSTER_RESULT_PREFIX = "roster-result:";
+export const ROSTER_DELIVERY_RESUME_PREFIX = "roster-delivery:";
 export const OWNED_ROSTER_RUN_SUFFIX = ":owned-v1";
 
 export function isTimedRosterRun(run: { trigger: string; clientNonce: string | null }) {
