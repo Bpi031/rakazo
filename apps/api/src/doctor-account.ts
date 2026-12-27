@@ -177,11 +177,19 @@ export async function changeInitialPassword(
 const failures = z.object({ count: z.number(), start: z.number() });
 const windowMs = 10 * 60 * 1000;
 
+export type DoctorLoginSource = { ip: string; browserId: string };
+
+export class DoctorLoginLimited extends HospitalError {
+  constructor(readonly retryAfterSeconds: number) {
+    super("Too many sign-in attempts. Try again later.", 429);
+  }
+}
+
 // Return null to commit failed-attempt counters under the Space lock.
 export async function authenticateDoctor(
   store: HospitalStore,
   secret: string,
-  ip: string,
+  { ip, browserId }: DoctorLoginSource,
   input: HospitalInput<"doctorLogin">,
 ) {
   const { corpId, password } = input;
@@ -190,17 +198,20 @@ export async function authenticateDoctor(
   const doctor = state.doctors.find((d) => d.corpId === corpId && eligible(d));
   const record = doctor ? await doctorAccount(store, doctor.id) : null;
   const buckets = [];
+  let blockedUntil = 0;
   for (const [source, limit] of [
     [`corp:${corpId}:${record?.version ?? ""}`, 5],
+    [`browser:${store.spaceId}:${browserId}`, 10],
     [`ip:${ip}`, 50],
     ["space", 180],
   ] as const) {
     const key = `doctor-failures:${hashKey(secret, source)}`;
     const rate = (await store.get(key, failures)) ?? { count: 0, start: now };
-    if (rate.count >= limit)
-      throw new HospitalError("Too many sign-in attempts. Try again later.", 429);
+    if (rate.count >= limit) blockedUntil = Math.max(blockedUntil, rate.start + windowMs);
     buckets.push({ key, rate });
   }
+  // Report the longest remaining wait. A blocked login never extends any window.
+  if (blockedUntil > now) throw new DoctorLoginLimited(Math.ceil((blockedUntil - now) / 1000));
   const login = record?.login;
   const current = login?.credential;
   // Unknown, temporary and permanent logins perform the same password work.
@@ -232,6 +243,7 @@ export async function authenticateDoctor(
     }
     return null;
   }
+  // A successful login clears its own account only, not shared browser or network counters.
   await store.remove(buckets[0]!.key);
   return {
     binding: { doctorId: doctor.id, accountVersion: record.version },

@@ -8,12 +8,13 @@ import { bodyLimit } from "hono/body-limit";
 import { ZodError } from "zod";
 import { monthlyDutyRequests } from "./call-requests.js";
 import { contactAction } from "./contact-list/proposals.js";
-import { resetDoctorPassword } from "./doctor-account.js";
+import { DoctorLoginLimited, resetDoctorPassword } from "./doctor-account.js";
 import type { LoginEffects } from "./hospital-auth.js";
 import { doctorAction } from "./hospital-auth.js";
 import { accessFor, directoryAction, duplicatePairs, guard } from "./hospital-directory.js";
 import { hospitalGeneration, hospitalInstallation } from "./hospital-installation.js";
 import { leaveAction } from "./hospital-leave.js";
+import { hospitalLoginBrowser } from "./hospital-login-browser.js";
 import { approvedLeaveView } from "./hospital-planned.js";
 import { doctorsForMonth, HospitalError, HospitalStore } from "./hospital-store.js";
 import { wardAction } from "./hospital-ward.js";
@@ -53,6 +54,7 @@ export function mountHospital(
       if (!spaceId) return c.json({ error: "Sign in required" }, 401);
       const token = /^Bearer ([a-f0-9]{64})$/.exec(c.req.header("authorization") ?? "")?.[1] ?? "";
       const effects: LoginEffects = {};
+      const browser = action === "doctorLogin" ? hospitalLoginBrowser(c) : undefined;
       let notify: (() => Promise<void>) | undefined;
       const execute = async () => {
         if (action === "chatContacts" || (action === "confirmContacts" && "requestId" in input))
@@ -81,7 +83,7 @@ export function mountHospital(
                 input,
                 deps.secret,
                 token,
-                requestClientIp(c) ?? "shared",
+                browser ? { ip: requestClientIp(c) ?? "shared", browserId: browser.id } : undefined,
                 effects,
               );
             const state = await store.read();
@@ -203,11 +205,16 @@ export function mountHospital(
       };
       const result = actor ? await runAsTenant(actor, execute) : await execute();
       if (notify) await bestEffort("contact review notification", notify());
-      if (effects.failed) throw effects.failed;
+      if (effects.failed) {
+        browser?.remember();
+        throw effects.failed;
+      }
       if (effects.token) c.header("x-leave-session", effects.token);
       return c.json(result);
     } catch (error) {
       if (error instanceof ToolQuestionAnswerError) return c.json({ error: error.message }, 409);
+      if (error instanceof DoctorLoginLimited)
+        c.header("retry-after", String(error.retryAfterSeconds));
       if (error instanceof HospitalError) return c.json({ error: error.message }, error.status);
       if (error instanceof ZodError || error instanceof SyntaxError)
         return c.json({ error: "Check the form fields and try again." }, 400);

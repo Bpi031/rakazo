@@ -6,6 +6,7 @@ import { useManagedOperation } from "../../../lib/query/use-managed-operation";
 import {
   forgetDoctorSession,
   HospitalAccessError,
+  HospitalRequestError,
   hospitalApi,
   hospitalWriteUncertain,
 } from "../api";
@@ -130,7 +131,15 @@ export function DoctorLogin({
           </Field>
         )}
       </FieldGroup>
-      {operation.error && <Notice tone="error">{operation.error.message}</Notice>}
+      {operation.error && (
+        <Notice tone="error">
+          {operation.error instanceof HospitalRequestError && operation.error.status === 429 ? (
+            <Trans>Too many sign-in attempts. Try again later.</Trans>
+          ) : (
+            operation.error.message
+          )}
+        </Notice>
+      )}
       <div className="flex flex-wrap gap-2">
         <Button type="submit" disabled={operation.pending || mismatch}>
           {change ? <Trans>Save and sign in</Trans> : <Trans>Sign in</Trans>}

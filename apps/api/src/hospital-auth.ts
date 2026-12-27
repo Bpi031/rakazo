@@ -3,6 +3,7 @@ import type { HospitalAction } from "@rakazo/contracts";
 import { hospitalActions } from "@rakazo/contracts";
 import type { z } from "zod";
 import { personalDuty } from "./call-requests.js";
+import type { DoctorLoginSource } from "./doctor-account.js";
 import {
   authenticateDoctor,
   changeInitialPassword,
@@ -24,7 +25,7 @@ export async function doctorAction(
   input: unknown,
   secret: string,
   token: string,
-  ip: string,
+  source: DoctorLoginSource | undefined,
   effects: LoginEffects,
 ) {
   const sessionKey = (value: string) => `session:${hashKey(secret, value)}`;
@@ -38,10 +39,11 @@ export async function doctorAction(
     );
   }
   if (action === "doctorLogin") {
+    if (!source) throw new HospitalError("Sign-in unavailable.", 503);
     const signedIn = await authenticateDoctor(
       store,
       secret,
-      ip,
+      source,
       hospitalActions.doctorLogin.parse(input),
     );
     if (!signedIn) {

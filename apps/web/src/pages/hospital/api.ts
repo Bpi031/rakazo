@@ -43,7 +43,8 @@ export async function hospitalApi<K extends HospitalAction>(
   if (currentToken) headers.set("authorization", `Bearer ${currentToken}`);
   const response = await fetch(`/api/hospital/${action}`, {
     method: "POST",
-    credentials: publicSpace ? "omit" : "include",
+    // Only password checks need the first-party throttle cookie. Doctor sessions stay tab-local.
+    credentials: !publicSpace ? "include" : action === "doctorLogin" ? "same-origin" : "omit",
     cache: "no-store",
     headers,
     signal: options.signal,

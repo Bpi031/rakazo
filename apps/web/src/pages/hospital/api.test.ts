@@ -59,6 +59,12 @@ it("rotates the initial token on password change and never reuses it after logou
   await hospitalApi("doctorPassword", { spaceId, password: "fixture-new-password" });
   await hospitalApi("logout", { spaceId });
   await hospitalApi("doctorLogin", input);
+  expect(fetch.mock.calls.map(([, options]) => options?.credentials)).toEqual([
+    "same-origin",
+    "omit",
+    "omit",
+    "same-origin",
+  ]);
   expect(
     fetch.mock.calls.map(([, options]) => new Headers(options?.headers).get("authorization")),
   ).toEqual([null, "Bearer initial", "Bearer personal", null]);

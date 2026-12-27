@@ -640,6 +640,63 @@ suite("hospital workflow with distinct accounts", () => {
       ).status,
     ).toBe(409);
   });
+  it("limits browser failures across doctors and accepts a valid login after expiry", async () => {
+    const corpId = "BROWSER-01";
+    await seedHospitalDoctors(db.prisma, spaceId, [{ corpId, name: "Example Doctor" }], secret);
+    const credential = await reset(corpId);
+    const first = await call("doctorLogin", { spaceId, corpId: "UNASSIGNED", password }, "");
+    expect(first.status).toBe(401);
+    expect(first.headers.get("x-leave-session")).toBeNull();
+    const header = first.headers.get("set-cookie")!;
+    expect(header).toMatch(/^rakazo-doctor-browser=[a-f0-9]{32};/);
+    for (const part of [
+      "HttpOnly",
+      "Secure",
+      "SameSite=Strict",
+      "Max-Age=1800",
+      "Path=/api/hospital/doctorLogin",
+    ])
+      expect(header).toContain(part);
+    const cookie = header.split(";")[0]!;
+    const marker = cookie.split("=")[1]!;
+    const key = `doctor-failures:${hashKey(secret, `browser:${spaceId}:${marker}`)}`;
+    const where = { spaceId_key: { spaceId, key } };
+    const saved = await db.prisma.hospitalRecord.findUniqueOrThrow({ where });
+    expect(saved.expiresAt).not.toBeNull();
+    const start = saved.expiresAt!.getTime() - 600_000;
+    // Set up the last allowed failure without exercising a series of password attempts.
+    await db.prisma.$transaction(async (tx) => {
+      const store = new HospitalStore(tx, spaceId, secret);
+      await store.lock();
+      await store.put(key, { count: 9, start }, saved.expiresAt);
+    });
+    const submit = (id: string, value: string) =>
+      app.request("/api/hospital/doctorLogin", {
+        method: "POST",
+        headers: { ...headers, cookie },
+        body: JSON.stringify({ spaceId, corpId: id, password: value }),
+      });
+    const last = await submit("UNASSIGNED-2", password);
+    expect(last.status).toBe(401);
+    expect(last.headers.get("set-cookie")).toContain(cookie);
+    const blocked = await submit(corpId, credential.password);
+    expect(blocked.status).toBe(429);
+    expect(Number(blocked.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(Number(blocked.headers.get("retry-after"))).toBeLessThanOrEqual(600);
+    expect(blocked.headers.get("x-leave-session")).toBeNull();
+    expect(blocked.headers.get("set-cookie")).toBeNull();
+    expect((await db.prisma.hospitalRecord.findUniqueOrThrow({ where })).expiresAt).toEqual(
+      saved.expiresAt,
+    );
+    await db.prisma.hospitalRecord.update({ where, data: { expiresAt: new Date(0) } });
+    const recovered = await submit(corpId, credential.password);
+    expect(recovered.status).toBe(200);
+    expect(recovered.headers.get("x-leave-session")).toBeTruthy();
+    expect(await recovered.json()).toMatchObject({
+      doctorId: credential.doctorId,
+      mustChange: true,
+    });
+  });
   it("binds Leave and Duty to a verified account, changes temporary passwords and revokes old sessions", async () => {
     const corpId = "FORMAL-01",
       name = "Example Doctor";

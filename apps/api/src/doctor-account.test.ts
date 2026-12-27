@@ -9,7 +9,9 @@ import {
   revokeDoctorAccount,
 } from "./doctor-account.js";
 import type { HospitalStore } from "./hospital-store.js";
-import { initialState } from "./hospital-store.js";
+import { hashKey, initialState } from "./hospital-store.js";
+
+const source = { ip: "127.0.0.1", browserId: "a".repeat(32) };
 
 function directory() {
   const state = initialState();
@@ -34,6 +36,7 @@ function directory() {
   );
   const records = new Map<string, unknown>();
   const store = {
+    spaceId: "clinic",
     read: async () => state,
     get: async (key: string) => records.get(key) ?? null,
     put: async (key: string, value: unknown) => {
@@ -50,13 +53,32 @@ function directory() {
       state.doctors.map((d) => d.id),
     );
   const login = (password: string) =>
-    authenticateDoctor(store, "synthetic", "127.0.0.1", {
+    authenticateDoctor(store, "synthetic", source, {
       spaceId: "clinic",
       corpId: base.corpId,
       password,
     });
   return { store, state, records, provision, login, base };
 }
+
+it("returns the longest remaining cooldown without changing counters or issuing a login", async () => {
+  const { records, login } = directory();
+  const now = Date.now();
+  const key = (scope: string) => `doctor-failures:${hashKey("synthetic", scope)}`;
+  records.set(key(`browser:clinic:${source.browserId}`), { start: now - 120_000, count: 10 });
+  records.set(key(`ip:${source.ip}`), { start: now - 30_000, count: 50 });
+  records.set(key("space"), { start: now - 60_000, count: 180 });
+  const before = structuredClone(records);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    await expect(login("fixture")).rejects.toMatchObject({ status: 429, retryAfterSeconds: 570 });
+    clock.mockReturnValue(now + 15_000);
+    await expect(login("fixture")).rejects.toMatchObject({ status: 429, retryAfterSeconds: 555 });
+    expect(records).toEqual(before);
+  } finally {
+    clock.mockRestore();
+  }
+});
 
 it("issues initial credentials once, skips guests and pending profiles, and expires activation even after sign-in", async () => {
   const { store, state, records, provision, login } = directory();
