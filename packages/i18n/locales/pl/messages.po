@@ -1991,6 +1991,10 @@ msgstr "zarchiwizowane"
 msgid "Archived"
 msgstr "Zarchiwizowane"
 
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Archived Guest"
+msgstr "Zarchiwizowany gość"
+
 #: apps/web/src/pages/integrations/McpServerForm.tsx
 msgid "Arguments"
 msgstr "Argumenty"
@@ -2080,6 +2084,10 @@ msgstr "Załącz jako plik"
 #: apps/web/src/pages/shell/composer/composer.tsx
 msgid "Attach file"
 msgstr "Załącz plik"
+
+#: apps/web/src/pages/shell/composer/composer.tsx
+msgid "Attach files to bot"
+msgstr "Dołącz pliki dla bota"
 
 #: apps/mobile/components/composer/composer-reply-preview.tsx
 #: apps/mobile/components/thread/reply-line.tsx
@@ -3771,8 +3779,9 @@ msgid "Contact list check"
 msgstr "Sprawdzanie listy kontaktów"
 
 #: apps/web/src/pages/shell/composer/composer-parts.tsx
-msgid "Contact List only by default."
-msgstr "Domyślnie tylko na potrzeby listy kontaktów."
+#: apps/web/src/pages/shell/composer/composer.tsx
+msgid "Contact List only"
+msgstr "Tylko do listy kontaktów"
 
 #: apps/web/src/components/messages/ContactQuestion.tsx
 msgid "Contact list saved"
@@ -6130,6 +6139,10 @@ msgstr "Brak lekarza w katalogu"
 #: apps/web/src/pages/call-requests/PortalSettings.tsx
 msgid "Doctor submission page"
 msgstr "Strona składania wniosków dla lekarzy"
+
+#: apps/web/src/pages/hospital/leave/Policy.tsx
+msgid "Doctors can apply through this day in Hong Kong time. Leave blank for no deadline."
+msgstr "Lekarze mogą składać wnioski do końca tego dnia czasu hongkońskiego. Pozostaw pole puste, aby nie ustalać terminu."
 
 #: apps/web/src/pages/hospital/DoctorDirectory.tsx
 msgid "Doctors updated: {0}. Pending review: {1}."
@@ -8749,6 +8762,10 @@ msgstr "Miesięczne środki"
 msgid "Monthly credits expire at renewal. Top-ups do not expire."
 msgstr "Miesięczne środki wygasają przy odnowieniu. Doładowania nie wygasają."
 
+#: apps/web/src/pages/hospital/leave/Policy.tsx
+msgid "Monthly deadline for next month’s leave"
+msgstr "Miesięczny termin składania wniosków o urlop na kolejny miesiąc"
+
 #: apps/web/src/pages/hospital/DoctorDirectory.tsx
 msgid "Monthly fields filled: {0}. Doctors updated: {1}."
 msgstr "Uzupełnione pola miesięczne: {0}. Zaktualizowane profile lekarzy: {1}."
@@ -9075,6 +9092,10 @@ msgstr "Nowe instrukcje"
 #: apps/mobile/app/(settings)/vault.tsx
 msgid "New item"
 msgstr "Nowy element"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "New leave starts on or after {firstStart}. Contact your manager for exceptions."
+msgstr "Nowy urlop może się zacząć najwcześniej {firstStart}. W sprawie wyjątków skontaktuj się z przełożonym."
 
 #: apps/web/src/components/vault/VaultSettings.tsx
 msgid "New login"
@@ -11487,6 +11508,10 @@ msgstr "Zmień rozmiar panelu"
 #: apps/web/src/components/pages/PageReviewComments.tsx
 msgid "Resolve"
 msgstr "Rozwiąż"
+
+#: apps/web/src/pages/hospital/leave/Policy.tsx
+msgid "Resolve monthly deadline"
+msgstr "Rozstrzygnij konflikt terminu miesięcznego"
 
 #: packages/i18n/src/page-review.ts
 msgid "Resolved"

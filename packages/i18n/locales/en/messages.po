@@ -1991,6 +1991,10 @@ msgstr "archived"
 msgid "Archived"
 msgstr "Archived"
 
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Archived Guest"
+msgstr "Archived Guest"
+
 #: apps/web/src/pages/integrations/McpServerForm.tsx
 msgid "Arguments"
 msgstr "Arguments"
@@ -2080,6 +2084,10 @@ msgstr "Attach as file"
 #: apps/web/src/pages/shell/composer/composer.tsx
 msgid "Attach file"
 msgstr "Attach file"
+
+#: apps/web/src/pages/shell/composer/composer.tsx
+msgid "Attach files to bot"
+msgstr "Attach files to bot"
 
 #: apps/mobile/components/composer/composer-reply-preview.tsx
 #: apps/mobile/components/thread/reply-line.tsx
@@ -3771,8 +3779,9 @@ msgid "Contact list check"
 msgstr "Contact list check"
 
 #: apps/web/src/pages/shell/composer/composer-parts.tsx
-msgid "Contact List only by default."
-msgstr "Contact List only by default."
+#: apps/web/src/pages/shell/composer/composer.tsx
+msgid "Contact List only"
+msgstr "Contact List only"
 
 #: apps/web/src/components/messages/ContactQuestion.tsx
 msgid "Contact list saved"
@@ -6130,6 +6139,10 @@ msgstr "Doctor missing from directory"
 #: apps/web/src/pages/call-requests/PortalSettings.tsx
 msgid "Doctor submission page"
 msgstr "Doctor submission page"
+
+#: apps/web/src/pages/hospital/leave/Policy.tsx
+msgid "Doctors can apply through this day in Hong Kong time. Leave blank for no deadline."
+msgstr "Doctors can apply through this day in Hong Kong time. Leave blank for no deadline."
 
 #: apps/web/src/pages/hospital/DoctorDirectory.tsx
 msgid "Doctors updated: {0}. Pending review: {1}."
@@ -8749,6 +8762,10 @@ msgstr "Monthly credits"
 msgid "Monthly credits expire at renewal. Top-ups do not expire."
 msgstr "Monthly credits expire at renewal. Top-ups do not expire."
 
+#: apps/web/src/pages/hospital/leave/Policy.tsx
+msgid "Monthly deadline for next month’s leave"
+msgstr "Monthly deadline for next month’s leave"
+
 #: apps/web/src/pages/hospital/DoctorDirectory.tsx
 msgid "Monthly fields filled: {0}. Doctors updated: {1}."
 msgstr "Monthly fields filled: {0}. Doctors updated: {1}."
@@ -9075,6 +9092,10 @@ msgstr "New instructions"
 #: apps/mobile/app/(settings)/vault.tsx
 msgid "New item"
 msgstr "New item"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "New leave starts on or after {firstStart}. Contact your manager for exceptions."
+msgstr "New leave starts on or after {firstStart}. Contact your manager for exceptions."
 
 #: apps/web/src/components/vault/VaultSettings.tsx
 msgid "New login"
@@ -11487,6 +11508,10 @@ msgstr "Resize panel"
 #: apps/web/src/components/pages/PageReviewComments.tsx
 msgid "Resolve"
 msgstr "Resolve"
+
+#: apps/web/src/pages/hospital/leave/Policy.tsx
+msgid "Resolve monthly deadline"
+msgstr "Resolve monthly deadline"
 
 #: packages/i18n/src/page-review.ts
 msgid "Resolved"

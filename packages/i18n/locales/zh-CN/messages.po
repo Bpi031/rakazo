@@ -1991,6 +1991,10 @@ msgstr "已归档"
 msgid "Archived"
 msgstr "已归档"
 
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Archived Guest"
+msgstr "已归档的访客"
+
 #: apps/web/src/pages/integrations/McpServerForm.tsx
 msgid "Arguments"
 msgstr "参数"
@@ -2080,6 +2084,10 @@ msgstr "作为文件附加"
 #: apps/web/src/pages/shell/composer/composer.tsx
 msgid "Attach file"
 msgstr "附加文件"
+
+#: apps/web/src/pages/shell/composer/composer.tsx
+msgid "Attach files to bot"
+msgstr "将文件发送给机器人"
 
 #: apps/mobile/components/composer/composer-reply-preview.tsx
 #: apps/mobile/components/thread/reply-line.tsx
@@ -3758,8 +3766,9 @@ msgid "Contact list check"
 msgstr "通讯录检查"
 
 #: apps/web/src/pages/shell/composer/composer-parts.tsx
-msgid "Contact List only by default."
-msgstr "默认仅用于医生通讯录。"
+#: apps/web/src/pages/shell/composer/composer.tsx
+msgid "Contact List only"
+msgstr "仅用于医生通讯录"
 
 #: apps/web/src/components/messages/ContactQuestion.tsx
 msgid "Contact list saved"
@@ -6117,6 +6126,10 @@ msgstr "医生不在通讯录中"
 #: apps/web/src/pages/call-requests/PortalSettings.tsx
 msgid "Doctor submission page"
 msgstr "医生申请页面"
+
+#: apps/web/src/pages/hospital/leave/Policy.tsx
+msgid "Doctors can apply through this day in Hong Kong time. Leave blank for no deadline."
+msgstr "医生可在此日结束前（香港时间）申请。留空表示不设截止日期。"
 
 #: apps/web/src/pages/hospital/DoctorDirectory.tsx
 msgid "Doctors updated: {0}. Pending review: {1}."
@@ -8736,6 +8749,10 @@ msgstr "每月额度"
 msgid "Monthly credits expire at renewal. Top-ups do not expire."
 msgstr "每月额度在续订时到期。充值额度不会过期。"
 
+#: apps/web/src/pages/hospital/leave/Policy.tsx
+msgid "Monthly deadline for next month’s leave"
+msgstr "每月申请下月休假的截止日"
+
 #: apps/web/src/pages/hospital/DoctorDirectory.tsx
 msgid "Monthly fields filled: {0}. Doctors updated: {1}."
 msgstr "已填补 {0} 个排班字段，更新了 {1} 名医生的资料。"
@@ -9062,6 +9079,10 @@ msgstr "新指令"
 #: apps/mobile/app/(settings)/vault.tsx
 msgid "New item"
 msgstr "新项目"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "New leave starts on or after {firstStart}. Contact your manager for exceptions."
+msgstr "新申请的休假最早可于 {firstStart} 开始。如需例外安排，请联系主管。"
 
 #: apps/web/src/components/vault/VaultSettings.tsx
 msgid "New login"
@@ -11470,6 +11491,10 @@ msgstr "调整面板大小"
 #: apps/web/src/components/pages/PageReviewComments.tsx
 msgid "Resolve"
 msgstr "解决"
+
+#: apps/web/src/pages/hospital/leave/Policy.tsx
+msgid "Resolve monthly deadline"
+msgstr "解决每月截止日冲突"
 
 #: packages/i18n/src/page-review.ts
 msgid "Resolved"
