@@ -2473,6 +2473,7 @@ test("manager drags real endpoints in half days, confirms a pending amendment, a
   await expect(page.getByRole("status")).toContainText("Change submitted for approval.");
   expect(changes).toEqual([
     {
+      doctorId: doctor.id,
       corpId: "D-1",
       requestId: "approved",
       expectedVersion: 1,
