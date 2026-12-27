@@ -2,7 +2,6 @@ import { i18n } from "@lingui/core";
 import { useLingui } from "@lingui/react/macro";
 import { useTimeout } from "@rakazo/chat-ui/hooks";
 import type {
-  BotAvatarSet,
   ComputerReleaseReason,
   LoginFieldInput,
   MessageReaction,
@@ -64,6 +63,7 @@ import type { GalleryImage } from "./image-gallery";
 import { galleryImageKey, ImageGalleryProvider } from "./image-gallery";
 import { MessageView } from "./message-view";
 import { QuoteSelectionButton } from "./quote-selection-button";
+import { projectRosterDecisions } from "./roster-decisions";
 import { useReplyAnnouncement } from "./use-reply-announcement";
 
 /** Bubbles stop at a readable line length instead of stretching with wide windows. */
@@ -164,9 +164,7 @@ export const Transcript = memo(function Transcript({
   onJumpToMessage: (messageId: string) => void;
   onOpenPeerMessages: (peer: { peerBotId: string; peerBotName: string }) => void;
   memberName?: (botId: string | undefined) => string | undefined;
-  peerBot: (
-    botId: string,
-  ) => { name?: string; color: string; status?: string; avatarSet?: BotAvatarSet } | undefined;
+  peerBot: React.ComponentProps<typeof MessageView>["peerBot"];
   onRefresh: () => Promise<void>;
   onBotChanged: () => Promise<void>;
   onAddRoutine: (name: string, prompt: string) => void;
@@ -306,6 +304,14 @@ export const Transcript = memo(function Transcript({
     [onJumpToMessage],
   );
   const reactionView = useMemo(() => projectMessageReactions(pageView.visibleMessages), [pageView]);
+  const directBotId = "botId" in artifactTarget ? artifactTarget.botId : undefined;
+  const profile = directBotId ? peerBot(directBotId)?.profile : undefined;
+  const rosterBotId =
+    profile === "roster" ? directBotId : profile == null ? reviewedBotId : undefined;
+  const decisions = useMemo(
+    () => projectRosterDecisions(reactionView.visibleMessages, rosterBotId, answerableAskIds),
+    [reactionView.visibleMessages, rosterBotId, answerableAskIds],
+  );
   const separateAnswers = useMemo(
     () => separateAskAnswers(reactionView.visibleMessages),
     [reactionView.visibleMessages],
@@ -325,7 +331,7 @@ export const Transcript = memo(function Transcript({
   // A jump needs older rows, and must keep them after it clears its request.
   if (tailOnly && scrollRequest) setTailOnly(false);
   const showTail = tailOnly && !scrollRequest;
-  const items = groupVoiceChats(reactionView.visibleMessages).filter(
+  const items = groupVoiceChats(decisions.messages).filter(
     (item) =>
       item.kind === "voiceChat" || messageHasVisibleBlocks(item.message.blocks, showToolActivity),
   );
@@ -804,6 +810,7 @@ export const Transcript = memo(function Transcript({
                         pages={pageView.pages.get(message.id)}
                         isPageSuperseded={pageView.isSuperseded}
                         canAnswer={answerableAskIds.has(message.id)}
+                        decisionDisplay={decisions.display.get(message.id)}
                         canDismiss={dismissableAskIds.has(message.id)}
                         onOpenBot={onOpenBot}
                         onOpenPeerMessages={onOpenPeerMessages}

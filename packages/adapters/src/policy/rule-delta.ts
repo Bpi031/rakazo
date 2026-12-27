@@ -39,7 +39,7 @@ function rules(snapshot: z.infer<typeof publication>) {
   return { entries, scope: JSON.stringify([snapshot.compilerSha256, context, pins]) };
 }
 
-export function changedRules(snapshot: unknown) {
+function ruleDifferences(snapshot: unknown) {
   const parsed = pair.safeParse(snapshot);
   if (!parsed.success) return;
   const { baseline, candidate } = parsed.data;
@@ -49,7 +49,39 @@ export function changedRules(snapshot: unknown) {
   if (!before || !after || before.scope !== after.scope) return;
   return [...new Set([...before.entries.keys(), ...after.entries.keys()])]
     .filter((id) => before.entries.get(id) !== after.entries.get(id))
-    .sort();
+    .sort()
+    .map((id) => ({ id, before: before.entries.get(id), after: after.entries.get(id) }));
+}
+
+export function changedRules(snapshot: unknown) {
+  return ruleDifferences(snapshot)?.map(({ id }) => id);
+}
+
+// Keep the review response bounded. The complete diff remains available even
+// when an individual rule is too long for an inline comparison.
+export function ruleComparison(snapshot: unknown, declared: string[] | undefined) {
+  const changes = ruleDifferences(snapshot);
+  if (
+    !changes ||
+    !sameRuleSet(
+      changes.map(({ id }) => id),
+      declared,
+    )
+  )
+    return;
+  function version(block?: string) {
+    if (!block) return null;
+    const headerEnd = block.indexOf("\n");
+    return {
+      required: block.slice(0, headerEnd).endsWith("[hard]"),
+      text: block.length <= 2048 ? block.slice(headerEnd + 1).trim() : null,
+    };
+  }
+  return changes.map(({ id, before, after }) => ({
+    id,
+    before: version(before),
+    after: version(after),
+  }));
 }
 
 export function reviewedRuleFingerprint(candidate: unknown, ids: readonly string[]) {

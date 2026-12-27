@@ -871,6 +871,37 @@ it("requires two distinct executable sources for rule edits", async () => {
   }
   expect(row).toBeNull();
 });
+it("keeps timing advisory and derives before/after facts from the checked publication", async () => {
+  ruleSnapshots();
+  const proposed = await service.agent("run", "multi", { ...multiEdit, suggestedMinutes: 12 });
+  expect(proposed).toMatchObject({
+    status: "pending",
+    solveStarted: false,
+    policyApprovalGranted: false,
+  });
+  const view = await service.get(actor, row!.id);
+  expect(view).toMatchObject({
+    status: "pending",
+    solveStarted: false,
+    review: { suggestedMinutes: 12 },
+    ruleChanges: [
+      { id: "add", before: null, after: { required: false } },
+      {
+        id: "change",
+        before: { text: expect.stringContaining("at least 2") },
+        after: { text: expect.stringContaining("at least 3") },
+      },
+      { id: "omit", before: { required: false }, after: null },
+    ],
+  });
+  expect(await service.agent("run", "multi", { ...multiEdit, suggestedMinutes: 60 })).toMatchObject(
+    { reusedReview: true },
+  );
+  expect(await service.get(actor, row!.id)).toMatchObject({
+    review: { suggestedMinutes: 12 },
+    status: "pending",
+  });
+});
 it("binds the final turn status to the requested draft, baseline, owner and rule list", async () => {
   ruleSnapshots();
   await service.agent("run", "multi", multiEdit);

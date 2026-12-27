@@ -6,7 +6,7 @@ import { isReviewedChanges } from "./changed-text-review-args.js";
 import { invalidRosterAutoReview, ROSTER_OWNER_REQUEST_MAX } from "./roster-auto-review.js";
 
 const ROSTER_REVIEW_PASS =
-  "The current manager message clearly asks to start one rerun for this same month and deliver the proposed draft types here. An explicit limit must match the proposed seconds. Without an explicit limit, the confirmed usual limit may be used only for a clear rerun request.";
+  "The current manager message clearly asks to start one rerun for this same month and deliver the proposed draft types here. A stated limit requires explicit_request and exactly matching seconds. If no limit is stated, accept only manager_default or agent_choice within delegation for a clear rerun. A request for the usual limit requires manager_default.";
 const ROSTER_REVIEW_ASK =
   "It is only a question, explanation, status or export request, a quotation, a negation or a conditional request whose condition has not been verified. Ask also if the request adds a rule, a month-only exception, or an assignment change before the rerun, even if it never says 'rule'. Ask if month, number of runs, duration, outputs, inputs or recipient do not match.";
 

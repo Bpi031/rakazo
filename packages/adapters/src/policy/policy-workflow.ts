@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { SandboxProvider } from "@rakazo/adapter-kit";
 import type { Actor, RosterRequestedDuration, RosterRerunSettings } from "@rakazo/contracts";
-import { MIN_OWNED_ROSTER_SECONDS, rosterCaseMonth } from "@rakazo/contracts";
+import { rosterCaseMonth } from "@rakazo/contracts";
 import { isOwnedTimedRosterRun } from "@rakazo/core";
 import type { Prisma, PrismaClient, Run } from "@rakazo/db";
 import { readJsonColumn } from "@rakazo/db";
@@ -20,12 +20,18 @@ import {
   policyWorkflowInput,
   relative,
   rosterDelegationRequest,
+  rosterMinutes,
   timedRosterRequestFor,
 } from "./policy-workflow-input.js";
-import type { QualifiedRosterDraftVerifier, RosterDraftReview } from "./roster-delivery.js";
 import { managerChatPolicy } from "./policy-workflow-tool.js";
+import type { QualifiedRosterDraftVerifier, RosterDraftReview } from "./roster-delivery.js";
 import { rosterLaunchSlotOccupied } from "./roster-launch-slot.js";
-import { changedRules, reviewedRuleFingerprint, sameRuleSet } from "./rule-delta.js";
+import {
+  changedRules,
+  reviewedRuleFingerprint,
+  ruleComparison,
+  sameRuleSet,
+} from "./rule-delta.js";
 import type { RuleTurn } from "./rule-intent.js";
 import {
   appliesTo,
@@ -35,6 +41,7 @@ import {
 } from "./rule-task-records.js";
 import {
   claimChatRerun,
+  delegatedDuration,
   maximumMinutes,
   readRosterRerunDelegation,
   reviewScope,
@@ -84,6 +91,7 @@ const reviewPayload = z.looseObject({
     author: z.string(),
     purpose: z.string(),
     ruleIds: z.array(name).optional(),
+    suggestedMinutes: rosterMinutes.optional(),
     deadlineUtc: z.number().optional(),
     managerRequest: z
       .object({
@@ -263,6 +271,7 @@ export class PolicyWorkflow {
     const fenced = context && this.deps.ownsRosterBoundary?.(context.scope);
     const timedRunAvailable =
       approvalMode === "owner_review" &&
+      maximumMinutes() > 0 &&
       payload.review.kind !== "relaxation" &&
       (!fenced || this.allowsDelegation(context.scope, row.digest));
     const hints =
@@ -285,7 +294,6 @@ export class PolicyWorkflow {
       context &&
       this.allowsDelegation(context.scope, row.digest) &&
       bot.profile === "roster" &&
-      maximumMinutes() > 0 &&
       (row.status === "pending" || (row.status === "approved" && hints?.currentForReruns === true));
     const grant =
       delegateHere && row.status === "approved"
@@ -300,6 +308,9 @@ export class PolicyWorkflow {
       approvalMode,
       historical: false as const,
       review: payload.review,
+      ...(payload.review.purpose === "rule_change"
+        ? { ruleChanges: ruleComparison(payload.review.snapshot, payload.review.ruleIds) }
+        : {}),
       timedRunAvailable,
       maximumMinutes: maximumMinutes(),
       hints,
@@ -588,14 +599,45 @@ export class PolicyWorkflow {
     return { actor, scope, row, grant };
   }
 
-  async listDelegatedMonths(
+  async listDelegatedReruns(
     run: Run,
     supportsReview: QualifiedRosterDraftVerifier["supportsReview"],
+    includeTiming = false,
   ) {
     const selected = await this.delegatedCase(run);
-    return selected && supportsReview({ ...selected.scope, reviewDigest: selected.row.digest })
-      ? [selected.grant.caseMonth]
-      : [];
+    if (!selected || !supportsReview({ ...selected.scope, reviewDigest: selected.row.digest }))
+      return { months: [] };
+    const months = [selected.grant.caseMonth];
+    // Discovery runs on every turn. Read timing only on an explicit tool call.
+    if (!includeTiming) return { months };
+    const loaded = await this.load(selected.actor, selected.row.id);
+    if (loaded.row.digest !== selected.row.digest) return { months: [] };
+    const timingHistory = await this.timingHistory(run, loaded);
+    return timingHistory ? { months, timingHistory } : { months };
+  }
+
+  private async timingHistory(run: Run, loaded: Awaited<ReturnType<PolicyWorkflow["load"]>>) {
+    const { row, payload, context } = loaded;
+    const hints = await bestEffort(
+      "read optional roster timing history",
+      runHints(
+        this.deps.prisma,
+        row,
+        payload.review.computerId,
+        payload.review.snapshot.candidate,
+        run,
+        context,
+      ),
+    );
+    // Never expose the saved automatic limit as model-readable approval evidence.
+    if (!hints || !(hints.lastMinutes || hints.lastElapsedSeconds)) return;
+    const { lastMinutes, lastElapsedSeconds, medianSeconds, sampleCount } = hints;
+    return {
+      advisoryOnly: true,
+      lastRequestedMinutes: lastMinutes,
+      lastElapsedSeconds,
+      ...(sampleCount && sampleCount >= 3 ? { medianSeconds, sampleCount } : {}),
+    };
   }
 
   async prepareDelegatedRerun(run: Run, month: string, duration: RosterRequestedDuration) {
@@ -603,14 +645,8 @@ export class PolicyWorkflow {
     if (!selected || selected.grant.caseMonth !== month)
       return { status: "no_matching_delegation" } as const;
     const { actor, scope, row, grant } = selected;
-    const seconds = duration.mode === "usual" ? grant.preferredSeconds : duration.seconds;
-    if (seconds < MIN_OWNED_ROSTER_SECONDS)
-      return {
-        status: "below_minimum",
-        minimumSeconds: MIN_OWNED_ROSTER_SECONDS,
-      } as const;
-    if (seconds > Math.min(maximumMinutes() * 60, grant.maximumSeconds))
-      return { status: "outside_limit" } as const;
+    const selectedDuration = delegatedDuration(duration, grant);
+    if (selectedDuration.status !== "ready") return selectedDuration;
     const loaded = await this.load(actor, row.id);
     const current = await this.checkedStatus(actor, row.id, loaded);
     if (
@@ -631,14 +667,12 @@ export class PolicyWorkflow {
     )
       return { status: "rule_changes_pending" } as const;
     return {
-      status: "ready",
+      ...selectedDuration,
       scope,
-      seconds,
       caseMonth: month,
       reviewId: row.id,
       reviewDigest: row.digest,
       grantVersion: grant.version,
-      durationSource: duration.mode === "usual" ? "manager_default" : "explicit_request",
     } as const;
   }
   async chatRerun(run: Run) {
@@ -1045,30 +1079,8 @@ export class PolicyWorkflow {
       live.policyApprovalGranted &&
       run.trigger === "user"
     ) {
-      const hints = await bestEffort(
-        "read optional roster timing history",
-        runHints(
-          this.deps.prisma,
-          row,
-          payload.review.computerId,
-          payload.review.snapshot.candidate,
-          run,
-          loaded.context,
-        ),
-      );
-      // Never expose the saved automatic limit as part of model-readable approval evidence.
-      if (hints && (hints.lastMinutes || hints.lastElapsedSeconds)) {
-        const { lastMinutes, lastElapsedSeconds, medianSeconds, sampleCount } = hints;
-        return {
-          ...live,
-          timingHistory: {
-            advisoryOnly: true,
-            lastRequestedMinutes: lastMinutes,
-            lastElapsedSeconds,
-            ...(sampleCount && sampleCount >= 3 ? { medianSeconds, sampleCount } : {}),
-          },
-        };
-      }
+      const timingHistory = await this.timingHistory(run, loaded);
+      if (timingHistory) return { ...live, timingHistory };
     }
     if (!jobOut || !live.backgroundSupported) return live;
     const { computerId, snapshot } = payload.review;
@@ -1291,6 +1303,9 @@ export class PolicyWorkflow {
           kind: "amendment",
           helperDigest: amendmentDigest(),
           diagnosisId: input.diagnosisId ?? null,
+          ...(!managerChatPolicy() && input.suggestedMinutes
+            ? { suggestedMinutes: input.suggestedMinutes }
+            : {}),
         },
       );
     }
@@ -1589,6 +1604,9 @@ export class PolicyWorkflow {
       {
         helperDigest: helperDigest(),
         diagnosisId: input.diagnosisId ?? null,
+        ...(!managerChatPolicy() && input.suggestedMinutes
+          ? { suggestedMinutes: input.suggestedMinutes }
+          : {}),
         ...(ruleIds ? { ruleIds } : {}),
       },
     );

@@ -51,6 +51,16 @@ type PeerBot = ComponentProps<typeof MessageView>["peerBot"];
 const missingBot: PeerBot = () => undefined;
 const existingBot: PeerBot = () => ({ color: "orange" });
 
+it("points repeated approval notices at the actual review instead of rendering a second form", () => {
+  const jump = vi.fn();
+  renderView("bot", [{ kind: "policy_approval", reviewId: "b".repeat(64), botId: "parent" }], {
+    decisionDisplay: { latest: "current-review" },
+    onJumpToMessage: jump,
+  });
+  act(() => container.querySelector("button")!.click());
+  expect(jump).toHaveBeenCalledWith("current-review");
+  expect(container.querySelector("input")).toBeNull();
+});
 it("uses previous policy cards as a display hint only for bots without profiles", () => {
   const blocks = [{ kind: "text" as const, text: "Check `Round`." }];
   renderView("bot", blocks, { hasPolicyHistory: true });

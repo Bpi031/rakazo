@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { RosterRerunSettings } from "@rakazo/contracts";
-import { rosterCaseMonth, rosterRerunSettings } from "@rakazo/contracts";
+import type { RosterRequestedDuration, RosterRerunSettings } from "@rakazo/contracts";
+import { MIN_OWNED_ROSTER_SECONDS, rosterCaseMonth, rosterRerunSettings } from "@rakazo/contracts";
 import { ACTIVE_RUN_STATUSES, isTimedRosterRun, ROSTER_RUN_NONCE_PREFIX } from "@rakazo/core";
 import type { Prisma, PrismaClient, Run } from "@rakazo/db";
 import { checkpointThreadLock } from "@rakazo/db";
@@ -35,6 +35,32 @@ const delegationPayload = z.strictObject({
 export function maximumMinutes() {
   const configured = process.env.ROST_MAX_RUN_MINUTES;
   return configured === undefined ? 1440 : (rosterMinutes.safeParse(Number(configured)).data ?? 0);
+}
+
+// Only a model proposal can be shortened. Never silently change a manager's
+// explicit time or treat an estimate as authority to run.
+export function delegatedDuration(duration: RosterRequestedDuration, grant: RosterRerunSettings) {
+  const ceiling = Math.min(maximumMinutes() * 60, grant.maximumSeconds);
+  if (ceiling < MIN_OWNED_ROSTER_SECONDS) return { status: "outside_limit" } as const;
+  const seconds =
+    duration.mode === "adaptive"
+      ? Math.min(duration.seconds, grant.preferredSeconds, ceiling)
+      : duration.mode === "usual"
+        ? grant.preferredSeconds
+        : duration.seconds;
+  if (seconds < MIN_OWNED_ROSTER_SECONDS)
+    return { status: "below_minimum", minimumSeconds: MIN_OWNED_ROSTER_SECONDS } as const;
+  if (seconds > ceiling) return { status: "outside_limit" } as const;
+  return {
+    status: "ready",
+    seconds,
+    durationSource:
+      duration.mode === "adaptive"
+        ? "agent_choice"
+        : duration.mode === "usual"
+          ? "manager_default"
+          : "explicit_request",
+  } as const;
 }
 
 // Claiming an attempt sets startedAt before the model is ready. A setup retry still

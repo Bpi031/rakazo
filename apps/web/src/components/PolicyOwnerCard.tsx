@@ -1,5 +1,4 @@
 import { Trans } from "@lingui/react/macro";
-import { ChatMarkdown } from "@rakazo/chat-ui/web";
 import type { RosterRerunConsentView, RosterRerunSettings } from "@rakazo/contracts";
 import { rosterRerunConsentView } from "@rakazo/contracts";
 import { Button, Field, FieldLabel, Input } from "@rakazo/ui-web";
@@ -9,6 +8,8 @@ import type { RpcClient } from "../lib/query/rpc";
 import { useBoundSpaceId } from "../lib/query/space-rpc";
 import { useManagedOperation } from "../lib/query/use-managed-operation";
 import { withSpaceHeaders } from "../lib/rpc";
+import type { RuleChange } from "./PolicyRuleChanges";
+import { PolicyRuleChanges } from "./PolicyRuleChanges";
 
 type ReviewIdentity = {
   id: string;
@@ -35,7 +36,9 @@ type CurrentReview = ReviewIdentity & {
     medianSeconds?: number;
     sampleCount?: number;
   };
+  ruleChanges?: RuleChange[];
   review: {
+    suggestedMinutes?: number;
     reason: string;
     purpose: string;
     snapshot: {
@@ -58,9 +61,12 @@ function suggestedLimit(review: Review) {
   const defaultMinutes = saved ? saved / 60 : undefined;
   const hint =
     review.status === "pending"
-      ? review.hints?.requestedMinutes
-      : (defaultMinutes ?? review.hints?.defaultMinutes ?? review.hints?.lastMinutes);
-  return hint && Number.isInteger(hint) && hint <= (review.maximumMinutes ?? 1440)
+      ? (review.hints?.requestedMinutes ?? review.review.suggestedMinutes)
+      : (defaultMinutes ??
+        review.hints?.defaultMinutes ??
+        review.hints?.lastMinutes ??
+        review.review.suggestedMinutes);
+  return hint && Number.isInteger(hint) && hint > 0 && hint <= (review.maximumMinutes ?? 1440)
     ? String(hint)
     : "";
 }
@@ -111,7 +117,9 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
         throw new Error("Review ownership changed");
       setConfirmed(false);
       setDelegateMinutes(null);
-      if (!edited.current || value.digest !== review?.digest) setDuration(suggestedLimit(value));
+      if (value.digest !== review?.digest || review?.historical || value.status !== review?.status)
+        edited.current = false;
+      if (!edited.current) setDuration(suggestedLimit(value));
       requestId.current = null;
       setQueued(false);
       setDeliveryQueued(false);
@@ -311,6 +319,7 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
       busy ||
       queued ||
       current.hints?.activeRun ||
+      current.hints?.currentForReruns === false ||
       !current.timedRunAvailable ||
       !validDuration ||
       (approve && !confirmed)
@@ -355,7 +364,8 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
     });
   }
   function decide(decision: "approve" | "reject", approveOnly = false) {
-    if (!review || review.historical || busy || !confirmed) return;
+    if (!review || review.historical || review.status !== "pending" || busy || !confirmed) return;
+    if (decision === "approve" && !(Date.parse(review.expiresAt ?? "") > Date.now())) return;
     const withRun =
       decision === "approve" && !approveOnly && review.timedRunAvailable && duration !== "";
     if (withRun) return requestRun(review, true);
@@ -463,6 +473,12 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
       </div>
     );
   if (review?.approvalMode === "manager_chat" || (!review && !error)) return null;
+  function changeDuration(value: string) {
+    setDuration(value);
+    setDelegateMinutes(null);
+    edited.current = true;
+    requestId.current = null;
+  }
   const durationInput = (
     <Field className="max-w-52">
       <FieldLabel htmlFor={durationId}>
@@ -477,53 +493,95 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
         inputMode="numeric"
         disabled={busy}
         value={duration}
-        onChange={(event) => {
-          setDuration(event.target.value);
-          setDelegateMinutes(null);
-          edited.current = true;
-          requestId.current = null;
-        }}
+        onChange={(event) => changeDuration(event.target.value)}
       />
     </Field>
   );
+  const timeOptions = review && (
+    <details className="min-w-0 text-body-sm">
+      <summary className="cursor-pointer py-1 font-medium">
+        {validDuration ? (
+          !edited.current && review.status === "pending" && !review.hints?.requestedMinutes ? (
+            <Trans>Suggested limit: {minutes} min</Trans>
+          ) : (
+            <Trans>Run limit: {minutes} min</Trans>
+          )
+        ) : duration ? (
+          <Trans>Choose 1 to {maxMinutes} minutes</Trans>
+        ) : review.status === "pending" ? (
+          <Trans>Add a run</Trans>
+        ) : (
+          <Trans>Choose a run limit</Trans>
+        )}
+      </summary>
+      <div className="flex flex-wrap items-end gap-2 py-2">
+        {durationInput}
+        {review.hints?.lastMinutes != null &&
+          review.hints.lastMinutes > 0 &&
+          review.hints.lastMinutes <= maxMinutes &&
+          review.hints.lastMinutes !== minutes && (
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => changeDuration(String(review.hints?.lastMinutes))}
+            >
+              <History size={16} aria-hidden="true" />
+              <Trans>Use last limit: {review.hints.lastMinutes} min</Trans>
+            </Button>
+          )}
+      </div>
+    </details>
+  );
   const details = review && (
     <>
-      <div className="min-w-0 text-body">
-        <ChatMarkdown rosterReply>{review.review.reason}</ChatMarkdown>
-      </div>
-      <details>
-        <summary>Source changes</summary>
-        <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words text-label">
-          {review.review.snapshot.sourceDiff || "No source difference"}
-        </pre>
-      </details>
-      <details>
-        <summary>Controlled-language changes</summary>
-        <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words text-label">
-          {review.review.snapshot.cnlDiff || "No controlled-language difference"}
-        </pre>
-      </details>
-      <details>
-        <summary>Full candidate policy review</summary>
-        <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words text-label">
-          {review.review.snapshot.candidate.cnl}
-        </pre>
-        <p className="break-all text-label">Digest: {review.digest}</p>
-      </details>
-      <details>
-        <summary>Captured input files</summary>
-        <ul className="max-h-60 overflow-auto text-label">
-          {[
-            ...(review.review.snapshot.candidate.inputs ?? []),
-            ...(review.review.snapshot.candidate.dependencies ?? []),
-          ].map((pin, index) => (
-            <li key={index} className="py-1 break-all">
-              {pin.path}
-              <br />
-              SHA-256: {pin.sha256}
-            </li>
-          ))}
-        </ul>
+      <PolicyRuleChanges reason={review.review.reason} changes={review.ruleChanges} />
+      <details className="space-y-2 text-body-sm">
+        <summary className="cursor-pointer text-muted-foreground">
+          <Trans>Full rules and supporting files</Trans>
+        </summary>
+        <details>
+          <summary>
+            <Trans>Source changes</Trans>
+          </summary>
+          <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words text-label">
+            {review.review.snapshot.sourceDiff || "No source difference"}
+          </pre>
+        </details>
+        <details>
+          <summary>
+            <Trans>Rule text changes</Trans>
+          </summary>
+          <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words text-label">
+            {review.review.snapshot.cnlDiff || "No controlled-language difference"}
+          </pre>
+        </details>
+        <details>
+          <summary>
+            <Trans>Full proposed rules</Trans>
+          </summary>
+          <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words text-label">
+            {review.review.snapshot.candidate.cnl}
+          </pre>
+          <p className="break-all text-label">Digest: {review.digest}</p>
+        </details>
+        <details>
+          <summary>
+            <Trans>Input files</Trans>
+          </summary>
+          <ul className="max-h-60 overflow-auto text-label">
+            {[
+              ...(review.review.snapshot.candidate.inputs ?? []),
+              ...(review.review.snapshot.candidate.dependencies ?? []),
+            ].map((pin, index) => (
+              <li key={index} className="py-1 break-all">
+                {pin.path}
+                <br />
+                SHA-256: {pin.sha256}
+              </li>
+            ))}
+          </ul>
+        </details>
       </details>
     </>
   );
@@ -539,7 +597,9 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
             Policy change recorded
           </summary>
           {details}
-          <p>Feasibility and workbook validation are separate.</p>
+          <p>
+            <Trans>Approval covers the rules, not a finished roster.</Trans>
+          </p>
         </details>
         {retirement}
         {review.draftDelivery && (
@@ -573,12 +633,18 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
           </div>
         )}
         {!review.draftDelivery && !review.draftRetirement && review.timedRunAvailable && (
-          <div className="flex flex-wrap items-end gap-2">
-            {durationInput}
+          <div className="flex flex-wrap items-center gap-2">
+            {timeOptions}
             <Button
               type="button"
               variant="outline"
-              disabled={busy || !validDuration || !!queued || review.hints?.activeRun === true}
+              disabled={
+                busy ||
+                !validDuration ||
+                !!queued ||
+                review.hints?.activeRun === true ||
+                review.hints?.currentForReruns === false
+              }
               onClick={() => requestRun(review)}
             >
               <Play size={16} aria-hidden="true" />
@@ -595,7 +661,11 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
             >
               <RefreshCw aria-hidden="true" />
             </Button>
-            {queued === "ended" ? (
+            {review.hints?.currentForReruns === false ? (
+              <span role="status">
+                <Trans>Use the latest approved rules to run again.</Trans>
+              </span>
+            ) : queued === "ended" ? (
               <span role="status">
                 <Trans>Previous request ended. No new run was queued.</Trans>
               </span>
@@ -622,104 +692,117 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
         {!review.draftDelivery &&
           !review.draftRetirement &&
           review.timedRunAvailable &&
-          review.rerunConsent && (
-            <div className="space-y-1.5 text-body-sm">
-              {review.rerunConsent.grant ? (
-                <p>
-                  {review.rerunConsent.grant.maximumSeconds % 60 === 0 ? (
-                    <Trans>
-                      Saved chat rerun limit: {review.rerunConsent.grant.maximumSeconds / 60} min
-                    </Trans>
-                  ) : (
-                    <Trans>
-                      Saved chat rerun limit: {review.rerunConsent.grant.maximumSeconds} s
-                    </Trans>
-                  )}
-                </p>
-              ) : null}
-              <p className="text-muted-foreground">
-                <Trans>
-                  Only when you ask in this chat, for the same policy and inputs. Drafts stay here.
-                </Trans>{" "}
-                {review.rerunConsent.grant ? (
-                  <Trans>
-                    Expires {new Date(review.rerunConsent.grant.expiresAt).toLocaleDateString()}.
-                  </Trans>
-                ) : (
-                  <Trans>Applies for 30 days.</Trans>
-                )}
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => changeDelegation(review)}
-                  disabled={
-                    busy ||
-                    !validDuration ||
-                    (review.rerunConsent.grant?.maximumSeconds === minutes * 60 &&
-                      review.rerunConsent.grant.preferredSeconds === minutes * 60)
-                  }
-                >
-                  <Check size={16} aria-hidden="true" />
+          (review.rerunConsent || review.hints) && (
+            <details className="space-y-2 text-body-sm">
+              <summary className="cursor-pointer text-muted-foreground">
+                <Trans>Rerun settings and history</Trans>
+              </summary>
+              {review.rerunConsent && (
+                <div className="space-y-1.5 text-body-sm">
                   {review.rerunConsent.grant ? (
-                    <Trans>Update rerun limit</Trans>
-                  ) : (
-                    <Trans>Save rerun limit</Trans>
-                  )}
-                </Button>
-                {review.rerunConsent.grant && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() => changeDelegation(review, true)}
-                  >
-                    <ShieldMinus size={16} aria-hidden="true" />
-                    <Trans>Revoke rerun limit</Trans>
-                  </Button>
-                )}
-              </div>
-            </div>
-          )}
-        {review.timedRunAvailable && review.hints && (
-          <div className="space-y-2 text-body-sm">
-            {review.hints.lastElapsedSeconds != null && (
-              <p className="text-muted-foreground">
-                <Trans>Last solve: {Math.ceil(review.hints.lastElapsedSeconds)} s</Trans>
-                {review.hints.medianSeconds != null && (review.hints.sampleCount ?? 0) >= 3 && (
-                  <Trans>
-                    {" "}
-                    · Median: {Math.ceil(review.hints.medianSeconds)} s across{" "}
-                    {review.hints.sampleCount} runs
-                  </Trans>
-                )}
-              </p>
-            )}
-            {!review.rerunConsent &&
-              (review.hints.defaultMinutes ||
-                (validDuration && review.hints.currentForReruns !== false)) && (
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    disabled={busy}
-                    checked={!!review.hints.defaultMinutes}
-                    onChange={() => changePreference(review)}
-                  />
-                  {review.hints.defaultMinutes &&
-                  (review.hints.defaultMinutes > maxMinutes ||
-                    review.hints.currentForReruns === false) ? (
-                    <Trans>Saved rerun limit: {review.hints.defaultMinutes} min (paused)</Trans>
-                  ) : (
+                    <p>
+                      {review.rerunConsent.grant.maximumSeconds % 60 === 0 ? (
+                        <Trans>
+                          Saved chat rerun limit: {review.rerunConsent.grant.maximumSeconds / 60}{" "}
+                          min
+                        </Trans>
+                      ) : (
+                        <Trans>
+                          Saved chat rerun limit: {review.rerunConsent.grant.maximumSeconds} s
+                        </Trans>
+                      )}
+                    </p>
+                  ) : null}
+                  <p className="text-muted-foreground">
                     <Trans>
-                      Use up to {review.hints.defaultMinutes ?? minutes} min when I say “rerun” for
-                      this revision
-                    </Trans>
-                  )}
-                </label>
+                      Only when you ask in this chat, for the same policy and inputs. Drafts stay
+                      here.
+                    </Trans>{" "}
+                    {review.rerunConsent.grant ? (
+                      <Trans>
+                        Expires {new Date(review.rerunConsent.grant.expiresAt).toLocaleDateString()}
+                        .
+                      </Trans>
+                    ) : (
+                      <Trans>Applies for 30 days.</Trans>
+                    )}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => changeDelegation(review)}
+                      disabled={
+                        busy ||
+                        !validDuration ||
+                        (review.rerunConsent.grant?.maximumSeconds === minutes * 60 &&
+                          review.rerunConsent.grant.preferredSeconds === minutes * 60)
+                      }
+                    >
+                      <Check size={16} aria-hidden="true" />
+                      {review.rerunConsent.grant ? (
+                        <Trans>Update rerun limit</Trans>
+                      ) : (
+                        <Trans>Save rerun limit</Trans>
+                      )}
+                    </Button>
+                    {review.rerunConsent.grant && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => changeDelegation(review, true)}
+                      >
+                        <ShieldMinus size={16} aria-hidden="true" />
+                        <Trans>Revoke rerun limit</Trans>
+                      </Button>
+                    )}
+                  </div>
+                </div>
               )}
-          </div>
-        )}
+              {review.timedRunAvailable && review.hints && (
+                <div className="space-y-2 text-body-sm">
+                  {review.hints.lastElapsedSeconds != null && (
+                    <p className="text-muted-foreground">
+                      <Trans>Last solve: {Math.ceil(review.hints.lastElapsedSeconds)} s</Trans>
+                      {review.hints.medianSeconds != null &&
+                        (review.hints.sampleCount ?? 0) >= 3 && (
+                          <Trans>
+                            {" "}
+                            · Median: {Math.ceil(review.hints.medianSeconds)} s across{" "}
+                            {review.hints.sampleCount} runs
+                          </Trans>
+                        )}
+                    </p>
+                  )}
+                  {!review.rerunConsent &&
+                    (review.hints.defaultMinutes ||
+                      (validDuration && review.hints.currentForReruns !== false)) && (
+                      <label className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          disabled={busy}
+                          checked={!!review.hints.defaultMinutes}
+                          onChange={() => changePreference(review)}
+                        />
+                        {review.hints.defaultMinutes &&
+                        (review.hints.defaultMinutes > maxMinutes ||
+                          review.hints.currentForReruns === false) ? (
+                          <Trans>
+                            Saved rerun limit: {review.hints.defaultMinutes} min (paused)
+                          </Trans>
+                        ) : (
+                          <Trans>
+                            Use up to {review.hints.defaultMinutes ?? minutes} min when I say
+                            “rerun” for this revision
+                          </Trans>
+                        )}
+                      </label>
+                    )}
+                </div>
+              )}
+            </details>
+          )}
         {error && (
           <>
             <p role="alert" className="text-destructive">
@@ -759,11 +842,15 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
     >
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-body-lg font-semibold">
-          {review?.review.purpose === "person_amendment"
-            ? "Review person-specific policy change"
-            : review?.review.purpose === "bounded_exception"
-              ? "Review bounded rule exception"
-              : "Review policy correction"}
+          {review?.review.purpose === "person_amendment" ? (
+            <Trans>Review an individual rule change</Trans>
+          ) : review?.review.purpose === "bounded_exception" ? (
+            <Trans>Review a rule exception</Trans>
+          ) : review?.review.purpose === "new_policy" ? (
+            <Trans>Review new roster rules</Trans>
+          ) : (
+            <Trans>Review roster changes</Trans>
+          )}
         </h3>
         <button
           type="button"
@@ -784,30 +871,17 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
       {review && (
         <>
           {details}
-          <p className="text-body">
-            Status: {review.status}. Feasibility and workbook validation are separate.
-          </p>
+          {review.status !== "pending" && (
+            <p role="status" className="text-body">
+              <Trans>Status: {review.status}</Trans>
+            </p>
+          )}
           {review.status === "pending" && (
             <>
               {review.timedRunAvailable && (
-                <div className="flex flex-wrap items-end gap-2">
-                  {durationInput}
-                  {!duration &&
-                    review.hints?.lastMinutes != null &&
-                    review.hints.lastMinutes <= maxMinutes && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        disabled={busy}
-                        onClick={() => setDuration(String(review.hints?.lastMinutes))}
-                      >
-                        <History size={16} aria-hidden="true" />
-                        <Trans>Use last limit: {review.hints.lastMinutes} min</Trans>
-                      </Button>
-                    )}
-                </div>
+                <div className="border-t border-border pt-2">{timeOptions}</div>
               )}
-              {review.timedRunAvailable && review.rerunConsent && (
+              {review.timedRunAvailable && review.rerunConsent && validDuration && (
                 <label className="flex items-start gap-2 text-body-sm">
                   <input
                     type="checkbox"
@@ -818,16 +892,10 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
                       setDelegateMinutes(event.target.checked ? minutes : null);
                     }}
                   />
-                  {validDuration ? (
-                    <Trans>
-                      Use up to {minutes} min when I ask to rerun this unchanged roster for the next
-                      30 days.
-                    </Trans>
-                  ) : (
-                    <Trans>
-                      Use the selected limit for future requests to rerun this unchanged roster.
-                    </Trans>
-                  )}
+                  <Trans>
+                    Optional: For 30 days, allow reruns up to {minutes} min each when I ask here.
+                    Rules and inputs must stay the same.
+                  </Trans>
                 </label>
               )}
               <label className="flex items-start gap-2 text-body">
@@ -837,31 +905,38 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
                   disabled={busy}
                   onChange={(e) => setConfirmed(e.target.checked)}
                 />
-                <Trans>I reviewed this exact revision and its inputs.</Trans>
+                <Trans>I reviewed these rules and input files.</Trans>
               </label>
-              <div className="flex flex-wrap gap-3">
-                <Button
-                  type="button"
-                  disabled={
-                    busy ||
-                    !confirmed ||
-                    (review.timedRunAvailable && duration !== "" && !validDuration) ||
-                    !review.expiresAt ||
-                    Date.parse(review.expiresAt) <= Date.now()
-                  }
-                  onClick={() => void decide("approve")}
-                >
-                  <Check size={16} />
-                  {review.timedRunAvailable && duration ? (
-                    <Trans>Approve and run</Trans>
-                  ) : (
-                    <Trans>Approve and continue</Trans>
-                  )}
-                </Button>
+              <div className="flex flex-wrap gap-2">
+                {(!review.timedRunAvailable || duration !== "") && (
+                  <Button
+                    type="button"
+                    className="max-sm:w-full"
+                    disabled={
+                      busy ||
+                      !confirmed ||
+                      (review.timedRunAvailable &&
+                        (!validDuration ||
+                          review.hints?.activeRun ||
+                          review.hints?.currentForReruns === false)) ||
+                      !review.expiresAt ||
+                      Date.parse(review.expiresAt) <= Date.now()
+                    }
+                    onClick={() => void decide("approve")}
+                  >
+                    <Check size={16} />
+                    {review.timedRunAvailable && duration ? (
+                      <Trans>Approve and run</Trans>
+                    ) : (
+                      <Trans>Approve and continue</Trans>
+                    )}
+                  </Button>
+                )}
                 {review.timedRunAvailable && (
                   <Button
                     type="button"
-                    variant="ghost"
+                    className="max-sm:flex-1"
+                    variant={duration ? "ghost" : "default"}
                     disabled={
                       busy ||
                       !confirmed ||
@@ -876,11 +951,12 @@ function ReviewCard({ botId, reviewId }: { botId: string; reviewId: string }) {
                 <Button
                   type="button"
                   variant="outline"
+                  className="max-sm:flex-1"
                   disabled={busy || !confirmed}
                   onClick={() => void decide("reject")}
                 >
                   <X size={16} />
-                  Reject
+                  <Trans>Reject</Trans>
                 </Button>
               </div>
             </>

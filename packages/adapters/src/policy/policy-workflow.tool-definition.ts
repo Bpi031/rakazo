@@ -1,8 +1,22 @@
+const reviewSummary = {
+  type: "string",
+  maxLength: 2000,
+  description:
+    "In the manager's language, give one short Markdown bullet per change: who, when, before and after, required or preferred. Keep exceptions and exact limits. Omit paths and internal IDs.",
+};
+const suggestedMinutes = {
+  type: "integer",
+  minimum: 1,
+  maximum: 1440,
+  description:
+    "For review or amendment_review only when a run is requested. Suggest one total time limit in minutes using the manager's instruction first, then comparable runs. Omit for review only. Never grants permission.",
+};
+
 export const policyWorkflowTools = [
   {
     name: "policy_workflow",
     description:
-      "For ordinary roster rule additions, edits or removals use review with purpose rule_change and all changed ruleIds, even for multiple changes. Exact source evidence and bounded diagnosis. conflict_status reads the owned result and any legacy checkpoint without numerical work. Follow the host deployment mode. In manager_chat mode there is NO separate approval card: current returns not_required; source review/amendment_review returns checked evidence tied to the direct manager message; apply adopts it. policyApprovalGranted=false is not a run blocker in that mode, and no independent approval is claimed. In owner_review mode only, use current/status to reuse approval or obtain one card for a changed policy, never per run. For a manager-selected person-specific change, keep the baseline and draft a separate .rost: wrap the original hard-rule outer person iteration body in if p != PERSON:. For a quota override add if p == PERSON: with the original single count comparison and only its integer bound changed. Submit amendment_review with baseline/candidate, working directories, reason and changes[{ruleId,personId,action:exclude|quota,value?}]. The compiler rejects other semantic changes. Use unified rost job start --background with the unused authorized finite allowance, new output and token-free completion watch. Existing formal contracts and relaxation ledgers are not bypassed; ledger background jobs remain unsupported. No operation starts a solve, renews compute or delivers workbooks. Expert/composed models require their separate route. ",
+      "For ordinary roster rule additions, edits or removals use review with purpose rule_change and all changed ruleIds, even for multiple changes. Exact source evidence and bounded diagnosis. conflict_status reads the owned result and any legacy checkpoint without numerical work. Follow the host deployment mode. In manager_chat mode there is NO separate approval card: current returns not_required; source review/amendment_review returns checked evidence tied to the direct manager message; apply adopts it. policyApprovalGranted=false is not a run blocker in that mode, and no independent approval is claimed. In owner_review mode only, use current/status to reuse approval or obtain one card for a changed policy, never per run. For a manager-selected person-specific change, keep the baseline and draft a separate .rost: wrap the original hard-rule outer person iteration body in if p != PERSON:. For a quota override add if p == PERSON: with the original single count comparison and only its integer bound changed. Submit amendment_review with baseline/candidate, working directories, reason and changes[{ruleId,personId,action:exclude|quota,value?}]. The compiler rejects other semantic changes. If roster_action is available, use it for authorized reruns, never a shell command. Otherwise use unified rost job start --background with the unused authorized finite allowance, new output and token-free completion watch. Existing formal contracts and relaxation ledgers are not bypassed; ledger background jobs remain unsupported. No operation starts a solve, renews compute or delivers workbooks. Expert/composed models require their separate route. ",
     inputSchema: {
       type: "object",
       properties: {
@@ -23,12 +37,8 @@ export const policyWorkflowTools = [
         baselineWorkingDirectory: { type: "string" },
         policy: { type: "string" },
         workingDirectory: { type: "string" },
-        reason: {
-          type: "string",
-          maxLength: 2000,
-          description:
-            "Brief manager-facing summary in Markdown. Use short paragraphs or one change per bullet, and distinguish changes to hard rules from preferences.",
-        },
+        reason: reviewSummary,
+        suggestedMinutes,
         purpose: { type: "string", enum: ["new_policy", "model_correction", "rule_change"] },
         ruleIds: {
           type: "array",
@@ -88,7 +98,8 @@ export const ruleReviewTool = {
       baselineWorkingDirectory: { type: "string" },
       policy: { type: "string" },
       workingDirectory: { type: "string" },
-      reason: { type: "string", maxLength: 2000 },
+      reason: reviewSummary,
+      suggestedMinutes,
       ruleIds: {
         type: "array",
         items: { type: "string" },

@@ -27,6 +27,8 @@ it("gives the managed Codex rerun one launch path and does not suggest it in nat
   const execution = scopedTaskGuidance(tools, undefined);
   expect(execution).toContain("call roster_action");
   expect(execution).not.toContain("rost job start");
+  expect(execution).not.toContain("ask for a missing limit");
+  expect(execution).toContain("adaptive");
   expect(scopedTaskGuidance(tools, undefined, true)).not.toMatch(/roster_action|rost job start/);
 });
 

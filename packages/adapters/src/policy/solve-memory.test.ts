@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { reduceRostWatch } from "../rost-job-watch.js";
 import {
   claimChatRerun,
+  delegatedDuration,
   isRerun,
   measuredTimes,
   needsTimedRunCheck,
@@ -60,6 +61,38 @@ const observation = {
   },
 };
 afterEach(() => vi.unstubAllEnvs());
+it("bounds agent choices without rewriting the manager's time or expanding consent", () => {
+  const grant = { preferredSeconds: 1800, maximumSeconds: 3600 };
+  vi.stubEnv("ROST_MAX_RUN_MINUTES", "60");
+  expect(delegatedDuration({ mode: "adaptive", seconds: 300 }, grant)).toEqual({
+    status: "ready",
+    seconds: 300,
+    durationSource: "agent_choice",
+  });
+  expect(delegatedDuration({ mode: "adaptive", seconds: 2700 }, grant)).toMatchObject({
+    seconds: 1800,
+  });
+  expect(delegatedDuration({ mode: "explicit", seconds: 2700 }, grant)).toEqual({
+    status: "ready",
+    seconds: 2700,
+    durationSource: "explicit_request",
+  });
+  expect(delegatedDuration({ mode: "usual" }, grant)).toMatchObject({
+    seconds: 1800,
+    durationSource: "manager_default",
+  });
+  vi.stubEnv("ROST_MAX_RUN_MINUTES", "10");
+  expect(delegatedDuration({ mode: "adaptive", seconds: 2700 }, grant)).toMatchObject({
+    seconds: 600,
+  });
+  expect(delegatedDuration({ mode: "explicit", seconds: 2700 }, grant).status).toBe(
+    "outside_limit",
+  );
+  expect(delegatedDuration({ mode: "usual" }, grant).status).toBe("outside_limit");
+  vi.stubEnv("ROST_MAX_RUN_MINUTES", "bad");
+  expect(delegatedDuration({ mode: "adaptive", seconds: 300 }, grant).status).toBe("outside_limit");
+});
+
 it("rechecks a timed setup retry without treating an answer or takeover as a fresh launch", () => {
   const retry = {
     trigger: "follow_up",

@@ -41,6 +41,7 @@ export const name = z
   .string()
   .regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
   .max(200);
+export const rosterMinutes = z.number().int().min(1).max(1440);
 const amendment = z.discriminatedUnion("action", [
   z.object({ action: z.literal("exclude"), ruleId: name, personId: name }).strict(),
   z
@@ -62,6 +63,7 @@ export const policyWorkflowInput = z.discriminatedUnion("operation", [
       policy: relative,
       workingDirectory: cwd,
       reason: z.string().trim().min(1).max(2000),
+      suggestedMinutes: rosterMinutes.optional(),
       purpose: z.enum(["new_policy", "model_correction", "rule_change"]),
       ruleIds: z.array(name).min(1).max(128).optional(),
       diagnosisId: hex.optional(),
@@ -90,6 +92,7 @@ export const policyWorkflowInput = z.discriminatedUnion("operation", [
       policy: relative,
       workingDirectory: cwd,
       reason: z.string().trim().min(1).max(2000),
+      suggestedMinutes: rosterMinutes.optional(),
       changes: z.array(amendment).min(1).max(20),
       diagnosisId: hex.optional(),
     })
@@ -125,7 +128,6 @@ export const policyOwnerDecision = z
   })
   .strict()
   .refine((value) => !value.delegation || value.decision === "approve");
-export const rosterMinutes = z.number().int().min(1).max(1440);
 export const rosterPreferenceRequest = z.strictObject({
   id: hex,
   digest: hex,

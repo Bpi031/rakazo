@@ -307,6 +307,7 @@ async function currentSourceText(tx: Prisma.TransactionClient, action: Admission
     grant.consentAt > latest.createdAt ||
     grant.consentAt > current.createdAt ||
     seconds > grant.maximumSeconds ||
+    (action.durationSource === "agent_choice" && seconds > grant.preferredSeconds) ||
     (action.durationSource === "manager_default" && seconds !== grant.preferredSeconds)
   )
     return;

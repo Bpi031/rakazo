@@ -17,7 +17,7 @@ import { reviewBoundRosterAction } from "./run-tool-review.js";
 export const rosterActionTool = {
   name: rosterActionToolName,
   description:
-    "For a status question, use status to read the owned job or draft delivery; it never starts a solve. For a current owner's request to rerun an unchanged approved roster, use list_reruns then request_rerun with its exact YYYY-MM, desired drafts, and the explicit limit in seconds or usual. Do not ask for more approval when a job is already owned, its status is uncertain, or drafts are pending. Never substitute a shell launch.",
+    "For a status question, use status to read the owned job or draft delivery; it never starts a solve. For a current owner's request to rerun an unchanged approved roster, use list_reruns then request_rerun with its exact YYYY-MM and desired drafts. Use explicit seconds only for a manager-specified limit. Otherwise choose adaptive seconds for a shorter run using comparable timingHistory and the requested quality, or usual when uncertain. The host caps adaptive time. Past timing is not permission. Do not ask for more approval when a job is already owned, its status is uncertain, or drafts are pending. Never substitute a shell launch.",
   inputSchema: {
     type: "object",
     properties: {
@@ -60,12 +60,12 @@ export async function delegatedRosterToolAvailable(deps: ExecutorDeps, run: Run)
   }
   const verifier = deps.verifyRosterDraft;
   if (!deps.rosterReruns || !verifier) return false;
-  const months = await new PolicyWorkflow(deps)
-    .listDelegatedMonths(
+  const { months } = await new PolicyWorkflow(deps)
+    .listDelegatedReruns(
       run,
       (review) => !!deps.rosterReruns?.(review) && verifier.supportsReview(review),
     )
-    .catch(() => []);
+    .catch(() => ({ months: [] }));
   return months.length === 1;
 }
 
@@ -138,7 +138,7 @@ export const handleRosterAction: ToolHandler = async (ctx, call) => {
     const supportsReview = (review: RosterDraftReview) => verifier.supportsReview(review);
     if (input.operation === "list_reruns")
       return call.finish({
-        months: await workflow.listDelegatedMonths(run, supportsReview),
+        ...(await workflow.listDelegatedReruns(run, supportsReview, true)),
         solveStarted: false,
       });
 

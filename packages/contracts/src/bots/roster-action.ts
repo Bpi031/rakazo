@@ -6,6 +6,7 @@ export const rosterOwnedRunSeconds = rosterRunSeconds.min(MIN_OWNED_ROSTER_SECON
 export const rosterRequestedDuration = z.discriminatedUnion("mode", [
   z.strictObject({ mode: z.literal("usual") }),
   z.strictObject({ mode: z.literal("explicit"), seconds: rosterRunSeconds }),
+  z.strictObject({ mode: z.literal("adaptive"), seconds: rosterOwnedRunSeconds }),
 ]);
 
 export const rosterDraftKind = z.enum(["assignment_draft", "call_list_draft", "roster_document"]);
@@ -66,7 +67,7 @@ export const rosterRerunReviewFacts = z.strictObject({
   inputs: z.literal("unchanged"),
   requestedSeconds: rosterOwnedRunSeconds,
   withinDelegation: z.literal(true),
-  durationSource: z.enum(["manager_default", "explicit_request"]),
+  durationSource: z.enum(["manager_default", "explicit_request", "agent_choice"]),
   otherJob: z.literal("none"),
   destination: z.literal("same_private_chat"),
   outputKinds: rosterRerunRequest.shape.outputs,

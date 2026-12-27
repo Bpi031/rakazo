@@ -246,7 +246,7 @@ it.each(["Approve only", "Approve and run"])(
     await render();
     const consent = () => host.querySelectorAll<HTMLInputElement>("input[type=checkbox]")[0]!;
     expect(consent().checked).toBe(false);
-    expect(consent().disabled).toBe(true);
+    expect(host.querySelectorAll("input[type=checkbox]")).toHaveLength(1);
     await enterMinutes("60");
     await act(async () => consent().click());
     expect(consent().checked).toBe(true);
@@ -320,11 +320,80 @@ it("reuses approval, keeps the nonce after an unclear reply, and gives the next 
   expect(JSON.parse(String(fetcher.mock.calls[4]?.[1]?.body)).requestId).not.toBe(first.requestId);
   expect(rpc.threads.followUp).not.toHaveBeenCalled();
 });
+it("displays the checked differences and runs once with a suggested time without editing", async () => {
+  fetcher.mockResolvedValueOnce(
+    Response.json({
+      ...row,
+      timedRunAvailable: true,
+      rerunConsent: consentView(),
+      review: { ...row.review, purpose: "rule_change", suggestedMinutes: 15 },
+      ruleChanges: [
+        {
+          id: "day_off",
+          before: { required: false, text: "Require: one rest day" },
+          after: { required: true, text: "Require: two rest days" },
+        },
+      ],
+    }),
+  );
+  await render();
+  const comparisons = host.querySelector("details");
+  expect(comparisons?.open).toBe(false);
+  expect([...host.querySelectorAll("dd")].map((d) => d.textContent)).toEqual([
+    "Preferenceone rest day",
+    "Requiredtwo rest days",
+  ]);
+  expect(host.querySelector("input[type=number]")?.closest("details")?.open).toBe(false);
+  expect(host.textContent).toContain("Suggested limit: 15 min");
+  expect(button("Approve and run").disabled).toBe(true);
+  await act(async () =>
+    host.querySelectorAll<HTMLInputElement>("input[type=checkbox]")[1]!.click(),
+  );
+  fetcher.mockImplementationOnce(acceptRun);
+  await act(async () => button("Approve and run").click());
+  const body = JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body));
+  expect(body.minutes).toBe(15);
+  expect(body.approve).toEqual({ confirmed: true });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(rpc.threads.followUp).not.toHaveBeenCalled();
+});
+it("keeps approval separate when a proposal exceeds the deployment ceiling", async () => {
+  fetcher.mockResolvedValueOnce(
+    Response.json({
+      ...row,
+      timedRunAvailable: true,
+      maximumMinutes: 10,
+      review: { ...row.review, suggestedMinutes: 30 },
+    }),
+  );
+  await render();
+  expect(button("Approve and run")).toBeUndefined();
+  await confirm();
+  fetcher.mockResolvedValueOnce(reply("approved"));
+  await act(async () => button("Approve only").click());
+  expect(fetcher.mock.calls[1]?.[0]).toBe("/api/policy-workflow/decide");
+  expect(rpc.threads.followUp).not.toHaveBeenCalled();
+});
+it("blocks a superseded review even after entering a time manually", async () => {
+  fetcher.mockResolvedValueOnce(
+    Response.json({
+      ...row,
+      timedRunAvailable: true,
+      status: "approved",
+      hints: { currentForReruns: false },
+    }),
+  );
+  await render();
+  await enterMinutes("30");
+  expect(button("Run again").disabled).toBe(true);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
 it("carries a manager duration through approval without turning a timing estimate into consent", async () => {
   fetcher.mockResolvedValueOnce(
     Response.json({
       ...row,
       timedRunAvailable: true,
+      review: { ...row.review, suggestedMinutes: 10 },
       hints: { requestedMinutes: 60, lastElapsedSeconds: 45 },
     }),
   );
@@ -448,7 +517,9 @@ it("never substitutes old runtime or a saved preference for a new review-only re
     }),
   );
   await render();
-  expect(button("Approve and continue")).toBeTruthy();
+  expect(button("Approve and continue")).toBeUndefined();
+  expect(button("Approve only")).toBeTruthy();
+  expect(button("Approve and run")).toBeUndefined();
   expect(host.querySelector<HTMLInputElement>("input[type=number]")!.value).toBe("");
   await act(async () => button("Use last limit: 60 min").click());
   expect(host.querySelector<HTMLInputElement>("input[type=number]")!.value).toBe("60");

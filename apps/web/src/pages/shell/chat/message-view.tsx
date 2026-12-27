@@ -64,6 +64,7 @@ import {
   McpApprovalCard,
 } from "./message-cards";
 import { MessageHoverActions } from "./message-hover-actions";
+import type { DecisionDisplay } from "./roster-decisions";
 import { RoutineEventRow } from "./routine-event-row";
 
 export const MessageView = memo(function MessageView({
@@ -86,6 +87,7 @@ export const MessageView = memo(function MessageView({
   memberName,
   peerBot,
   hasPolicyHistory,
+  decisionDisplay,
   replyParent,
   onJumpToMessage,
   onRefresh,
@@ -135,6 +137,7 @@ export const MessageView = memo(function MessageView({
   speakerName?: string;
   memberName?: (botId: string | undefined) => string | undefined;
   hasPolicyHistory?: boolean;
+  decisionDisplay?: DecisionDisplay;
   peerBot: (botId: string) =>
     | {
         name?: string;
@@ -378,7 +381,17 @@ export const MessageView = memo(function MessageView({
       </>
     );
   }
-  return (
+  if (typeof decisionDisplay === "object" && onJumpToMessage)
+    return (
+      <button
+        type="button"
+        className="text-body-sm text-muted-foreground underline"
+        onClick={() => onJumpToMessage(decisionDisplay.latest)}
+      >
+        <Trans>View the same review below</Trans>
+      </button>
+    );
+  const content = (
     <>
       {messageContext}
       <div
@@ -811,6 +824,20 @@ export const MessageView = memo(function MessageView({
       {pageCards}
     </>
   );
+  if (decisionDisplay === "question" || decisionDisplay === "earlier")
+    return (
+      <details className="min-w-0 space-y-2">
+        <summary className="cursor-pointer text-body-sm text-muted-foreground">
+          {decisionDisplay === "question" ? (
+            <Trans>Another question needs your answer</Trans>
+          ) : (
+            <Trans>Earlier rule review</Trans>
+          )}
+        </summary>
+        {content}
+      </details>
+    );
+  return content;
 });
 
 /** A bot named inline in its color. A deleted, archived, or missing bot keeps only its name. */

@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
+
 import type { ThreadMessage } from "@rakazo/contracts";
 import { foldPeerReplies } from "@rakazo/core";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ComponentProps, ReactNode, RefObject } from "react";
 import { act } from "react";
 import { flushSync } from "react-dom";
@@ -24,7 +26,11 @@ vi.mock("@lingui/core/macro", () => ({
     (count === 1 ? forms.one : forms.other).replace("#", String(count)),
 }));
 
-vi.mock("../../../lib/query/rpc", () => ({ rpc: {} }));
+vi.mock("../../../lib/query/rpc", () => ({
+  rpc: {},
+  selectedSpaceId: () => null,
+  createSpaceRpc: () => ({}),
+}));
 
 let container: HTMLDivElement;
 let root: Root;
@@ -129,6 +135,58 @@ function baseProps(messages: readonly ThreadMessage[]): ComponentProps<typeof Tr
     rpc,
   };
 }
+
+it("renders the active roster question after the explanation while retaining earlier questions", async () => {
+  const question = (id: string): ThreadMessage => ({
+    ...textMessage(id, "bot", ""),
+    runId: "one",
+    botId: "bot",
+    blocks: [
+      {
+        kind: "ask",
+        text: "Which shift?",
+        status: "pending",
+        actions: [
+          { id: "early", label: "Early" },
+          { id: "late", label: "Late" },
+        ],
+      },
+    ],
+  });
+  const older = question("older");
+  const current = question("current");
+  const explanation = {
+    ...textMessage("why", "bot", "These two shifts overlap."),
+    runId: "one",
+    botId: "bot",
+  };
+  const props = baseProps([older, current, explanation]);
+  props.answerableAskIds = new Set(["older", "current"]);
+  props.peerBot = () => ({ name: "Planner", color: "orange", profile: "roster" });
+  props.onAnswer = vi.fn(async () => {});
+  const client = new QueryClient();
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={client}>
+        <Transcript {...props} />
+      </QueryClientProvider>,
+    ),
+  );
+  const ids = [...container.querySelectorAll("[data-message-id]")].map((m) =>
+    m.getAttribute("data-message-id"),
+  );
+  expect(ids).toEqual(["why", "older", "current"]);
+  const previous = container.querySelector<HTMLDetailsElement>('[data-message-id="older"] details');
+  expect(previous?.open).toBe(false);
+  const currentCard = container.querySelector('[data-message-id="current"]')!;
+  await act(async () =>
+    currentCard.querySelector<HTMLInputElement>('input[value="early"]')!.click(),
+  );
+  await act(async () =>
+    currentCard.querySelector<HTMLButtonElement>('button[type="submit"]')!.click(),
+  );
+  expect(vi.mocked(props.onAnswer).mock.calls[0]?.[0].id).toBe(current.id);
+});
 
 function render(props: ComponentProps<typeof Transcript>) {
   act(() => root.render(<Transcript {...props} />));
