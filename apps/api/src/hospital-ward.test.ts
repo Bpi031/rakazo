@@ -92,6 +92,26 @@ function fixture(name = "Secretary Example") {
 }
 
 describe("ward publication batches", () => {
+  it("keeps historical downloads but pauses live handoffs during a missing-doctor review", async () => {
+    const { state, records, publish, view, download } = fixture();
+    state.months[month] = {
+      [person.id]: { team: "A", priority: "1", eligibleCall: "Yes", participation: "In" },
+    };
+    await publish("A");
+    const original = await view();
+    const batchId = original.handoff!.batchId;
+    const queue = { month, absent: [person.id], reviewed: [] };
+    records.set("contact-list-presence", queue);
+    const held = await view();
+    expect(held.handoff?.stale).toBe(true);
+    expect(held.publicationToken).not.toBe(original.publicationToken);
+    await expect(download(batchId)).rejects.toThrow(/missing/i);
+    await expect(download(batchId, true)).resolves.toMatchObject({ archived: true });
+    await expect(publish("B")).rejects.toThrow(/missing/i);
+    records.set("contact-list-presence", { ...queue, reviewed: [person.id] });
+    await expect(download(batchId)).resolves.toMatchObject({ archived: false });
+  });
+
   it("does not advertise an account identifier as a publisher name", async () => {
     const { publish, view } = fixture("223b334f-5404-497b-8d49-0aefa7bded90");
     await publish("A");
@@ -151,7 +171,7 @@ describe("ward publication batches", () => {
     });
     expect(archived.filename).toMatch(/^Historical - /);
     expect(records.get(`ward-batch:${month}:${a.batchId}`)).toMatchObject({
-      doctors: [{ corpId: "D1", name: "Alex Example" }],
+      doctors: [{ corpId: "D1", name: "Alex Example", participation: "In", monthConfirmed: false }],
       author: "secretary",
     });
     expect((await view()).history).toHaveLength(2);
@@ -211,6 +231,17 @@ describe("ward publication batches", () => {
       batchId: expect.any(String),
       revision: expect.any(Number),
     });
+  });
+
+  it("keeps participation unconfirmed when only the team has been saved", async () => {
+    const { state, publish, view } = fixture();
+    expect((await view()).doctors[0]).toMatchObject({ participation: "", monthConfirmed: false });
+    const row = { team: "A", priority: "", eligibleCall: "", participation: "" } as const;
+    state.months[month] = { [person.id]: row };
+    expect((await view()).doctors[0]).toMatchObject({ ...row, monthConfirmed: false });
+    await expect(publish("partial", false)).rejects.toThrow(/participation/);
+    state.months[month][person.id] = { ...row, participation: "In" };
+    await expect(publish("confirmed", false)).resolves.toMatchObject({ ok: true });
   });
 
   it("rejects altered stored files and safely expires a legacy handoff without a batch", async () => {

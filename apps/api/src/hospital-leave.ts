@@ -4,14 +4,17 @@ import {
   additionalLeaveReasonsSchema,
   checkLeaveDecisions,
   checkLeaveRequests,
+  firstLeaveStart,
   hospitalActions,
   latestLeave,
   leaveDateRange,
   leaveDayPart,
+  withinLeaveDeadline,
 } from "@rakazo/contracts";
 import { z } from "zod";
 import { guard } from "./hospital-directory.js";
 import type { HospitalState, HospitalStore } from "./hospital-store.js";
+import { doctorsForMonth } from "./hospital-store.js";
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export function leaveReviewState(
@@ -20,13 +23,15 @@ export function leaveReviewState(
   includeProposals = false,
 ) {
   const checks = Object.fromEntries(
-    checkLeaveDecisions(state.doctors, state.requests, state.settings, selected),
+    checkLeaveDecisions(state.doctors, state.requests, state.settings, selected, state.months),
   );
   const targets = state.requests.filter((request) => !selected || selected.has(request.id));
   // A competing request can span the whole target month without starting or
   // ending in it. Rank once across the workspace, then return only visible rows.
   const proposalChecks = includeProposals
-    ? Object.fromEntries(checkLeaveRequests(state.doctors, state.requests, state.settings))
+    ? Object.fromEntries(
+        checkLeaveRequests(state.doctors, state.requests, state.settings, state.months),
+      )
     : {};
   const rulesVersion = digest(state.settings);
   const reviewTokens = Object.fromEntries(
@@ -50,13 +55,17 @@ export function leaveReviewState(
   );
   return { checks, proposalChecks, rulesVersion, reviewTokens };
 }
-const receipt = z.object({ payload: z.string(), requestId: z.string() });
+const receipt = z.object({
+  payload: z.string(),
+  requestId: z.string(),
+  version: z.number().int().positive().optional(),
+});
 // Keep optional tags apart from the legacy strict request schema. An older API
 // instance can still read or write requests during a rollout without losing tags.
 const leaveReasonsKey = "leave-additional-reasons";
 const leaveReasonsRecord = z.record(z.string(), z.record(z.string(), additionalLeaveReasonsSchema));
 
-async function withReasons(store: HospitalStore, requests: LeaveRequest[]) {
+export async function withReasons(store: HospitalStore, requests: LeaveRequest[]) {
   if (!requests.length) return requests;
   const reasons = await store.get(leaveReasonsKey, leaveReasonsRecord);
   if (!reasons) return requests;
@@ -130,6 +139,20 @@ function overlap(left: LeaveEntry, right: LeaveEntry) {
   });
 }
 
+// A request can outlive its author's roster membership. Keep its author visible
+// without offering an expired Guest as a target for a new application.
+function leaveDoctors(state: HospitalState, month: string, requests: LeaveRequest[]) {
+  const doctors = doctorsForMonth(state, month);
+  const ids = new Set(requests.map((r) => r.doctorId));
+  if (!state.pastGuests) return doctors;
+  const archived = new Set(state.pastGuests.map((p) => p.doctor.id));
+  const visible = new Set(doctors.map((d) => d.id));
+  const extra = state.pastGuests.filter((p) => ids.has(p.doctor.id) && !visible.has(p.doctor.id));
+  return [...doctors, ...extra.map((p) => p.doctor)].map((doctor) =>
+    archived.has(doctor.id) ? { ...doctor, active: false } : doctor,
+  );
+}
+
 export async function leaveAction(
   store: HospitalStore,
   state: HospitalState,
@@ -143,6 +166,7 @@ export async function leaveAction(
     guard(doctor?.active);
     if (action === "mine")
       return {
+        firstStart: firstLeaveStart(state.settings.deadlineDay),
         doctor,
         requests: await withReasons(
           store,
@@ -150,12 +174,29 @@ export async function leaveAction(
         ),
       };
     const data = hospitalActions.apply.parse(input);
-    return saveApplication(store, state, actorId, action, data, doctor);
+    await saveApplication(store, state, actorId, action, data, doctor);
+    return { ok: true };
   } else if (action === "proxy") {
     const data = hospitalActions.proxy.parse(input);
-    const person = state.doctors.find((d) => d.verified && d.active && d.corpId === data.corpId);
-    guard(person, "Choose a verified doctor", 400);
-    return saveApplication(store, state, actorId, action, data, person);
+    const matches = state.doctors.filter((d) => d.verified && d.active && d.corpId === data.corpId);
+    const person = matches[0];
+    guard(person && matches.length === 1, "Choose a verified doctor", 400);
+    // Older clients send only Corp ID. That is no longer an identity after re-enrolment.
+    const reused = state.pastGuests?.some((p) => p.doctor.corpId === data.corpId);
+    guard(
+      data.doctorId ? data.doctorId === person.id : !reused,
+      "Doctor registration changed. Refresh and select the current doctor.",
+      409,
+    );
+    if (reused) {
+      guard(
+        doctorsForMonth(state, data.entry.start.slice(0, 7)).some((d) => d.id === person.id),
+        "This registration is not active for the selected month.",
+        409,
+      );
+    }
+    await saveApplication(store, state, actorId, action, data, person);
+    return { ok: true };
   } else if (action === "review") {
     const { id, version, decision, reason, reviewToken } = hospitalActions.review.parse(input);
     const request = state.requests.find((r) => r.id === id);
@@ -229,7 +270,7 @@ export async function leaveAction(
     const onlyVisible = <T>(values: Record<string, T>) =>
       Object.fromEntries(Object.entries(values).filter(([id]) => ids.has(id)));
     return {
-      doctors: state.doctors,
+      doctors: leaveDoctors(state, month, requests),
       requests: await withReasons(store, requests),
       settings: state.settings,
       spaceId: store.spaceId,
@@ -243,13 +284,14 @@ export async function leaveAction(
   return { ok: true };
 }
 
-async function saveApplication(
+export async function saveApplication(
   store: HospitalStore,
   state: HospitalState,
   actorId: string,
   action: "apply" | "proxy",
   data: { entry: LeaveEntry; requestId?: string; expectedVersion?: number; operationId: string },
   doctor: HospitalDoctor,
+  sessionRequests?: ReadonlySet<string>,
 ) {
   const key = `leave-operation:${digest([actorId, data.operationId])}`;
   const { additionalReasons, ...entry } = data.entry;
@@ -270,13 +312,33 @@ async function saveApplication(
       "This submission was already used. Refresh before starting a different request.",
       409,
     );
-    return { ok: true };
+    // Legacy receipts lack a version. A retry acknowledges success but never grants access.
+    return { requestId: prior.requestId, version: prior.version, replayed: true as const };
+  }
+  if (action === "apply" && state.settings.deadlineDay) {
+    const first = firstLeaveStart(state.settings.deadlineDay);
+    const request =
+      data.requestId &&
+      state.requests.find((r) => r.id === data.requestId && r.doctorId === doctor.id);
+    const latest = request && latestLeave(request);
+    const previous = request
+      ? latest && latest.status === "pending"
+        ? latest
+        : latestLeave(request, true)
+      : undefined;
+    guard(
+      withinLeaveDeadline(entry, first, previous),
+      `New leave must start on or after ${first}. Ask your manager for an exception.`,
+      400,
+    );
   }
   if (!data.requestId)
     guard(
       !state.requests.some(
         (request) =>
           request.doctorId === doctor.id &&
+          // A duplicate warning must not disclose another guest session's applications.
+          (!sessionRequests || sessionRequests.has(request.id)) &&
           (() => {
             const candidates = [latestLeave(request), latestLeave(request, true)];
             return candidates.some(
@@ -297,6 +359,6 @@ async function saveApplication(
     reasons[requestId] = { ...reasons[requestId], [String(version)]: additionalReasons };
     await store.put(leaveReasonsKey, reasons);
   }
-  await store.put(key, { payload, requestId });
-  return { ok: true };
+  await store.put(key, { payload, requestId, version });
+  return { requestId, version, replayed: false as const };
 }

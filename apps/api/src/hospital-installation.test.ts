@@ -3,18 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import { hospitalGeneration, hospitalInstallation } from "./hospital-installation.js";
 import type { HospitalStore } from "./hospital-store.js";
 
-vi.mock("@rakazo/adapters", () => {
-  class TeamMembershipError extends Error {}
-  return {
-    managerRole: (role: string) => role === "owner",
-    memberScope: async (_tx: unknown, userId: string, spaceId: string) => {
-      if (spaceId !== "clinic") throw new TeamMembershipError();
-      return { role: userId === "owner" ? "owner" : "member" };
-    },
-    TeamMembershipError,
-  };
-});
-
 const owner: Actor = {
   userId: "owner",
   spaceId: "clinic",
@@ -27,7 +15,19 @@ function fixture(spaceId = "clinic") {
   const deleteMany = vi.fn();
   const store = {
     spaceId,
-    tx: { hospitalRecord: { deleteMany } },
+    tx: {
+      hospitalRecord: { deleteMany },
+      teamMemberControl: { findUnique: async () => null },
+      spaceMember: {
+        findUnique: async ({ where }: { where: { spaceId_userId: { userId: string } } }) =>
+          spaceId === "clinic"
+            ? {
+                organizationId: "org",
+                member: { role: where.spaceId_userId.userId === "owner" ? "owner" : "member" },
+              }
+            : null,
+      },
+    },
     get: async (key: string) => records.get(key) ?? null,
     put: async (key: string, value: unknown) => {
       records.set(key, value);

@@ -1,6 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { HospitalDoctor, LeaveEntry } from "@rakazo/contracts";
+import { firstLeaveStart } from "@rakazo/contracts";
 import { describe, expect, it, vi } from "vitest";
+import {
+  markMissing,
+  missingForMonth,
+  removeReturned,
+  resolveAbsent,
+} from "./contact-list/absence.js";
 import { leaveAction, leaveReviewState } from "./hospital-leave.js";
 import { approvedLeaveView } from "./hospital-planned.js";
 import type { HospitalStore } from "./hospital-store.js";
@@ -55,6 +62,193 @@ function fixture() {
 }
 
 describe("Leave write consistency", () => {
+  it("clears only the listed doctor in the corrected month", async () => {
+    const { store, state, doctor } = fixture();
+    const second = { ...doctor, id: "second", corpId: "D2" };
+    state.doctors.push(second);
+    for (const month of ["2027-01", "2027-02"]) {
+      await markMissing(store, state, month, new Set(["D3"]));
+    }
+    await removeReturned(store, "2027-01", new Set([doctor.id]));
+    expect(await missingForMonth(store, state, "2027-01")).toEqual([second.id]);
+    expect(await missingForMonth(store, state, "2027-02")).toEqual([doctor.id, second.id]);
+    await expect(
+      resolveAbsent(store, state, "manager", {
+        month: "2027-01",
+        revision: state.revision,
+        doctorId: doctor.id,
+        decision: "Out2",
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("does not hold an earlier month for a returning Guest who is not in that month's directory", async () => {
+    const { store, state, doctor } = fixture();
+    doctor.rotating = true;
+    state.pastGuests = [{ doctor, since: "2027-04", until: "2027-07" }];
+    const current = { ...doctor, id: "returning" };
+    state.doctors = [current];
+    state.guestStarts = new Map([[current.id, "2027-08"]]);
+    const month = "2027-04";
+    expect(await markMissing(store, state, month, new Set())).toEqual([]);
+    // Already saved queues can also refer to the wrong registration.
+    await store.put("contact-list-presence", {
+      month,
+      absent: [doctor.id, current.id],
+      reviewed: [],
+    });
+    expect(await missingForMonth(store, state, month)).toEqual([]);
+    await expect(
+      resolveAbsent(store, state, "manager", {
+        month,
+        revision: state.revision,
+        doctorId: current.id,
+        decision: "Out1",
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(await markMissing(store, state, "2027-08", new Set())).toEqual([current.id]);
+  });
+
+  it("keeps unresolved months separate after importing the next contact list", async () => {
+    const { store, state, doctor } = fixture();
+    const january = "2027-01",
+      february = "2027-02";
+    const codes = new Set(["D2"]);
+    await markMissing(store, state, january, codes);
+    await markMissing(store, state, february, codes);
+    expect(await missingForMonth(store, state, january)).toEqual([doctor.id]);
+    await resolveAbsent(store, state, "manager", {
+      month: january,
+      revision: state.revision,
+      doctorId: doctor.id,
+      decision: "Out2",
+    });
+    expect(await missingForMonth(store, state, january)).toEqual([]);
+    expect(await missingForMonth(store, state, february)).toEqual([doctor.id]);
+    expect(state.months[january]?.[doctor.id]?.participation).toBe("Out2");
+    expect(state.months[february]).toBeUndefined();
+    await markMissing(store, state, "2027-03", new Set([doctor.corpId]));
+    expect(await missingForMonth(store, state, february)).toEqual([doctor.id]);
+    expect(await missingForMonth(store, state, january)).toEqual([]);
+  });
+
+  it("reopens a continuing omission in the next monthly review, not on a repeat import", async () => {
+    const { store, state, doctor } = fixture();
+    const month = "2027-01";
+    const codes = new Set(["D2"]);
+    expect(await markMissing(store, state, month, codes)).toEqual([doctor.id]);
+    await resolveAbsent(store, state, "manager", {
+      month,
+      revision: state.revision,
+      doctorId: doctor.id,
+      decision: "Out2",
+    });
+    expect(await markMissing(store, state, month, codes)).toEqual([]);
+    expect(await markMissing(store, state, "2027-02", codes)).toEqual([doctor.id]);
+    await markMissing(store, state, month, new Set([doctor.corpId]));
+    expect(await missingForMonth(store, state, "2027-02")).toEqual([doctor.id]);
+    expect(state.months[month]?.[doctor.id]?.participation).toBe("Out2");
+    expect(state.months["2027-02"]?.[doctor.id]).toBeUndefined();
+  });
+
+  it("shows prior Guest records read-only and never transfers leave to a new registration", async () => {
+    const { store, state, doctor, entry, apply } = fixture();
+    doctor.rotating = true;
+    await apply(randomUUID());
+    state.pastGuests = [{ doctor, since: "2027-04", until: "2027-07" }];
+    const current = { ...doctor, id: "returning", name: "New rotation" };
+    state.doctors = [current];
+    state.guestStarts = new Map([[current.id, "2027-08"]]);
+    const old = await leaveAction(store, state, "manager", "leave", { month: "2027-04" });
+    expect(old).toMatchObject({
+      doctors: [{ id: doctor.id, active: false }],
+      requests: [{ doctorId: doctor.id }],
+    });
+    expect(doctor.active).toBe(true);
+    const proxy = (doctorId?: string, date = "2027-04-06") =>
+      leaveAction(store, state, "manager", "proxy", {
+        operationId: randomUUID(),
+        doctorId,
+        corpId: doctor.corpId,
+        entry: { ...entry, start: date, end: date },
+      });
+    await expect(proxy()).rejects.toThrow("registration changed");
+    await expect(proxy(doctor.id)).rejects.toThrow("registration changed");
+    await expect(proxy(current.id)).rejects.toThrow("not active");
+    expect(state.requests).toHaveLength(1);
+    await proxy(current.id, "2027-08-04");
+    expect(state.requests.map((r) => r.doctorId)).toEqual([doctor.id, current.id]);
+  });
+  it("keeps the deadline day inclusive in Hong Kong, including short months and year rollover", () => {
+    expect(firstLeaveStart()).toBeUndefined();
+    expect(firstLeaveStart(15, new Date("2027-12-15T15:59:59Z"))).toBe("2028-01-01");
+    expect(firstLeaveStart(15, new Date("2027-12-15T16:00:00Z"))).toBe("2028-02-01");
+    expect(firstLeaveStart(31, new Date("2028-02-29T12:00:00Z"))).toBe("2028-03-01");
+  });
+  it("blocks late additions, preserves retries and reductions, and permits manager exceptions", async () => {
+    const { state, store, doctor, apply, entry } = fixture();
+    const operation = randomUUID();
+    const date = "2020-01-10",
+      late = { ...entry, start: date, end: date };
+    await apply(operation, late);
+    state.settings = { ...state.settings, deadlineDay: 15 };
+    await apply(operation, late);
+    await expect(apply(randomUUID(), { ...late, notes: "late" })).rejects.toThrow(
+      "New leave must start",
+    );
+    const amend = (change: Partial<LeaveEntry>) =>
+      leaveAction(
+        store,
+        state,
+        doctor.id,
+        "apply",
+        {
+          spaceId: "clinic",
+          operationId: randomUUID(),
+          requestId: state.requests[0]!.id,
+          expectedVersion: 1,
+          entry: { ...late, ...change },
+        },
+        doctor,
+      );
+    await expect(amend({ end: "2020-01-11" })).rejects.toThrow("New leave must start");
+    await amend({ excludedDates: [date] });
+    await leaveAction(store, state, "manager", "proxy", {
+      corpId: doctor.corpId,
+      operationId: randomUUID(),
+      entry: { ...late, notes: "exception" },
+    });
+    expect(state.requests).toHaveLength(2);
+  });
+  it("requires a new decision when rotation changes the specialty warning", async () => {
+    const { state, store, doctor, apply, entry } = fixture();
+    doctor.specialty = "Medicine";
+    for (const id of ["peer", "third", "fourth"]) state.doctors.push({ ...doctor, corpId: id, id });
+    state.requests.push({
+      id: "other",
+      doctorId: "peer",
+      versions: [{ ...entry, status: "approved", version: 1, submittedAt: "2027-03-01T00:00:00Z" }],
+    });
+    await apply(randomUUID());
+    const id = state.requests[1]!.id;
+    const before = leaveReviewState(state);
+    expect(before.checks[id]).toEqual([]);
+    state.months["2027-04"] = {
+      third: { team: "", priority: "", eligibleCall: "", participation: "Out2" },
+    };
+    const after = leaveReviewState(state, undefined, true);
+    expect(after.checks[id]).toEqual(["2027-04-06 / Junior Medicine limit 1"]);
+    expect(after.proposalChecks[id]).toEqual(after.checks[id]);
+    await expect(
+      leaveAction(store, state, "manager", "review", {
+        id,
+        version: 1,
+        decision: "approved",
+        reason: "",
+        reviewToken: before.reviewTokens[id],
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+  });
   it("invalidates an open cancellation review when another approval starts relying on its Friday", async () => {
     const { state, store, doctor, apply, entry, save } = fixture();
     const friday = "2026-12-18",

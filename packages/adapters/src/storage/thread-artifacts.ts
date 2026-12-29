@@ -38,6 +38,7 @@ import {
 } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import { resolveBotWorkspacePath } from "../computers/screens/computer-support.js";
+import { protectedWorkbookIds } from "../contact-list/workbook-access.js";
 
 export type MaterializedThreadFile = {
   name: string;
@@ -191,7 +192,8 @@ async function attachedArtifacts(
       ...(usesManagedComputers() ? { userId: context.userId } : {}),
     },
   });
-  return new Map(rows.map((row) => [row.id, row]));
+  const hidden = await protectedWorkbookIds(prisma, context.spaceId, rows);
+  return new Map(rows.map((row) => [row.id, hidden.has(row.id) ? null : row]));
 }
 
 function threadFileMetadata(
@@ -227,12 +229,13 @@ async function checkedAttachmentRows(
   const attached = attachmentBlocks(blocks);
   if (!attached.length) return [];
   const byId = await attachedArtifacts(deps.prisma, attached, context);
-  return attached.map((block) => {
+  return attached.flatMap((block) => {
     const row = byId.get(block.artifactId);
+    if (row === null) return [];
     if (!row) throw new RunInputAttachmentError("RAKAZO_INPUT_ATTACHMENT_UNAVAILABLE");
     const maxBytes = deps.maxUploadSizeBytes ?? ATTACHMENT_MAX_BYTES;
     if (row.size > maxBytes) throw inputTooLarge(maxBytes);
-    return row;
+    return [row];
   });
 }
 

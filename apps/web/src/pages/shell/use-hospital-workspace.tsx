@@ -32,6 +32,7 @@ export function useHospitalWorkspace(
 
   return {
     sidebar: {
+      hospitalSpaceId: spaceId,
       hospitalInstalled: status?.installed === true,
       openCallRequests: status?.canManageDutyRequests
         ? () => navigate(dutyRequestsPath)

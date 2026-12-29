@@ -94,4 +94,21 @@ describe("carry forward missing monthly roster fields", () => {
       { doctorId: "missing", base: null, fields: previous.missing, fieldCount: 1 },
     ]);
   });
+
+  it("copies only confirmed participation into a partially completed month", () => {
+    const doctors = [doctor("partial"), doctor("blank")];
+    const partial: MonthlyDoctor = { ...confirmed, participation: "" };
+    const previous: Record<string, MonthlyDoctor> = {
+      partial: { ...prior, eligibleCall: "" },
+      blank: { team: "", priority: "", eligibleCall: "", participation: "" },
+    };
+    expect(planRosterCarryForward({ doctors, monthly: { partial } }, previous)).toEqual([
+      {
+        doctorId: "partial",
+        base: partial,
+        fields: { ...partial, participation: "Out1" },
+        fieldCount: 1,
+      },
+    ]);
+  });
 });

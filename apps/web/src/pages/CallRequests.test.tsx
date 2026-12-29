@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import type { CallRequestSubmitted } from "@rakazo/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { callRequestApi, groupCallRequests } from "../lib/call-requests";
+import { CallRequestApiError, callRequestApi, groupCallRequests } from "../lib/call-requests";
 import { DoctorCallRequestsPage } from "./CallRequests";
 import { MonthRequests } from "./call-requests/MonthRequests";
 import { CallRequestPortalSettings } from "./call-requests/PortalSettings";
@@ -61,6 +61,7 @@ let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  notifyManager.setScheduler((callback) => callback());
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -88,7 +89,7 @@ it("waits for the manager's current workspace before enabling submission links",
     );
   const link = () =>
     Array.from(host.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("Copy submission link"),
+      b.textContent?.includes("Copy guest link"),
     );
   await render();
   expect(link()?.disabled).toBe(true);
@@ -106,14 +107,16 @@ async function change(selector: string, value: string) {
   });
 }
 
-it("discards the login and private request details in the back-forward cache", async () => {
+async function submit() {
+  await act(async () =>
+    host
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+  );
+}
+
+async function signInGuest() {
   const server = vi.mocked(callRequestApi);
-  server.mockImplementation(async (path) => {
-    if (path.endsWith("/doctor")) return { state: "registered", name: "Doctor One" };
-    if (path.endsWith("/sign-in")) return { sessionToken: "doctor-session" };
-    if (path.endsWith("/requests")) return fresh;
-    return { spaceId: "clinic", requests: [] };
-  });
   await act(async () =>
     root.render(
       <StrictMode>
@@ -126,20 +129,106 @@ it("discards the login and private request details in the back-forward cache", a
   expect(server).not.toHaveBeenCalled();
   await change("#doctor-portal-username", "clinic");
   await change("#doctor-portal-password", "example-password");
-  await act(async () =>
-    host
-      .querySelector("form")!
-      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
-  );
+  await submit();
+}
+
+async function submitGuestRequest(outcome: "submitted" | "missing") {
+  const server = vi.mocked(callRequestApi);
+  server.mockImplementation(async (path) => {
+    if (path.endsWith("/sign-in")) return { sessionToken: "doctor-session" };
+    if (path.endsWith("/doctor")) return { state: "registered", name: "Doctor One" };
+    if (path.endsWith("/register"))
+      return { state: "registered", name: "Doctor One", corpId: "DOC1" };
+    if (path.endsWith("/requests")) {
+      if (outcome === "missing") throw new CallRequestApiError("Unknown Corp ID", 404);
+      return fresh;
+    }
+    throw new Error("Unexpected call");
+  });
+  await signInGuest();
   await change("#call-corp-id", "DOC1");
+  await change("#call-email", "doc@example.test");
+  expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+  await act(async () => host.querySelector<HTMLElement>("#call-confirm-name")!.click());
+  await submit();
+  expect(server).toHaveBeenCalledWith(
+    "/clinic/register",
+    expect.objectContaining({
+      sessionToken: "doctor-session",
+      body: { corpId: "DOC1", email: "doc@example.test", confirmedName: "Doctor One" },
+    }),
+  );
+  expect(host.querySelector("#call-corp-id")).toBeNull();
   await change("#call-date", "2026-12-25");
   await change("#call-kind", "prefer_round");
-  await act(async () =>
-    host
-      .querySelector("form")!
-      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
-  );
+  await submit();
+}
 
+it("leaves a new guest waiting for manager approval without showing either request form", async () => {
+  const server = vi.mocked(callRequestApi);
+  server.mockImplementation(async (path) => {
+    if (path.endsWith("/sign-in")) return { sessionToken: "doctor-session" };
+    if (path.endsWith("/doctor")) return { state: "missing" };
+    if (path.endsWith("/register"))
+      return { state: "unverified", name: "New Doctor", corpId: "NEW" };
+    throw new Error("Unexpected call");
+  });
+  await signInGuest();
+  await change("#call-corp-id", "new");
+  await change("#call-email", "new@example.test");
+  await change("#call-name", "New Doctor");
+  expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+  await act(async () => host.querySelector<HTMLElement>("#call-confirm-name")!.click());
+  expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(false);
+  await submit();
+  expect(server).toHaveBeenLastCalledWith(
+    "/clinic/register",
+    expect.objectContaining({
+      body: { corpId: "NEW", email: "new@example.test", confirmedName: "New Doctor" },
+    }),
+  );
+  expect(host.textContent).toContain("Awaiting manager verification");
+  expect(host.querySelector('form,[role="tab"]')).toBeNull();
+});
+
+it("discards a name confirmation on a changed lookup and clears guest fields on expiry", async () => {
+  const server = vi.mocked(callRequestApi);
+  let named = "Doctor One";
+  server.mockImplementation(async (path) => {
+    if (path.endsWith("/sign-in")) return { sessionToken: "doctor-session" };
+    if (path.endsWith("/doctor")) return { state: "registered", name: named };
+    if (path.endsWith("/register")) {
+      if (named === "Doctor Two") throw new CallRequestApiError("Expired", 401);
+      named = "Doctor Two";
+      throw new CallRequestApiError("Review the new name", 409, "identity_changed");
+    }
+    throw new Error("Unexpected call");
+  });
+  await signInGuest();
+  await change("#call-corp-id", "DOC1");
+  await change("#call-email", "doc@example.test");
+  await act(async () => host.querySelector<HTMLElement>("#call-confirm-name")!.click());
+  await submit();
+  expect(host.textContent).toContain("Doctor Two");
+  expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+  await act(async () => host.querySelector<HTMLElement>("#call-confirm-name")!.click());
+  await submit();
+  expect(host.querySelector("#call-email")).toBeNull();
+  expect(host.textContent).toContain("Your session ended");
+  expect(host.querySelector<HTMLInputElement>("#doctor-portal-password")?.value).toBe("");
+});
+
+it("directs a guest to the manager if a previously matched Corp ID disappears before submission", async () => {
+  await submitGuestRequest("missing");
+  const alert = host.querySelector('[role="alert"]');
+  expect(alert?.textContent).toContain("ask your manager");
+  expect(alert?.querySelector("a")).toBeNull();
+  expect(host.textContent).not.toContain("Doctor One");
+  expect(host.querySelector("form")).toBeNull();
+});
+
+it("discards the login and private request details in the back-forward cache", async () => {
+  await submitGuestRequest("submitted");
   const log = host.querySelector("section")!;
   expect(log.textContent).toContain("Doctor One");
   expect(log.textContent).toContain("2026-12-25");

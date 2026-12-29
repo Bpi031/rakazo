@@ -479,6 +479,7 @@ function SpaceShell({ sidebarScrollRef, workspace }: RosterShellProps) {
   const { computerBot, openComputer } = computerControls;
   const composer = useComposerActions({
     rpc,
+    hospitalInstalled: hospital.sidebar.hospitalInstalled,
     pageSession: pages.session,
     activeId: active?.id,
     inGroup,

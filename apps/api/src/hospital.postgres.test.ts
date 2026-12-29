@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type {
   Actor,
   DirectoryView,
@@ -11,7 +11,8 @@ import { Hono } from "hono";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { seedHospitalDoctors } from "./hospital-fixture.js";
 import { mountHospital } from "./hospital-http.js";
-import { findHospitalDoctor } from "./hospital-store.js";
+import { leaveAction } from "./hospital-leave.js";
+import { findHospitalDoctor, HospitalStore, hashKey } from "./hospital-store.js";
 
 const suite = describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL);
 suite("hospital workflow with distinct accounts", () => {
@@ -38,7 +39,7 @@ suite("hospital workflow with distinct accounts", () => {
   };
   const headers = { "content-type": "application/json", origin };
   let db: ReturnType<typeof createDb>;
-  let code = "";
+
   function call(action: string, input: unknown = {}, user: string = manager, cookie = "") {
     return app.request(`/api/hospital/${action}`, {
       method: "POST",
@@ -60,6 +61,51 @@ suite("hospital workflow with distinct accounts", () => {
   const directory = () => ok<DirectoryView>("directory", { month });
   const ward = () => ok<HospitalWardView>("ward", { month }, secretary);
   const planned = () => ok<HospitalResult<"plannedLeave">>("plannedLeave", { month }, roster);
+  const reset = async (id: string) => {
+    const { doctors, revision, passwordReviewKeys } = await directory();
+    const doctorId = doctors.find((d) => d.corpId === id)!.id;
+    const args = { doctorId, revision, reviewKey: passwordReviewKeys![doctorId] };
+    expect((await call("resetDoctorPassword", args, viewer)).status).toBe(403);
+    const credential = await ok<HospitalResult<"resetDoctorPassword">>("resetDoctorPassword", args);
+    expect(credential).toMatchObject({ corpId: id, doctorId });
+    expect((await call("resetDoctorPassword", args)).status).toBe(409);
+    return credential;
+  };
+  const password = randomUUID();
+  const login = async (id: string, pw: string, mustChange: boolean) => {
+    const response = await call("doctorLogin", { spaceId, corpId: id, password: pw }, "");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ mustChange });
+    return response.headers.get("x-leave-session")!;
+  };
+  const activate = async (id: string) => {
+    const credential = await reset(id);
+    const temp = await login(id, credential.password, true);
+    expect((await call("mine", { spaceId }, "", temp)).status).toBe(403);
+    expect((await call("doctorDuties", { spaceId }, "", temp)).status).toBe(403);
+    expect(
+      (await call("doctorPassword", { spaceId, password: credential.password }, "", temp)).status,
+    ).toBe(400);
+    const before = await directory();
+    const changed = await call("doctorPassword", { spaceId, password }, "", temp);
+    expect(changed.status).toBe(200);
+    const stale = { doctorId: credential.doctorId, revision: before.revision };
+    expect((await call("resetDoctorPassword", stale)).status).toBe(409);
+    expect(
+      (
+        await call("resetDoctorPassword", {
+          ...stale,
+          reviewKey: before.passwordReviewKeys![credential.doctorId],
+        })
+      ).status,
+    ).toBe(409);
+    expect((await call("mine", { spaceId }, "", temp)).status).toBe(401);
+    expect(
+      (await call("doctorLogin", { spaceId, corpId: id, password: credential.password }, ""))
+        .status,
+    ).toBe(401);
+    return changed.headers.get("x-leave-session")!;
+  };
   beforeAll(async () => {
     db = createDb(process.env.DATABASE_URL!);
     const { prisma } = db;
@@ -99,15 +145,6 @@ suite("hospital workflow with distinct accounts", () => {
               } satisfies Actor)
             : null;
         },
-        domain: "clinic.test",
-        email: {
-          describe: () => {
-            throw new Error("unused");
-          },
-          send: async (message) => {
-            code = message.text.match(/\d{6}/u)?.[0] ?? "";
-          },
-        },
       },
       { webOrigin: origin },
     );
@@ -134,35 +171,53 @@ suite("hospital workflow with distinct accounts", () => {
   });
   it("isolates an unverified claim, remembers distinct people, merges applications, retains approvals and hands off workbooks", async () => {
     expect((await call("directory", { month }, viewer)).status).toBe(403);
-    expect((await call("sendCode", { spaceId, email: "other@example.test" })).status).toBe(400);
-    expect((await call("sendCode", { spaceId, email, corpId: "d1" })).status).toBe(200);
-    expect((await call("sendCode", { spaceId, email })).status).toBe(429);
-    expect(code).toMatch(/^\d{6}$/);
-    const verified = await call("verifyCode", { spaceId, email, code });
-    expect(await verified.json()).toMatchObject({ needsRegistration: true });
-    const cookie = verified.headers.get("x-leave-session") ?? "";
-    expect(cookie).toHaveLength(64);
-    expect((await call("verifyCode", { spaceId, email, code })).status).toBe(401);
-    expect((await call("mine", { spaceId: other }, "", cookie)).status).toBe(404);
-    await ok("register", { spaceId, alias: "A Lee", employee: true }, "", cookie);
+    // A pre-upgrade, self-registered profile may have a legitimate pending
+    // application. Neither its email session nor its claimed ID grants access.
+    const cookie = randomBytes(32).toString("hex");
+    const claim: HospitalDoctor = {
+      id: randomUUID(),
+      corpId: "D1",
+      email,
+      name: "A Lee",
+      aliases: ["A Lee"],
+      employee: true,
+      active: true,
+      verified: false,
+      senior: false,
+      position: "",
+      specialty: "",
+    };
     const additionalReasons = ["AIM interim", "Training"];
     const submission = {
       spaceId,
       entry: { ...entry, additionalReasons },
       operationId: randomUUID(),
     };
-    await ok("apply", submission, "", cookie);
-    await ok("apply", submission, "", cookie);
-    const pending = await ok<{ doctor: HospitalDoctor; requests: { id: string }[] }>(
-      "mine",
-      { spaceId },
-      "",
-      cookie,
-    );
-    expect(pending.doctor.verified).toBe(false);
-    expect(pending.requests).toHaveLength(1);
-    expect(pending.requests[0]).toMatchObject({ versions: [{ type: "L6", additionalReasons }] });
-    const id = pending.requests[0]!.id;
+    const id = await db.prisma.$transaction(async (tx) => {
+      const store = new HospitalStore(tx, spaceId, secret);
+      await store.lock();
+      const state = await store.read();
+      state.doctors.push(claim);
+      state.bindings[claim.id] = email;
+      await store.save(state, claim.id, "legacy registration", claim.id);
+      await store.put(
+        `session:${hashKey(secret, cookie)}`,
+        { email, corpId: claim.corpId, doctorId: claim.id },
+        new Date(Date.now() + 3600000),
+      );
+      await leaveAction(store, state, claim.id, "apply", submission, claim);
+      return state.requests.find((request) => request.doctorId === claim.id)!.id;
+    });
+    expect((await call("mine", { spaceId }, "", cookie)).status).toBe(401);
+    expect((await call("apply", submission, "", cookie)).status).toBe(401);
+    expect(
+      (
+        await call("resetDoctorPassword", {
+          doctorId: claim.id,
+          revision: (await directory()).revision,
+        })
+      ).status,
+    ).toBe(409);
     const token = async () =>
       (await ok<{ reviewTokens: Record<string, string> }>("leave", { month })).reviewTokens[id];
     const review = {
@@ -205,27 +260,20 @@ suite("hospital workflow with distinct accounts", () => {
     await ok("resolve", {
       revision: (await directory()).revision,
       keep: a!.id,
-      other: pending.doctor.id,
+      other: claim.id,
       merge: true,
     });
     expect((await directory()).duplicates).toHaveLength(0);
     expect((await call("mine", { spaceId }, "", cookie)).status).toBe(401);
     expect((await directory()).doctors.find((d) => d.id === a!.id)?.email).toBe(email);
-    for (const [corpId, status] of [
-      [undefined, 403],
-      ["D1", 200],
-      [undefined, 200],
-    ] as const) {
-      await ok("sendCode", { spaceId, email, corpId });
-      const login = await call("verifyCode", { spaceId, email, code });
-      expect(login.status).toBe(status);
-      if (status === 200) {
-        const token = login.headers.get("x-leave-session")!;
-        expect(await ok("mine", { spaceId }, "", token)).toMatchObject({ requests: [{ id }] });
-        await ok("logout", { spaceId }, "", token);
-        expect((await call("mine", { spaceId }, "", token)).status).toBe(401);
-      }
-    }
+    const session = await activate("D1");
+    expect((await call("mine", { spaceId: other }, "", session)).status).toBe(404);
+    expect(await ok("mine", { spaceId }, "", session)).toMatchObject({
+      doctor: { id: a!.id, verified: true },
+      requests: [{ id, versions: [{ type: "L6", additionalReasons }] }],
+    });
+    await ok("logout", { spaceId }, "", session);
+    expect((await call("mine", { spaceId }, "", session)).status).toBe(401);
     for (const [role, userId] of [
       ["secretary", secretary],
       ["roster", roster],
@@ -259,6 +307,8 @@ suite("hospital workflow with distinct accounts", () => {
     expect((await call("leave", { month }, roster)).status).toBe(403);
     expect((await call("plannedLeave", { month }, secretary)).status).toBe(403);
     expect((await call("plannedLeave", { month }, viewer)).status).toBe(403);
+    expect((await call("supplement", { month }, viewer)).status).toBe(403);
+    expect((await call("supplement", { month }, secretary)).status).toBe(403);
     expect((await call("plannedLeave", { month }, "", cookie)).status).toBe(401);
     expect((await call("plannedLeave", { month, spaceId: other }, roster)).status).toBe(400);
     expect((await call("review", { ...review, reviewToken: "a".repeat(64) }, roster)).status).toBe(
@@ -298,6 +348,16 @@ suite("hospital workflow with distinct accounts", () => {
     const original = await ward();
     const originalLeave = (await directory()).plannedLeave[a!.id];
     expect(originalLeave).toHaveLength(3);
+    const snapshot = await ok<HospitalResult<"supplement">>("supplement", { month }, roster);
+    expect(await ok("directory", { month }, roster)).not.toHaveProperty("passwordReviewKeys");
+    expect(snapshot.directory.monthly[a!.id]).toEqual({
+      team: "A",
+      priority: "RS1",
+      participation: "Out2",
+    });
+    expect(snapshot.directory.doctors[0]).not.toHaveProperty("email");
+    expect(snapshot.leave.entries).toEqual((await planned()).entries);
+    expect(snapshot.duty).toEqual({ month, spaceId, requests: [] });
     expect((await ok<HospitalResult<"leave">>("leave", { month }, viewer)).requests).toMatchObject([
       { id, versions: [{ type: "L6", status: "approved", additionalReasons }] },
     ]);
@@ -467,9 +527,10 @@ suite("hospital workflow with distinct accounts", () => {
     const { doctors, revision } = await directory();
     const fields = { team: "A", priority: "", eligibleCall: "", participation: "In" };
     const baseline = { revision, doctorId: doctors[0]!.id, month: "2032-04", fields, base: null };
+    expect((await call("saveMonth", baseline)).status).toBe(409);
     await Promise.all([
-      ok("saveMonth", baseline),
-      ok("saveMonth", { ...baseline, month: "2032-05" }),
+      ok("saveMonth", { ...baseline, explicitParticipation: true }),
+      ok("saveMonth", { ...baseline, month: "2032-05", explicitParticipation: true }),
     ]);
     const responses = await Promise.all(
       ["B", "C"].map((team) =>
@@ -525,13 +586,169 @@ suite("hospital workflow with distinct accounts", () => {
       revision,
     });
     expect(await paired()).toBe(true);
+    const inactive = { ...updated, corpId: first.corpId, active: false };
+    await ok("saveDoctor", { doctor: inactive, revision: (await directory()).revision });
+    expect(await paired()).toBe(true);
+    const resolve = { keep: first.id, other: inactive.id, revision: (await directory()).revision };
+    expect((await call("resolve", { ...resolve, merge: false })).status).toBe(409);
+    await ok("resolve", { ...resolve, merge: true });
+    expect(await paired()).toBe(false);
   });
-  it("does not allow unlimited challenge retries", async () => {
-    const mail = "staff@clinic.test";
-    await ok("sendCode", { spaceId, email: mail });
-    const wrong = code === "000000" ? "000001" : "000000";
-    for (let i = 0; i < 5; i++)
-      expect((await call("verifyCode", { spaceId, email: mail, code: wrong })).status).toBe(401);
-    expect((await call("verifyCode", { spaceId, email: mail, code })).status).toBe(401);
+  it("does not expose the old email verification or self-registration routes", async () => {
+    for (const action of ["sendCode", "verifyCode", "register"]) {
+      expect((await call(action, { spaceId, email }, "")).status).toBe(404);
+    }
   });
+  it("accepts an unrelated edit but rejects stale password reviews even with the latest revision", async () => {
+    const corpId = "REISSUE";
+    await seedHospitalDoctors(db.prisma, spaceId, [{ corpId, name: "First Doctor" }], secret);
+    const view = await directory();
+    const doctorId = view.doctors.find((doctor) => doctor.corpId === corpId)!.id;
+    const reviewKey = view.passwordReviewKeys![doctorId];
+    expect(reviewKey).toMatch(/^[a-f0-9]{64}$/);
+    await seedHospitalDoctors(
+      db.prisma,
+      spaceId,
+      [{ corpId: "OTHER", name: "Another Doctor" }],
+      secret,
+    );
+    expect((await directory()).revision).toBeGreaterThan(view.revision);
+    const input = { doctorId, revision: view.revision, reviewKey };
+    expect((await call("resetDoctorPassword", input)).status).toBe(200);
+    expect((await call("resetDoctorPassword", input)).status).toBe(409);
+    const next = await directory();
+    expect(next.passwordReviewKeys![doctorId]).not.toBe(reviewKey);
+    expect((await call("resetDoctorPassword", { ...input, revision: next.revision })).status).toBe(
+      409,
+    );
+  });
+  it("ends personal access when a doctor switches to the shared Guest portal", async () => {
+    const corpId = "ROTATE-01";
+    await seedHospitalDoctors(db.prisma, spaceId, [{ corpId, name: "Rotating Doctor" }], secret);
+    const session = await activate(corpId);
+    const { doctors, revision } = await directory();
+    const base = doctors.find((doctor) => doctor.corpId === corpId)!;
+    await ok("saveDoctor", { doctor: { ...base, rotating: true }, revision, base });
+    expect((await call("mine", { spaceId }, "", session)).status).toBe(401);
+    expect((await call("doctorDuties", { spaceId }, "", session)).status).toBe(401);
+    expect(
+      (
+        await call("resetDoctorPassword", {
+          doctorId: base.id,
+          revision: (await directory()).revision,
+        })
+      ).status,
+    ).toBe(409);
+  });
+  it("limits browser failures across doctors and accepts a valid login after expiry", async () => {
+    const corpId = "BROWSER-01";
+    await seedHospitalDoctors(db.prisma, spaceId, [{ corpId, name: "Example Doctor" }], secret);
+    const credential = await reset(corpId);
+    const first = await call("doctorLogin", { spaceId, corpId: "UNASSIGNED", password }, "");
+    expect(first.status).toBe(401);
+    expect(first.headers.get("x-leave-session")).toBeNull();
+    const header = first.headers.get("set-cookie")!;
+    expect(header).toMatch(/^rakazo-doctor-browser=[a-f0-9]{32};/);
+    for (const part of [
+      "HttpOnly",
+      "Secure",
+      "SameSite=Strict",
+      "Max-Age=1800",
+      "Path=/api/hospital/doctorLogin",
+    ])
+      expect(header).toContain(part);
+    const cookie = header.split(";")[0]!;
+    const marker = cookie.split("=")[1]!;
+    const key = `doctor-failures:${hashKey(secret, `browser:${spaceId}:${marker}`)}`;
+    const where = { spaceId_key: { spaceId, key } };
+    const saved = await db.prisma.hospitalRecord.findUniqueOrThrow({ where });
+    expect(saved.expiresAt).not.toBeNull();
+    const start = saved.expiresAt!.getTime() - 600_000;
+    // Set up the last allowed failure without exercising a series of password attempts.
+    await db.prisma.$transaction(async (tx) => {
+      const store = new HospitalStore(tx, spaceId, secret);
+      await store.lock();
+      await store.put(key, { count: 9, start }, saved.expiresAt);
+    });
+    const submit = (id: string, value: string) =>
+      app.request("/api/hospital/doctorLogin", {
+        method: "POST",
+        headers: { ...headers, cookie },
+        body: JSON.stringify({ spaceId, corpId: id, password: value }),
+      });
+    const last = await submit("UNASSIGNED-2", password);
+    expect(last.status).toBe(401);
+    expect(last.headers.get("set-cookie")).toContain(cookie);
+    const blocked = await submit(corpId, credential.password);
+    expect(blocked.status).toBe(429);
+    expect(Number(blocked.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(Number(blocked.headers.get("retry-after"))).toBeLessThanOrEqual(600);
+    expect(blocked.headers.get("x-leave-session")).toBeNull();
+    expect(blocked.headers.get("set-cookie")).toBeNull();
+    expect((await db.prisma.hospitalRecord.findUniqueOrThrow({ where })).expiresAt).toEqual(
+      saved.expiresAt,
+    );
+    await db.prisma.hospitalRecord.update({ where, data: { expiresAt: new Date(0) } });
+    const recovered = await submit(corpId, credential.password);
+    expect(recovered.status).toBe(200);
+    expect(recovered.headers.get("x-leave-session")).toBeTruthy();
+    expect(await recovered.json()).toMatchObject({
+      doctorId: credential.doctorId,
+      mustChange: true,
+    });
+  });
+  it("binds Leave and Duty to a verified account, changes temporary passwords and revokes old sessions", async () => {
+    const corpId = "FORMAL-01",
+      name = "Example Doctor";
+    await seedHospitalDoctors(
+      db.prisma,
+      spaceId,
+      [
+        { corpId, name },
+        { corpId: "FORMAL-02", name },
+      ],
+      secret,
+    );
+    const first = await activate(corpId);
+    await ok("apply", { spaceId, operationId: randomUUID(), entry }, "", first);
+    const duty = {
+      spaceId,
+      corpId,
+      confirmedName: name,
+      date: "2030-07-03",
+      kind: "no_call",
+      operationId: randomUUID(),
+    };
+    const saved = await ok<HospitalResult<"submitDuty">>("submitDuty", duty, "", first);
+    const supplement = () => ok<HospitalResult<"supplement">>("supplement", { month: "2030-07" });
+    expect((await supplement()).duty.requests).toEqual([
+      { corpId, date: duty.date, kind: duty.kind },
+    ]);
+    expect(saved).not.toHaveProperty("withdrawalToken");
+    await ok("logout", { spaceId }, "", first);
+    expect((await call("doctorDuties", { spaceId }, "", first)).status).toBe(401);
+    const fresh = await login(corpId, password, false);
+    expect(await ok("submitDuty", duty, "", fresh)).toEqual(saved);
+    expect(await ok("mine", { spaceId }, "", fresh)).toMatchObject({
+      doctor: { corpId },
+      requests: [{ versions: [{ notes: entry.notes }] }],
+    });
+    expect(await ok("doctorDuties", { spaceId }, "", fresh)).toEqual({ requests: [saved.request] });
+    const second = await activate("FORMAL-02");
+    expect(await ok("doctorDuties", { spaceId }, "", second)).toEqual({ requests: [] });
+    expect(await ok("mine", { spaceId }, "", second)).toMatchObject({ requests: [] });
+    expect((await call("submitDuty", duty, "", second)).status).toBe(403);
+    const withdraw = { spaceId, id: saved.request.id };
+    expect((await call("withdrawDuty", withdraw, "", second)).status).toBe(404);
+    await ok("withdrawDuty", withdraw, "", fresh);
+    expect((await supplement()).duty.requests).toEqual([]);
+    expect(await ok("doctorDuties", { spaceId }, "", fresh)).toEqual({ requests: [] });
+    expect(await ok("submitDuty", duty, "", fresh)).toMatchObject({ withdrawn: true });
+    await reset(corpId);
+    expect((await call("mine", { spaceId }, "", fresh)).status).toBe(401);
+    expect((await call("doctorDuties", { spaceId }, "", fresh)).status).toBe(401);
+    const attempt = () => call("doctorLogin", { spaceId, corpId, password }, "");
+    for (let i = 0; i < 5; i++) expect((await attempt()).status).toBe(401);
+    expect((await attempt()).status).toBe(429);
+  }, 30000);
 });

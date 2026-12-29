@@ -27,6 +27,10 @@ import {
   personalCliAccessCheck,
 } from "../../../cli-models/personal-access.js";
 import { cliModelRuntime } from "../../../cli-models/runtime.js";
+import {
+  contactScenarios,
+  contactToolFixture,
+} from "../../../contact-list/contact-connector.test-support.js";
 import { hostCredentialSource, resolveDeploymentModel } from "../../../models/deployment-model.js";
 import { knownModelImageInput, modelAcceptsImageInput } from "../../../models/model-vision.js";
 import { listPiCatalog } from "../../../runtime/pi/models/pi-models.js";
@@ -344,6 +348,70 @@ describe.skipIf(process.platform === "win32")("Claude Code CLI provider", () => 
     await run(hello);
     expect(cli.read().cwd).toBe(first);
     expect(cli.read().cwdEntries).toEqual([]);
+  });
+
+  it.each(contactScenarios)("preserves the MCP contact result: %s", async (mode) => {
+    const { tools, tool, ask, execute, expected, args, prompts } = await contactToolFixture(mode);
+    const offered = [tool, ...tools.filter((t) => t !== tool)].map((t) => ({
+      name: t.name,
+      description: t.description,
+      parameters: t.inputSchema,
+    }));
+    const first = fakeClaude(mode === "archived" ? "tool-archived" : "tool-first");
+    const context: Context = { ...hello, tools: offered };
+    const reply = (await run(context)).message;
+    expect(first.read().tools.tools).toEqual(
+      offered.map((t) => ({ name: t.name, description: t.description, inputSchema: t.parameters })),
+    );
+    const calls = reply.content.filter((c) => c.type === "toolCall");
+    expect(calls).toHaveLength(1);
+    const call = calls[0]!;
+    expect(call.name).toBe(tool.name);
+    expect(call.arguments).toEqual(args);
+    const data = await execute(call.name, call.arguments);
+    expect(data).toEqual(expected);
+    expect(ask).toHaveBeenCalledTimes(prompts);
+    const second = fakeClaude("reply");
+    const { message } = await run({
+      ...context,
+      messages: [
+        ...context.messages,
+        reply,
+        {
+          role: "toolResult",
+          toolCallId: call.id,
+          toolName: call.name,
+          content: [{ type: "text", text: JSON.stringify(data) }],
+          isError: false,
+          timestamp: 3,
+        },
+      ],
+    });
+    expect(message.stopReason).toBe("stop");
+    const { frames } = second.read();
+    expect(frames).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          message: expect.objectContaining({
+            content: [
+              { type: "tool_use", id: call.id, name: `mcp__rakazo__${tool.name}`, input: args },
+            ],
+          }),
+        }),
+        expect.objectContaining({
+          message: expect.objectContaining({
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: call.id,
+                content: [{ type: "text", text: JSON.stringify(data) }],
+              },
+            ],
+          }),
+        }),
+      ]),
+    );
+    expect(JSON.stringify(frames)).not.toContain("mock-private-value");
   });
 
   it.each(["text", "image", "error image"] as const)(

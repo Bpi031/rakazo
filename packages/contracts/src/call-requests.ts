@@ -1,5 +1,6 @@
 import * as z from "zod";
-import { hospitalDoctorSchema } from "./hospital.js";
+import { doctorCorpId, doctorText } from "./doctor-fields.js";
+import type { HospitalDoctor, LeaveRequest } from "./hospital.js";
 
 export const callRequestMonth = z.string().regex(/^(19|20|21)\d{2}-(0[1-9]|1[0-2])$/);
 export const callRequestDate = z
@@ -21,12 +22,29 @@ export type CallRequestKind = z.infer<typeof callRequestKind>;
 
 export const callRequestInput = z.strictObject({
   operationId: z.uuid(),
-  corpId: hospitalDoctorSchema.shape.corpId,
-  confirmedName: hospitalDoctorSchema.shape.name,
+  corpId: doctorCorpId,
+  confirmedName: doctorText.min(1),
   date: callRequestDate,
   kind: callRequestKind,
 });
 export type CallRequestInput = z.infer<typeof callRequestInput>;
+
+export const callRequestGuestInput = z.strictObject({
+  corpId: doctorCorpId,
+  email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
+  confirmedName: doctorText.min(1),
+});
+export type CallRequestGuestView = {
+  state: "registered" | "unverified";
+  corpId: string;
+  name: string;
+};
+export type GuestLeaveView = {
+  firstStart?: string;
+  doctor: Pick<HospitalDoctor, "id" | "name" | "corpId" | "active" | "verified">;
+  requests: LeaveRequest[];
+  updatedByManager?: { id: string; submittedAt: string }[];
+};
 
 export const callRequestRemovalInput = z.strictObject({
   expectedName: z.string().max(4096),
@@ -95,7 +113,7 @@ export interface CallRequestPublicRow {
 }
 
 export interface CallRequestDoctorView {
-  state: "registered" | "unverified" | "inactive" | "missing";
+  state: "registered" | "unverified" | "inactive" | "missing" | "personal" | "conflict";
   name?: string;
 }
 

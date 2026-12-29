@@ -426,6 +426,39 @@ describe("deleteArtifactFamily", () => {
 });
 
 describe("configured artifact upload limit", () => {
+  it("binds workbook access to the new version in its transaction, never to a retry", async () => {
+    const input = {
+      botId: "bot-1",
+      name: "ward.xlsx",
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      contentBase64: "aGk=",
+      clientNonce: "upload-1",
+      shareWorkbookWithBot: false,
+    };
+    const row = { ...input, id: "file", groupId: null, createdAt: new Date() };
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      artifact: {
+        findFirst: vi.fn().mockResolvedValue(null),
+        create: vi.fn().mockResolvedValue(row),
+      },
+    };
+    const recordWorkbookAccess = vi.fn().mockResolvedValue(undefined);
+    const deps = {
+      prisma: {
+        artifact: { findFirst: vi.fn().mockResolvedValueOnce(null).mockResolvedValue(row) },
+        thread: { findFirst: vi.fn().mockResolvedValue(null) },
+        $transaction: vi.fn(async (fn: (t: unknown) => Promise<unknown>) => fn(tx)),
+      } as unknown as PrismaClient,
+      artifacts: { put: vi.fn().mockResolvedValue({ id: "store-1" }) } as unknown as ArtifactStore,
+      recordWorkbookAccess,
+    };
+    await createOwnedArtifact(deps, actor, input);
+    expect(recordWorkbookAccess).toHaveBeenCalledWith(tx, row, false);
+    await createOwnedArtifact(deps, actor, { ...input, shareWorkbookWithBot: true });
+    expect(recordWorkbookAccess).toHaveBeenCalledOnce();
+  });
+
   it("normalizes uploads before validation/storage", async () => {
     const reachedStorage = new Error("reached storage");
     const put = vi.fn().mockRejectedValue(reachedStorage);

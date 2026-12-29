@@ -10,6 +10,11 @@
       "development": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./contact-workbook": {
+      "types": "./src/contact-list/contact-workbook.ts",
+      "development": "./src/contact-list/contact-workbook.ts",
+      "default": "./src/contact-list/contact-workbook.ts"
+    },
     "./user-error": {
       "types": "./src/primitives/user-error.ts",
       "development": "./src/primitives/user-error.ts",

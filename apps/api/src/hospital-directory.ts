@@ -1,19 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { managerRole, memberScope, TeamMembershipError } from "@rakazo/adapters";
-import type { Actor, HospitalAction, HospitalDoctor, MonthlyDoctor } from "@rakazo/contracts";
+import type { Actor, HospitalAction, HospitalDoctor } from "@rakazo/contracts";
 import { hospitalActions, hospitalPositionSenior } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
+import { missingForMonth } from "./contact-list/absence.js";
+import { repeatFrom } from "./contact-list/monthly.js";
+import { passwordReviewKeys, revokeDoctorAccount } from "./doctor-account.js";
 import { plannedLeave } from "./hospital-planned.js";
 import type { HospitalState, HospitalStore } from "./hospital-store.js";
-import { HospitalError } from "./hospital-store.js";
+import { doctorsForMonth, HospitalError } from "./hospital-store.js";
 
-export const defaultMonth: MonthlyDoctor = {
-  team: "",
-  priority: "",
-  eligibleCall: "",
-  participation: "In",
-};
 export function guard(
   ok: unknown,
   message = "Access denied",
@@ -52,20 +49,21 @@ function evidence(left: HospitalDoctor, right: HospitalDoctor) {
   );
 }
 export function duplicatePairs(state: HospitalState) {
-  const doctors = state.doctors.filter((d) => d.active);
   const distinct = new Set(state.separate);
   const lookup = new Map<string, HospitalDoctor[]>();
   const result: [string, string][] = [];
-  for (const d of doctors) {
-    const keys = matchKeys(d);
+  for (const d of state.doctors) {
+    // A retired claim still blocks registration by Corp ID. Names alone only matter for active profiles.
+    const keys = d.active ? matchKeys(d) : [`code:${d.corpId}`];
     const seen = new Set<string>();
     for (const key of keys) {
       const group = lookup.get(key) ?? [];
       for (const other of group) {
         if (
           !seen.has(other.id) &&
-          !distinct.has(evidence(d, other)) &&
-          !(d.corpId !== other.corpId && distinct.has(pair(d.id, other.id)))
+          (d.active || other.active) &&
+          (d.corpId === other.corpId ||
+            (!distinct.has(evidence(d, other)) && !distinct.has(pair(d.id, other.id))))
         )
           result.push([other.id, d.id]);
         seen.add(other.id);
@@ -83,10 +81,11 @@ export async function accessFor(store: HospitalStore, state: HospitalState, acto
     const role = state.roles[actor.userId];
     return {
       admin,
+      canManageDirectory: admin || role === "manager",
       canEdit: admin || role === "maintainer" || role === "manager",
       canReview: admin || role === "approver" || role === "manager",
       canProxy: admin || role === "approver" || role === "manager" || role === "secretary",
-      canSchedule: admin || role === "roster",
+      canSchedule: admin || role === "roster" || role === "manager",
       canPublish: admin || role === "secretary",
       canDownload: admin || role === "roster",
     };
@@ -110,6 +109,9 @@ export async function directoryAction(
   if (action === "directory") {
     guard(canSchedule || canEdit);
     const { month } = hospitalActions.directory.parse(input);
+    const doctors = doctorsForMonth(state, month);
+    const visible = canEdit ? doctors : doctors.filter((d) => d.verified && d.active);
+    const visibleIds = new Set(visible.map((d) => d.id));
     const members = admin
       ? await store.tx.spaceMember.findMany({
           where: { spaceId },
@@ -122,18 +124,29 @@ export async function directoryAction(
     return {
       spaceId,
       revision: state.revision,
-      doctors: canEdit
-        ? state.doctors
-        : state.doctors.filter((d) => d.verified && d.active).map((d) => ({ ...d, email: "" })),
+      ...(state.pastGuests && {
+        archivedDoctorIds: state.pastGuests
+          .filter((p) => visibleIds.has(p.doctor.id))
+          .map((p) => p.doctor.id),
+      }),
+      doctors: canEdit ? doctors : visible.map((d) => ({ ...d, email: "" })),
       plannedLeave: Object.fromEntries(
-        state.doctors
+        doctors
           .filter((d) => d.verified && d.active)
           .map((d) => [d.id, plannedLeave(state, d.id, month)]),
       ),
-      monthly: state.months[month] ?? {},
+      monthly: Object.fromEntries(
+        Object.entries(state.months[month] ?? {}).filter(([id]) => visibleIds.has(id)),
+      ),
       duplicates: canEdit ? duplicatePairs(state) : [],
       canEdit,
       canSchedule,
+      canManageDirectory: rights.canManageDirectory,
+      passwordReviewKeys: rights.canManageDirectory
+        ? await passwordReviewKeys(store, state.doctors)
+        : undefined,
+      missingDoctors: rights.canManageDirectory ? await missingForMonth(store, state, month) : [],
+      repeatFrom: rights.canManageDirectory ? await repeatFrom(store, state, month) : undefined,
       members: members
         .filter((m) => !managerRole(m.member.role))
         .map((m) => ({
@@ -157,7 +170,8 @@ export async function directoryAction(
   }
   if (action === "saveMonth") {
     guard(canSchedule);
-    const { revision, month, doctorId, fields, base } = hospitalActions.saveMonth.parse(input);
+    const { revision, month, doctorId, fields, base, explicitParticipation } =
+      hospitalActions.saveMonth.parse(input);
     const before = state.months[month]?.[doctorId] ?? null;
     if (base === undefined) checkRevision(state, revision);
     else
@@ -166,10 +180,18 @@ export async function directoryAction(
         "This monthly roster changed. Refresh to compare your edits.",
         409,
       );
+    const doctor = state.doctors.find((d) => d.id === doctorId);
+    guard(doctor?.verified && doctor.active, "Choose a verified doctor", 400);
     guard(
-      state.doctors.some((d) => d.id === doctorId && d.verified && d.active),
-      "Choose a verified doctor",
-      400,
+      doctorsForMonth(state, month).some((d) => d.id === doctorId),
+      "This registration is not available for the selected month. Refresh the directory.",
+      409,
+    );
+    // Older tabs send a default In even when the manager only edited Team.
+    guard(
+      before?.participation || fields.participation !== "In" || explicitParticipation,
+      "Refresh this page before confirming monthly participation.",
+      409,
     );
     state.months[month] ??= {};
     state.months[month][doctorId] = fields;
@@ -194,6 +216,8 @@ export async function directoryAction(
     const { doctor, revision, base } = hospitalActions.saveDoctor.parse(input);
     const existing = state.doctors.find((d) => d.id === doctor.id);
     guard(!doctor.id || existing, "Unknown doctor", 404);
+    if (doctor.rotating === undefined && existing?.rotating) doctor.rotating = true;
+    guard(rights.canManageDirectory || !!existing?.rotating === !!doctor.rotating);
     if (!base) checkRevision(state, revision);
     else
       guard(
@@ -219,8 +243,15 @@ export async function directoryAction(
     );
     const before = existing ? { ...existing } : null;
     if (existing) {
-      if (existing.email !== doctor.email || existing.corpId !== doctor.corpId || !doctor.active)
+      if (
+        existing.email !== doctor.email ||
+        existing.corpId !== doctor.corpId ||
+        !doctor.active ||
+        !!existing.rotating !== !!doctor.rotating
+      ) {
         delete state.bindings[doctor.id];
+        await revokeDoctorAccount(store, doctor.id);
+      }
       Object.assign(existing, doctor);
     } else {
       doctor.id = randomUUID();
@@ -232,10 +263,21 @@ export async function directoryAction(
     const { keep, other, merge, revision } = hospitalActions.resolve.parse(input);
     checkRevision(state, revision);
     const target = state.doctors.find((d) => d.id === keep && d.active);
-    const source = state.doctors.find((d) => d.id === other && d.active);
-    guard(target && source && target !== source, "Choose two different active records", 400);
+    const source = state.doctors.find((d) => d.id === other);
+    guard(target && source && target !== source, "Choose an active profile to keep", 400);
+    guard(
+      source.active ||
+        (merge && !source.verified && target.verified && source.corpId === target.corpId),
+      "Only an unverified inactive claim with the same Corp ID can be merged.",
+      409,
+    );
     detail = JSON.stringify({ merge, keep, other });
     if (!merge) {
+      guard(
+        target.corpId !== source.corpId,
+        "Correct the duplicate Corp ID before marking these as different people.",
+        409,
+      );
       const signature = evidence(target, source);
       const prefix = pair(keep, other);
       state.separate = state.separate.filter((s) => s !== prefix && !s.startsWith(`${prefix}:`));
@@ -267,7 +309,11 @@ export async function directoryAction(
       target.aliases = [...new Set([...target.aliases, source.name, ...source.aliases])].filter(
         (n) => n !== target.name,
       );
-      if (!target.email) target.email = source.email;
+      if (!target.email && source.email) {
+        await revokeDoctorAccount(store, target.id);
+        target.email = source.email;
+      }
+      await revokeDoctorAccount(store, other);
       delete state.bindings[other];
       for (const request of state.requests) if (request.doctorId === other) request.doctorId = keep;
       state.doctors = state.doctors.filter((d) => d.id !== other);

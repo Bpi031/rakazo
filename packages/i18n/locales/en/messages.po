@@ -17,6 +17,10 @@ msgstr ""
 msgid " (unread)"
 msgstr " (unread)"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid ". Current approval stays in effect until the change is approved."
+msgstr ". Current approval stays in effect until the change is approved."
+
 #. placeholder {0}: servers.length
 #: apps/web/src/pages/plugins/manage-view.tsx
 msgid "{0, plural, one {# connector} other {# connectors}}"
@@ -41,6 +45,10 @@ msgstr "{0, plural, one {# free month} other {# free months}}"
 #: apps/mobile/components/media/image-attachment-deck.tsx
 msgid "{0, plural, one {# image} other {# images}}"
 msgstr "{0, plural, one {# image} other {# images}}"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "{0, plural, one {# more warning} other {# more warnings}}"
+msgstr "{0, plural, one {# more warning} other {# more warnings}}"
 
 #. placeholder {0}: skills.length - shownSkills.length
 #: apps/web/src/components/integrations/plugin-marketplace.tsx
@@ -79,6 +87,18 @@ msgstr "{0, plural, one {Show all # picture} other {Show all # pictures}}"
 msgid "{0, plural, one {The code expires in about # minute.} other {The code expires in about # minutes.}}"
 msgstr "{0, plural, one {The code expires in about # minute.} other {The code expires in about # minutes.}}"
 
+#: apps/web/src/components/messages/ContactQuestion.tsx
+msgid "{0} · Header row {1} · {2} rows"
+msgstr "{0} · Header row {1} · {2} rows"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "{0} ({1})"
+msgstr "{0} ({1})"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "{0} ({1}) / {month}"
+msgstr "{0} ({1}) / {month}"
+
 #. placeholder {0}: bot.name
 #: apps/web/src/pages/settings/UsageSettingsPanel.tsx
 msgid "{0} (deleted)"
@@ -94,6 +114,10 @@ msgstr "{0} (max {ATTACHMENT_MAX_COUNT} attachments)"
 #: apps/web/src/pages/shell/composer/use-composer-actions.ts
 msgid "{0} (over {1})"
 msgstr "{0} (over {1})"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "{0} changed from AM to full day for this multi-day request."
+msgstr "{0} changed from AM to full day for this multi-day request."
 
 #. placeholder {0}: block.name
 #: apps/web/src/pages/shell/chat/message-cards.tsx
@@ -329,6 +353,38 @@ msgstr "{count} files"
 #: apps/mobile/app/invite.tsx
 msgid "{count} free months earned"
 msgstr "{count} free months earned"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "{count} of {total} rows need review"
+msgstr "{count} of {total} rows need review"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "{days, plural, one {# calendar day} other {# calendar days}}"
+msgstr "{days, plural, one {# calendar day} other {# calendar days}}"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "{days, plural, one {# day excluding configured holidays} other {# days excluding configured holidays}}"
+msgstr "{days, plural, one {# day excluding configured holidays} other {# days excluding configured holidays}}"
+
+#: apps/web/src/pages/hospital/leave/RequestFacts.tsx
+msgid "{days, plural, one {# day} other {# days}}"
+msgstr "{days, plural, one {# day} other {# days}}"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "{duplicatesCount} groups to review"
+msgstr "{duplicatesCount} groups to review"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "{when}: leave limit for {group} is {limit}."
+msgstr "{when}: leave limit for {group} is {limit}."
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "{when}: overlaps another request."
+msgstr "{when}: overlaps another request."
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "{when}: overlaps approved leave."
+msgstr "{when}: overlaps approved leave."
 
 #. js-lingui-explicit-id
 #: packages/i18n/src/billing.ts
@@ -916,6 +972,10 @@ msgstr "1 connector"
 msgid "1 free month earned"
 msgstr "1 free month earned"
 
+#: apps/web/src/pages/CallRequests.tsx
+msgid "1 group to review"
+msgstr "1 group to review"
+
 #: apps/mobile/lib/inbox/inbox-swipe.ts
 #: apps/web/src/pages/shell/chat/bot-context-menu.tsx
 msgid "1 hour"
@@ -967,6 +1027,10 @@ msgstr "A model approves routine actions and asks you about the rest."
 #: apps/web/src/pages/shell/host-computer-prompt.tsx
 msgid "A sandbox limits access to your computer for added security. Using {hostLabel} lets bots work with your local files and tools."
 msgstr "A sandbox limits access to your computer for added security. Using {hostLabel} lets bots work with your local files and tools."
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "A selected column contains a formula. Paste its values in Excel first."
+msgstr "A selected column contains a formula. Paste its values in Excel first."
 
 #: apps/mobile/lib/bots/bot-template-copy.ts
 #: apps/web/src/components/bot-templates/bot-template-copy.ts
@@ -1040,6 +1104,10 @@ msgstr "Account menu for {name}"
 msgid "Accounts"
 msgstr "Accounts"
 
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Action for {corpId}"
+msgstr "Action for {corpId}"
+
 #. placeholder {0}: bot.name
 #. placeholder {0}: page.title
 #. placeholder {0}: section.name
@@ -1096,6 +1164,10 @@ msgstr "Activity log"
 msgid "Add"
 msgstr "Add"
 
+#: apps/web/src/pages/hospital/leave/LeaveReasonsField.tsx
+msgid "Add “{value}”"
+msgstr "Add “{value}”"
+
 #. placeholder {0}: bot.name
 #: apps/web/src/pages/space/GroupPanel.tsx
 msgid "Add {0} to the group"
@@ -1108,6 +1180,10 @@ msgstr "Add {label}"
 #: apps/web/src/components/integrations/plugin-marketplace.tsx
 msgid "Add {name}"
 msgstr "Add {name}"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Add {name} ({corpId})"
+msgstr "Add {name} ({corpId})"
 
 #: apps/web/src/lib/routines/routine-draft.ts
 msgid "Add a command to run"
@@ -1157,6 +1233,10 @@ msgstr "Add a voice provider in Voice settings."
 msgid "Add a voice provider key and pick a voice in Voice settings."
 msgstr "Add a voice provider key and pick a voice in Voice settings."
 
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Add alias"
+msgstr "Add alias"
+
 #: apps/mobile/lib/models/model-settings.ts
 msgid "Add an AI model to keep chatting"
 msgstr "Add an AI model to keep chatting"
@@ -1193,6 +1273,11 @@ msgstr "Add credits"
 #: apps/web/src/pages/plugins/add-menu.tsx
 msgid "Add custom"
 msgstr "Add custom"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Add doctor"
+msgstr "Add doctor"
 
 #: apps/mobile/app/routine.tsx
 msgid "Add email trigger"
@@ -1327,6 +1412,14 @@ msgstr "Added: {name}"
 msgid "Adding…"
 msgstr "Adding…"
 
+#: apps/web/src/pages/hospital/leave/LeaveReasonsField.tsx
+msgid "Additional reasons"
+msgstr "Additional reasons"
+
+#: apps/web/src/pages/hospital/leave/RequestFacts.tsx
+msgid "Additional reasons changed"
+msgstr "Additional reasons changed"
+
 #: apps/mobile/components/vault/vault-item-editor.tsx
 #: apps/mobile/components/vault/vault-item-sheet.tsx
 #: apps/web/src/components/vault/VaultItemDetail.tsx
@@ -1388,6 +1481,15 @@ msgstr "AI data sharing"
 #: apps/mobile/app/(settings)/ai-data-sharing.tsx
 msgid "AI models"
 msgstr "AI models"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Alias"
+msgstr "Alias"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Aliases (comma separated)"
+msgstr "Aliases (comma separated)"
 
 #: apps/mobile/app/(settings)/integrations.tsx
 #: apps/mobile/app/(settings)/vault.tsx
@@ -1494,6 +1596,10 @@ msgstr "Allow Rakazo to use Speech Recognition and the microphone in System Sett
 msgid "Allow speech recognition in Settings, or connect a voice provider that transcribes."
 msgstr "Allow speech recognition in Settings, or connect a voice provider that transcribes."
 
+#: apps/web/src/pages/shell/composer/composer-parts.tsx
+msgid "Allow the bot to read this entire workbook"
+msgstr "Allow the bot to read this entire workbook"
+
 #: apps/web/src/components/models/ProviderSettingsForm.tsx
 msgid "Allow writing"
 msgstr "Allow writing"
@@ -1572,6 +1678,20 @@ msgstr "Always ask"
 msgid "Always open {site}"
 msgstr "Always open {site}"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "AM"
+msgstr "AM"
+
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+msgid "Amend"
+msgstr "Amend"
+
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Amend leave"
+msgstr "Amend leave"
+
 #: apps/mobile/app/(settings)/spending-limit.tsx
 #: apps/web/src/components/billing/SpendingLimitSettings.tsx
 msgid "Amount"
@@ -1620,6 +1740,10 @@ msgstr "Another assistant"
 msgid "Another bot"
 msgstr "Another bot"
 
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "another workspace"
+msgstr "another workspace"
+
 #: apps/mobile/components/calls/IncomingCall.tsx
 #: apps/mobile/lib/calls/incoming-calls.ts
 msgid "Answer"
@@ -1658,6 +1782,10 @@ msgstr "Anthropic API"
 #: apps/web/src/pages/model-settings/compatible-model-fields.tsx
 msgid "Anthropic Messages"
 msgstr "Anthropic Messages"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Any existing password will stop working. The new password will be shown once."
+msgstr "Any existing password will stop working. The new password will be shown once."
 
 #: apps/web/src/pages/auth/Paywall.tsx
 msgid "Any model, with your own key"
@@ -1757,6 +1885,11 @@ msgstr "Applies on its next start."
 msgid "Apply"
 msgstr "Apply"
 
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Apply for leave"
+msgstr "Apply for leave"
+
 #: apps/mobile/lib/cards/ask-action-label.ts
 #: apps/web/src/components/messages/AskCard.tsx
 msgid "Apply now"
@@ -1784,6 +1917,14 @@ msgstr "Approvals"
 msgid "Approve"
 msgstr "Approve"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Approve cancellation"
+msgstr "Approve cancellation"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Approve despite warnings"
+msgstr "Approve despite warnings"
+
 #: packages/i18n/src/routine-approval.ts
 msgid "Approve once"
 msgstr "Approve once"
@@ -1798,11 +1939,28 @@ msgstr "Approve or deny it on screen."
 msgid "Approve this server to let your agent use its tools."
 msgstr "Approve this server to let your agent use its tools."
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "approved"
+msgstr "approved"
+
 #: apps/mobile/components/cards/OutgoingDraftCard.tsx
 #: apps/web/src/components/messages/OutgoingDraftCard.tsx
 #: apps/web/src/pages/plugins/PluginSubmissionsPanel.tsx
 msgid "Approved"
 msgstr "Approved"
+
+#. placeholder {0}: exported.leave
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Approved leave records without an active, verified contact: {0}. Check Leave Management before scheduling."
+msgstr "Approved leave records without an active, verified contact: {0}. Check Leave Management before scheduling."
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "Approved leave would span a major holiday: {dates}."
+msgstr "Approved leave would span a major holiday: {dates}."
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "Approved weekend leave loses its full Friday or Monday: {dates}."
+msgstr "Approved weekend leave loses its full Friday or Monday: {dates}."
 
 #: apps/web/src/pages/plugins/PluginSubmissionsPanel.tsx
 msgid "Approving…"
@@ -1832,6 +1990,10 @@ msgstr "archived"
 #: apps/web/src/pages/shell/sidebar/archived-chats.tsx
 msgid "Archived"
 msgstr "Archived"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Archived Guest"
+msgstr "Archived Guest"
 
 #: apps/web/src/pages/integrations/McpServerForm.tsx
 msgid "Arguments"
@@ -1870,9 +2032,21 @@ msgstr "Ask first"
 msgid "Ask the bot questions"
 msgstr "Ask the bot questions"
 
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Ask the Doctor Contact List maintainer to review."
+msgstr "Ask the Doctor Contact List maintainer to review."
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Ask the Doctor Contact List maintainer to verify this doctor's identity and active status."
+msgstr "Ask the Doctor Contact List maintainer to verify this doctor's identity and active status."
+
 #: apps/mobile/app/routines.tsx
 msgid "Ask this Bot in chat to set up a routine."
 msgstr "Ask this Bot in chat to set up a routine."
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Ask your manager to resolve the duplicate Corp ID in Doctor Contact List."
+msgstr "Ask your manager to resolve the duplicate Corp ID in Doctor Contact List."
 
 #: apps/mobile/components/settings/approval-settings-rows.tsx
 #: apps/web/src/components/settings/ApprovalRulesSettings.tsx
@@ -1910,6 +2084,10 @@ msgstr "Attach as file"
 #: apps/web/src/pages/shell/composer/composer.tsx
 msgid "Attach file"
 msgstr "Attach file"
+
+#: apps/web/src/pages/shell/composer/composer.tsx
+msgid "Attach files to bot"
+msgstr "Attach files to bot"
 
 #: apps/mobile/components/composer/composer-reply-preview.tsx
 #: apps/mobile/components/thread/reply-line.tsx
@@ -1994,6 +2172,11 @@ msgstr "Available to shell commands as {commandVariable}"
 msgid "Avatar Studio"
 msgstr "Avatar Studio"
 
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Awaiting manager verification. Sign in again once approved."
+msgstr "Awaiting manager verification. Sign in again once approved."
+
 #: apps/mobile/app/(settings)/_layout.tsx
 #: apps/mobile/app/new-group.tsx
 #: apps/mobile/app/sign-in.tsx
@@ -2021,9 +2204,17 @@ msgstr "Avatar Studio"
 msgid "Back"
 msgstr "Back"
 
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Back on the list ({0}). Clear previous absence flags."
+msgstr "Back on the list ({0}). Clear previous absence flags."
+
 #: apps/web/src/pages/shell/keyboard-shortcuts-dialog.tsx
 msgid "Back or forward"
 msgstr "Back or forward"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Back to Agents"
+msgstr "Back to Agents"
 
 #: apps/web/src/components/pages/PageNotice.tsx
 msgid "Back to chat"
@@ -2047,6 +2238,14 @@ msgstr "Back to latest"
 #: apps/web/src/pages/shell/meetings/meetings-dialog.tsx
 msgid "Back to meetings"
 msgstr "Back to meetings"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Back to requests"
+msgstr "Back to requests"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Back to review"
+msgstr "Back to review"
 
 #: apps/mobile/app/sign-in.tsx
 #: apps/web/src/pages/auth/Auth.tsx
@@ -2110,10 +2309,36 @@ msgstr "Billing address"
 msgid "Billing period"
 msgstr "Billing period"
 
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Blank cells and unlisted doctors stay unchanged."
+msgstr "Blank cells and unlisted doctors stay unchanged."
+
+#. placeholder {0}: review.doctors.length
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Blank participation ({0}). This CSV will count the following doctors as In without changing the contact list."
+msgstr "Blank participation ({0}). This CSV will count the following doctors as In without changing the contact list."
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Blank Rotate Out cells mean In."
+msgstr "Blank Rotate Out cells mean In."
+
 #. js-lingui-explicit-id
 #: packages/i18n/src/vault.ts
 msgid "Block"
 msgstr "Block"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Blank cells and unlisted doctors stay unchanged."
+msgstr "Blank cells and unlisted doctors stay unchanged."
+
+#. placeholder {0}: review.doctors.length
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Blank participation ({0}). This CSV will count the following doctors as In without changing the contact list."
+msgstr "Blank participation ({0}). This CSV will count the following doctors as In without changing the contact list."
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Blank Rotate Out cells mean In."
+msgstr "Blank Rotate Out cells mean In."
 
 #: apps/mobile/components/integrations/tool-permissions.tsx
 #: apps/web/src/components/settings/ApprovalRulesSettings.tsx
@@ -2478,6 +2703,74 @@ msgstr "Can't read images"
 msgid "Cancel"
 msgstr "Cancel"
 
+#: apps/web/src/pages/hospital/leave/RequestFacts.tsx
+msgid "Cancel leave"
+msgstr "Cancel leave"
+
+#: apps/web/src/components/messages/ContactQuestion.tsx
+msgid "Change columns"
+msgstr "Change columns"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Changing email revokes access and replaces any personal password."
+msgstr "Changing email revokes access and replaces any personal password."
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Changing the email ends active sessions and invalidates the current password. A manager must issue a new one."
+msgstr "Changing the email ends active sessions and invalidates the current password. A manager must issue a new one."
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Check"
+msgstr "Check"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Check Excel"
+msgstr "Check Excel"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Check for duplicate columns or repeated headers."
+msgstr "Check for duplicate columns or repeated headers."
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Check the Corp ID, date and category."
+msgstr "Check the Corp ID, date and category."
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Check the Corp ID."
+msgstr "Check the Corp ID."
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Check the header row. Use a single row of column names above the doctors."
+msgstr "Check the header row. Use a single row of column names above the doctors."
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Check the profile value before confirming."
+msgstr "Check the profile value before confirming."
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Check the roster value before confirming."
+msgstr "Check the roster value before confirming."
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Check the suggested columns for {unresolved}."
+msgstr "Check the suggested columns for {unresolved}."
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Check the values and format in the selected columns."
+msgstr "Check the values and format in the selected columns."
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Check your email before continuing. Only a manager can correct it later."
+msgstr "Check your email before continuing. Only a manager can correct it later."
+
+#: apps/web/src/components/messages/ContactQuestion.tsx
+msgid "Checking contact list…"
+msgstr "Checking contact list…"
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Checking doctor…"
+msgstr "Checking doctor…"
+
 #. js-lingui-explicit-id
 #: apps/web/src/lib/checkpoint-i18n.ts
 msgid "checkpoint.cancel"
@@ -2743,6 +3036,10 @@ msgstr "Choose"
 msgid "Choose a bot shape, color, or upload an image"
 msgstr "Choose a bot shape, color, or upload an image"
 
+#: apps/web/src/pages/call-requests/DutyFields.tsx
+msgid "Choose a category"
+msgstr "Choose a category"
+
 #: apps/mobile/components/models/organization-model-settings.tsx
 msgid "Choose a connection"
 msgstr "Choose a connection"
@@ -2760,6 +3057,10 @@ msgstr "Choose a model"
 msgid "Choose a model that can see the screen"
 msgstr "Choose a model that can see the screen"
 
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Choose a name and a Corp ID column."
+msgstr "Choose a name and a Corp ID column."
+
 #: apps/web/src/pages/auth/Auth.tsx
 msgid "Choose a new password"
 msgstr "Choose a new password"
@@ -2773,10 +3074,18 @@ msgstr "Choose a plan"
 msgid "Choose a provider"
 msgstr "Choose a provider"
 
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Choose a readable .xlsx workbook up to 5 MB."
+msgstr "Choose a readable .xlsx workbook up to 5 MB."
+
 #: apps/mobile/lib/pages/page-review-comments.tsx
 #: apps/web/src/components/pages/PageReviewComments.tsx
 msgid "Choose a section"
 msgstr "Choose a section"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Choose a visible worksheet with a doctor list."
+msgstr "Choose a visible worksheet with a doctor list."
 
 #: apps/web/src/components/QuestionCard.tsx
 msgid "Choose an answer"
@@ -2785,6 +3094,10 @@ msgstr "Choose an answer"
 #: apps/web/src/pages/shell/bots/agent-import.tsx
 msgid "Choose backup"
 msgstr "Choose backup"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Choose column"
+msgstr "Choose column"
 
 #: apps/web/src/pages/shell/bots/agent-import.tsx
 #: apps/web/src/pages/shell/bots/avatar-studio-popover.tsx
@@ -2799,6 +3112,10 @@ msgstr "Choose folder"
 #: apps/web/src/components/billing/SubscriptionGate.tsx
 msgid "Choose how to use Rakazo"
 msgstr "Choose how to use Rakazo"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Choose which worksheet to import."
+msgstr "Choose which worksheet to import."
 
 #: apps/web/src/pages/shell/bots/agent-import.tsx
 msgid "Choose your {home} folder, or a backup of it."
@@ -2865,6 +3182,10 @@ msgstr "Clear conversation"
 msgid "Clear conversation?"
 msgstr "Clear conversation?"
 
+#: apps/web/src/pages/hospital/DoctorCombobox.tsx
+msgid "Clear doctor"
+msgstr "Clear doctor"
+
 #: apps/web/src/pages/space/ActivityList.tsx
 msgid "Clear filter {label}"
 msgstr "Clear filter {label}"
@@ -2876,6 +3197,10 @@ msgstr "Clear filters"
 #: apps/web/src/pages/shell/create-delete-dialogs.tsx
 msgid "Clearing…"
 msgstr "Clearing…"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Clipboard access failed. Reveal the password and copy it manually."
+msgstr "Clipboard access failed. Reveal the password and copy it manually."
 
 #: apps/mobile/app/new-group.tsx
 #: apps/mobile/app/page.tsx
@@ -2977,6 +3302,11 @@ msgstr "Close user settings"
 msgid "Close voice settings"
 msgstr "Close voice settings"
 
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Closing this window keeps your draft."
+msgstr "Closing this window keeps your draft."
+
 #: apps/web/src/components/models/ProviderSettingsForm.tsx
 msgid "Cloud"
 msgstr "Cloud"
@@ -2989,6 +3319,18 @@ msgstr "Cloud agent"
 #: apps/web/src/components/computers/CloudComputerSizes.tsx
 msgid "Cloud computers"
 msgstr "Cloud computers"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "CMS code"
+msgstr "CMS code"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "CMS code issues ({codeIssues})"
+msgstr "CMS code issues ({codeIssues})"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "CMS codes identify doctors by Corp ID."
+msgstr "CMS codes identify doctors by Corp ID."
 
 #: apps/mobile/app/sign-in.tsx
 #: apps/mobile/components/thread/ask-block.tsx
@@ -3080,6 +3422,10 @@ msgstr "Compact"
 msgid "Complete"
 msgstr "Complete"
 
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Complete list"
+msgstr "Complete list"
+
 #: apps/mobile/lib/personal-calendar/device-calendar.ts
 msgid "Complete reminder?"
 msgstr "Complete reminder?"
@@ -3161,6 +3507,30 @@ msgstr "Computers are available. Reload or open a bot to continue."
 msgid "Computers are off on this server."
 msgstr "Computers are off on this server."
 
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Confirm"
+msgstr "Confirm"
+
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Confirm and download"
+msgstr "Confirm and download"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Confirm approval"
+msgstr "Confirm approval"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Confirm changes ({count})"
+msgstr "Confirm changes ({count})"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Confirm columns"
+msgstr "Confirm columns"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Confirm decline"
+msgstr "Confirm decline"
+
 #: apps/web/src/pages/space/KnowledgeSection.tsx
 msgid "Confirm delete"
 msgstr "Confirm delete"
@@ -3169,6 +3539,14 @@ msgstr "Confirm delete"
 #: apps/web/src/components/account/ConfirmIdentityDialog.tsx
 msgid "Confirm it's you"
 msgstr "Confirm it's you"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Confirm list review"
+msgstr "Confirm list review"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Confirm merge"
+msgstr "Confirm merge"
 
 #: apps/mobile/app/(settings)/change-password.tsx
 #: apps/web/src/pages/auth/Auth.tsx
@@ -3179,6 +3557,14 @@ msgstr "Confirm password"
 #: apps/web/src/components/integrations/plugin-marketplace.tsx
 msgid "Confirm removal"
 msgstr "Confirm removal"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Confirm review"
+msgstr "Confirm review"
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Confirm your details"
+msgstr "Confirm your details"
 
 #: apps/mobile/app/(settings)/integrations.tsx
 #: apps/mobile/app/(settings)/messaging.tsx
@@ -3388,6 +3774,19 @@ msgstr "Connector"
 msgid "Contact"
 msgstr "Contact"
 
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Contact list check"
+msgstr "Contact list check"
+
+#: apps/web/src/pages/shell/composer/composer-parts.tsx
+#: apps/web/src/pages/shell/composer/composer.tsx
+msgid "Contact List only"
+msgstr "Contact List only"
+
+#: apps/web/src/components/messages/ContactQuestion.tsx
+msgid "Contact list saved"
+msgstr "Contact list saved"
+
 #: apps/mobile/app/(settings)/vault.tsx
 #: apps/web/src/components/vault/kinds.tsx
 msgid "Contacts"
@@ -3535,6 +3934,10 @@ msgstr "Copy code and open"
 msgid "Copy diagram source"
 msgstr "Copy diagram source"
 
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Copy guest link"
+msgstr "Copy guest link"
+
 #: apps/web/src/components/spaces/OrganizationMembersSettings.tsx
 #: apps/web/src/components/spaces/SpaceMembersSettings.tsx
 msgid "Copy invite link"
@@ -3557,6 +3960,14 @@ msgstr "Copy key"
 msgid "Copy link"
 msgstr "Copy link"
 
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Copy password"
+msgstr "Copy password"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Copy password for {corpId}"
+msgstr "Copy password for {corpId}"
+
 #: apps/web/src/pages/shell/bots/agent-import.tsx
 msgid "Copy prompt"
 msgstr "Copy prompt"
@@ -3573,6 +3984,21 @@ msgstr "Copy rows"
 #: apps/mobile/components/thread/routine-event-row.tsx
 msgid "Copy URL"
 msgstr "Copy URL"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+#: apps/web/src/pages/hospital/leave/DoctorLogin.tsx
+msgid "Corp ID"
+msgstr "Corp ID"
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Corp ID not found. Check the ID or register for manager verification."
+msgstr "Corp ID not found. Check the ID or register for manager verification."
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Correct Corp ID"
+msgstr "Correct Corp ID"
 
 #: apps/web/src/pages/settings/UsageSettingsPanel.tsx
 msgid "Cost"
@@ -3617,6 +4043,10 @@ msgstr "Could not archive bot"
 #: apps/mobile/lib/thread/send/thread-attachments.ts
 msgid "Could not attach files"
 msgstr "Could not attach files"
+
+#: apps/web/src/pages/shell/composer/use-composer-actions.ts
+msgid "Could not attach the complete set of files. Check the attachment limits."
+msgstr "Could not attach the complete set of files. Check the attachment limits."
 
 #: apps/mobile/components/cards/AppConnectCard.tsx
 #: apps/web/src/pages/shell/chat/message-cards.tsx
@@ -3674,6 +4104,10 @@ msgstr "Could not change who can view this page. Try again."
 msgid "Could not check teaching status. Refresh the view to continue."
 msgstr "Could not check teaching status. Refresh the view to continue."
 
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Could not check the doctor."
+msgstr "Could not check the doctor."
+
 #: apps/mobile/lib/bots/bot-lifecycle.ts
 #: apps/web/src/pages/shell/create-delete-dialogs.tsx
 msgid "Could not clear conversation"
@@ -3706,6 +4140,14 @@ msgstr "Could not complete OAuth"
 #: apps/web/src/components/DesktopUpdates.tsx
 msgid "Could not complete the update. Try again."
 msgstr "Could not complete the update. Try again."
+
+#: apps/web/src/components/messages/ContactQuestion.tsx
+msgid "Could not confirm the changes. Reload the review to check the latest list."
+msgstr "Could not confirm the changes. Reload the review to check the latest list."
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Could not confirm your details. Check your Corp ID and email or contact your manager."
+msgstr "Could not confirm your details. Check your Corp ID and email or contact your manager."
 
 #: apps/mobile/app/(settings)/plugin.tsx
 #: apps/mobile/app/(settings)/voice.tsx
@@ -3816,6 +4258,10 @@ msgstr "Could not create the webhook key"
 #: apps/web/src/pages/onboarding/Onboarding.tsx
 msgid "Could not create your bot"
 msgstr "Could not create your bot"
+
+#: apps/web/src/components/messages/ContactQuestion.tsx
+msgid "Could not decline. Try again."
+msgstr "Could not decline. Try again."
 
 #: apps/mobile/components/settings/account-deletion.tsx
 #: apps/mobile/lib/auth/api-auth.ts
@@ -4190,6 +4636,10 @@ msgstr "Could not load the desktop. This device cannot reach the screen URL."
 msgid "Could not load the log."
 msgstr "Could not load the log."
 
+#: apps/web/src/components/messages/ContactQuestion.tsx
+msgid "Could not load the review. If the list changed or the request expired, ask the bot for a new review."
+msgstr "Could not load the review. If the list changed or the request expired, ask the bot for a new review."
+
 #: apps/mobile/app/artifact.tsx
 #: apps/web/src/pages/space/Artifacts.tsx
 msgid "Could not load this artifact."
@@ -4334,6 +4784,10 @@ msgstr "Could not reach the server"
 msgid "Could not reach this model server"
 msgstr "Could not reach this model server"
 
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Could not read the list. Choose a single-sheet .xlsx file up to 5 MB with up to 1,000 rows. Use the Contact List template. Store Corp IDs as text and avoid formulas."
+msgstr "Could not read the list. Choose a single-sheet .xlsx file up to 5 MB with up to 1,000 rows. Use the Contact List template. Store Corp IDs as text and avoid formulas."
+
 #: apps/web/src/pages/shell/bots/agent-import-plan.tsx
 #: apps/web/src/pages/shell/bots/use-agent-import-source.ts
 msgid "Could not read these files"
@@ -4350,6 +4804,10 @@ msgstr "Could not refresh the board. {detail}"
 #: apps/web/src/pages/plugins/PluginSubmissionsPanel.tsx
 msgid "Could not reject plugin"
 msgstr "Could not reject plugin"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Could not reload Duty Requests. Retry before making another decision."
+msgstr "Could not reload Duty Requests. Retry before making another decision."
 
 #: apps/mobile/app/(settings)/computers.tsx
 #: apps/mobile/lib/account/user-devices.ts
@@ -4931,6 +5389,10 @@ msgstr "Create bot"
 msgid "Create group"
 msgstr "Create group"
 
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Create guest access"
+msgstr "Create guest access"
+
 #: apps/web/src/components/settings/ApiKeysSettings.tsx
 msgid "Create key"
 msgstr "Create key"
@@ -5020,6 +5482,10 @@ msgstr "Cron"
 msgid "Cron expression"
 msgstr "Cron expression"
 
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "CSV download started."
+msgstr "CSV download started."
+
 #: apps/mobile/app/(settings)/spending-limit.tsx
 #: apps/web/src/components/billing/SpendingLimitSettings.tsx
 msgid "Currency"
@@ -5039,6 +5505,10 @@ msgstr "Current password"
 #: apps/mobile/app/paywall.tsx
 msgid "Current plan"
 msgstr "Current plan"
+
+#: apps/web/src/pages/hospital/leave/RequestFacts.tsx
+msgid "Currently in effect"
+msgstr "Currently in effect"
 
 #: apps/mobile/components/integrations/use-custom-source-form.ts
 msgid "Custom connector"
@@ -5129,6 +5599,10 @@ msgstr "Day-to-day work"
 msgid "days"
 msgstr "days"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Decision / {0}"
+msgstr "Decision / {0}"
+
 #: apps/mobile/app/(settings)/messaging.tsx
 #: apps/mobile/components/calls/IncomingCall.tsx
 #: apps/mobile/components/cards/ToolQuestionCard.tsx
@@ -5140,10 +5614,22 @@ msgstr "days"
 msgid "Decline"
 msgstr "Decline"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Decline cancellation"
+msgstr "Decline cancellation"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "declined"
+msgstr "declined"
+
 #: apps/mobile/components/cards/ToolQuestionCard.tsx
 #: apps/web/src/components/messages/ToolQuestionCard.tsx
 msgid "Declined"
 msgstr "Declined"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Declined change"
+msgstr "Declined change"
 
 #: apps/mobile/app/(settings)/voice.tsx
 #: apps/mobile/app/bot-settings.tsx
@@ -5475,6 +5961,10 @@ msgstr "Did you mean <0>{emailSuggestion}</0>?"
 msgid "Didn't catch that."
 msgstr "Didn't catch that."
 
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Different people"
+msgstr "Different people"
+
 #: apps/web/src/pages/shell/bots/bot-settings-sections.tsx
 msgid "Disable a tool"
 msgstr "Disable a tool"
@@ -5496,9 +5986,17 @@ msgstr "Disabled routine \"{name}\""
 msgid "Discard"
 msgstr "Discard"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Discard changes"
+msgstr "Discard changes"
+
 #: apps/mobile/app/(settings)/memory-note.tsx
 msgid "Discard changes?"
 msgstr "Discard changes?"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Discard edits"
+msgstr "Discard edits"
 
 #: apps/web/src/pages/shell/composer/hold-to-talk.tsx
 msgid "Discard recording"
@@ -5621,6 +6119,35 @@ msgstr "Display name"
 msgid "Docs"
 msgstr "Docs"
 
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Doctor"
+msgstr "Doctor"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Doctor accounts"
+msgstr "Doctor accounts"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Doctor Contact List"
+msgstr "Doctor Contact List"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Doctor missing from directory"
+msgstr "Doctor missing from directory"
+
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Doctor submission page"
+msgstr "Doctor submission page"
+
+#: apps/web/src/pages/hospital/leave/Policy.tsx
+msgid "Doctors can apply through this day in Hong Kong time. Leave blank for no deadline."
+msgstr "Doctors can apply through this day in Hong Kong time. Leave blank for no deadline."
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Doctors updated: {0}. Pending review: {1}."
+msgstr "Doctors updated: {0}. Pending review: {1}."
+
 #: apps/web/src/pages/space/KnowledgeSection.tsx
 msgid "Document changed. Reopen to edit the latest version."
 msgstr "Document changed. Reopen to edit the latest version."
@@ -5677,9 +6204,17 @@ msgstr "Download {0}"
 msgid "Download {name}"
 msgstr "Download {name}"
 
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Download contacts, approved leave, and duty requests in one CSV."
+msgstr "Download contacts, approved leave, and duty requests in one CSV."
+
 #: apps/web/src/components/messages/markdown-copy.tsx
 msgid "Download CSV"
 msgstr "Download CSV"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Download Excel template"
+msgstr "Download Excel template"
 
 #: apps/web/src/components/pages/DownloadPdfButton.tsx
 msgid "Download PDF"
@@ -5710,6 +6245,33 @@ msgstr "Drag, drop, or paste an image"
 msgid "Duplicate"
 msgstr "Duplicate"
 
+#. placeholder {0}: exported.duplicateDuty
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Duplicate submissions combined: {0}."
+msgstr "Duplicate submissions combined: {0}."
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Duration"
+msgstr "Duration"
+
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/hospital/leave/Doctor.tsx
+msgid "Duty requests"
+msgstr "Duty requests"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Duty Requests"
+msgstr "Duty Requests"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Duty requests and leave"
+msgstr "Duty requests and leave"
+
+#. placeholder {0}: exported.duty
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Duty requests omitted: {0}. Check unmatched or legacy entries in Duty Requests before scheduling."
+msgstr "Duty requests omitted: {0}. Check unmatched or legacy entries in Duty Requests before scheduling."
+
 #: apps/web/src/pages/integrations/McpServerForm.tsx
 msgid "Each name can be used once."
 msgstr "Each name can be used once."
@@ -5731,6 +6293,14 @@ msgstr "Earlier revision"
 msgid "Edit"
 msgstr "Edit"
 
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Edit {0}"
+msgstr "Edit {0}"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Edit {0} for {1} ({2})"
+msgstr "Edit {0} for {1} ({2})"
+
 #: apps/mobile/app/bot-settings.tsx
 msgid "Edit avatar"
 msgstr "Edit avatar"
@@ -5751,6 +6321,10 @@ msgstr "Edit Profile"
 #: apps/mobile/app/routine.tsx
 msgid "Edit routine"
 msgstr "Edit routine"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Eligible call"
+msgstr "Eligible call"
 
 #: apps/mobile/app/(settings)/organization-members.tsx
 #: apps/mobile/app/bot-profile.tsx
@@ -5786,6 +6360,10 @@ msgstr "Email is not allowed to register"
 #: apps/web/src/components/account/ConfirmIdentityDialog.tsx
 msgid "Email me a code"
 msgstr "Email me a code"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Email updated for {0} ({1}). A new password is required."
+msgstr "Email updated for {0} ({1}). A new password is required."
 
 #: packages/i18n/src/user-error.ts
 msgid "Email verification required"
@@ -5844,6 +6422,11 @@ msgstr "Enter a server URL"
 msgid "Enter a valid email"
 msgstr "Enter a valid email"
 
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Enter a valid email address."
+msgstr "Enter a valid email address."
+
 #: apps/web/src/pages/model-settings/model-settings-panel.tsx
 msgid "Enter a whole number from 1 to {MAX_MODEL_CONTEXT_WINDOW} for the context limit."
 msgstr "Enter a whole number from 1 to {MAX_MODEL_CONTEXT_WINDOW} for the context limit."
@@ -5878,9 +6461,22 @@ msgstr "Enter an HTTPS URL"
 msgid "Enter each site as an HTTPS address a login can be saved for."
 msgstr "Enter each site as an HTTPS address a login can be saved for."
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Enter leave for a doctor"
+msgstr "Enter leave for a doctor"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Enter the doctor's name, up to 120 characters."
+msgstr "Enter the doctor's name, up to 120 characters."
+
 #: apps/web/src/components/models/SubscriptionSignInSteps.tsx
 msgid "Enter this code at {host}"
 msgstr "Enter this code at {host}"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Enter up to 60 aliases, each no longer than 120 characters, separated by commas."
+msgstr "Enter up to 60 aliases, each no longer than 120 characters, separated by commas."
 
 #: apps/web/src/components/computers/ComputerProviderSettings.tsx
 msgid "Environment ID"
@@ -5979,6 +6575,39 @@ msgstr "Ex: Project Falcon"
 msgid "exact-model-id"
 msgstr "exact-model-id"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Exam details"
+msgstr "Exam details"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Excel row {line}. "
+msgstr "Excel row {line}. "
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Exclude"
+msgstr "Exclude"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Exclude from month table for {doctor}, {0}, {1}"
+msgstr "Exclude from month table for {doctor}, {0}, {1}"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Exclude from month table for {doctor}, {0}, {1}, submission {position} of {2}"
+msgstr "Exclude from month table for {doctor}, {0}, {1}, submission {position} of {2}"
+
+#: apps/web/src/pages/hospital/leave/RequestFacts.tsx
+msgid "Excluded dates"
+msgstr "Excluded dates"
+
+#: apps/web/src/pages/hospital/leave/RequestFacts.tsx
+msgid "Excluded dates changed"
+msgstr "Excluded dates changed"
+
+#: apps/web/src/components/messages/ContactQuestion.tsx
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Excluded Excel row numbers: {0}"
+msgstr "Excluded Excel row numbers: {0}"
+
 #: apps/web/src/pages/shell/chat/message-cards.tsx
 msgid "Expand"
 msgstr "Expand"
@@ -6035,6 +6664,14 @@ msgstr "Expiry"
 #: apps/web/src/pages/shell/bots/bot-panel.tsx
 msgid "Export"
 msgstr "Export"
+
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Export All Supplement"
+msgstr "Export All Supplement"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Export CSV"
+msgstr "Export CSV"
 
 #: apps/web/src/components/settings/AccountDataSettings.tsx
 msgid "Export data"
@@ -6131,6 +6768,10 @@ msgstr "Files or folders, one per line"
 msgid "Files your bots create, like reports, docs and images, collect here."
 msgstr "Files your bots create, like reports, docs and images, collect here."
 
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Fill blanks from last month"
+msgstr "Fill blanks from last month"
+
 #: apps/mobile/components/bots/bot-member-picker.tsx
 #: apps/web/src/pages/space/GroupPanel.tsx
 msgid "Filter bots"
@@ -6210,6 +6851,14 @@ msgstr "Finished."
 msgid "Finishing MCP connection…"
 msgstr "Finishing MCP connection…"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "First day"
+msgstr "First day"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Flag unlisted doctors for review."
+msgstr "Flag unlisted doctors for review."
+
 #: packages/i18n/src/app-icon.ts
 msgid "Flower"
 msgstr "Flower"
@@ -6277,12 +6926,20 @@ msgstr "From GitHub"
 msgid "Full access, nothing to pay"
 msgstr "Full access, nothing to pay"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Full day"
+msgstr "Full day"
+
 #: apps/mobile/components/vault/vault-item-editor.tsx
 #: apps/mobile/components/vault/vault-item-sheet.tsx
 #: apps/web/src/components/vault/VaultItemDetail.tsx
 #: apps/web/src/components/vault/VaultItemEditor.tsx
 msgid "Full name"
 msgstr "Full name"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Full name and Corp ID are required. Skipped columns keep their existing values."
+msgstr "Full name and Corp ID are required. Skipped columns keep their existing values."
 
 #: apps/web/src/components/WindowChrome.tsx
 msgid "Fullscreen"
@@ -6308,6 +6965,14 @@ msgstr "Gateway URL"
 #: apps/web/src/pages/settings/SettingsOverlay.tsx
 msgid "General"
 msgstr "General"
+
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Generate page"
+msgstr "Generate page"
+
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Generate random password"
+msgstr "Generate random password"
 
 #: apps/mobile/app/(settings)/billing.tsx
 msgid "Get a free month for each friend who starts a trial."
@@ -6419,6 +7084,18 @@ msgstr "Group updates"
 msgid "Groups left with fewer than two bots are deleted too, including their messages, files, and pages."
 msgstr "Groups left with fewer than two bots are deleted too, including their messages, files, and pages."
 
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Guest registration is blocked. Correct the unverified Corp ID or merge the matching profiles."
+msgstr "Guest registration is blocked. Correct the unverified Corp ID or merge the matching profiles."
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Guest sign-in for rotating doctors"
+msgstr "Guest sign-in for rotating doctors"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "HA email"
+msgstr "HA email"
+
 #: apps/mobile/app/computer.tsx
 #: apps/web/src/pages/shell/computers/computer-release-actions.tsx
 msgid "Hand back control"
@@ -6468,6 +7145,10 @@ msgstr "Header {name}"
 #: apps/web/src/pages/plugins/source-form.tsx
 msgid "Header name"
 msgstr "Header name"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Header row"
+msgstr "Header row"
 
 #: apps/mobile/app/(settings)/mcp-server.tsx
 #: apps/mobile/components/integrations/header-rows-editor.tsx
@@ -6567,6 +7248,10 @@ msgstr "Hide webhook key"
 msgid "High"
 msgstr "High"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "History ({0})"
+msgstr "History ({0})"
+
 #: apps/web/src/pages/shell/composer/hold-to-talk.tsx
 msgid "Hold to talk"
 msgstr "Hold to talk"
@@ -6579,6 +7264,10 @@ msgstr "Hold to talk, release to send"
 #: apps/web/src/components/vault/VaultItemEditor.tsx
 msgid "Home"
 msgstr "Home"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Hospital employee"
+msgstr "Hospital employee"
 
 #: packages/i18n/src/cron.ts
 msgid "hour"
@@ -6645,6 +7334,10 @@ msgstr "https://example.com/mcp"
 msgid "https://example.com/openapi.json"
 msgstr "https://example.com/openapi.json"
 
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "I am {confirmedName} ({corpId})"
+msgstr "I am {confirmedName} ({corpId})"
+
 #: apps/mobile/app/computer.tsx
 #: apps/mobile/components/cards/ComputerCard.tsx
 #: apps/web/src/components/computers/ComputerCard.tsx
@@ -6656,6 +7349,14 @@ msgstr "I’m done"
 #: apps/web/src/pages/shell/bots/avatar-studio-popover.tsx
 msgid "Icon set"
 msgstr "Icon set"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Identity awaiting verification"
+msgstr "Identity awaiting verification"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Identity verified"
+msgstr "Identity verified"
 
 #: apps/web/src/pages/settings/VoiceSettingsOverlay.tsx
 msgid "If you heard that, voice is ready."
@@ -6717,6 +7418,10 @@ msgstr "Import CSV"
 msgid "Import data"
 msgstr "Import data"
 
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Import scope"
+msgstr "Import scope"
+
 #: apps/web/src/pages/shell/bots/grok-bot-picker.tsx
 msgid "Imported"
 msgstr "Imported"
@@ -6724,6 +7429,10 @@ msgstr "Imported"
 #: apps/web/src/pages/shell/bots/grok-bot-picker.tsx
 msgid "Importing…"
 msgstr "Importing…"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "In"
+msgstr "In"
 
 #: apps/mobile/lib/board/board.ts
 #: apps/web/src/pages/space/ticket-status.ts
@@ -6761,6 +7470,20 @@ msgstr "In your browser, sign in and paste this code when asked. Then return to 
 msgid "Inactive"
 msgstr "Inactive"
 
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Inactive doctor"
+msgstr "Inactive doctor"
+
+#. placeholder {0}: exported.contacts
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Inactive or unverified contacts omitted: {0}."
+msgstr "Inactive or unverified contacts omitted: {0}."
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Inactive, pending or duplicate Corp ID"
+msgstr "Inactive, pending or duplicate Corp ID"
+
 #: apps/web/src/pages/shell/chat/message-cards.tsx
 msgid "Inbox & email"
 msgstr "Inbox & email"
@@ -6783,6 +7506,10 @@ msgstr "Included"
 #: apps/web/src/components/call/VoiceChatCard.tsx
 msgid "Incoming call"
 msgstr "Incoming call"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Incorrect username or password."
+msgstr "Incorrect username or password."
 
 #: apps/web/src/pages/settings/UsageSettingsPanel.tsx
 msgid "Input"
@@ -6890,6 +7617,10 @@ msgstr "Interval unit"
 msgid "Invalid code"
 msgstr "Invalid code"
 
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Invalid value or rotation code"
+msgstr "Invalid value or rotation code"
+
 #: apps/web/src/components/spaces/OrganizationMembersSettings.tsx
 #: apps/web/src/components/spaces/SpaceMembersSettings.tsx
 msgid "Invitation sent"
@@ -6944,6 +7675,26 @@ msgstr "Isolated"
 #: apps/web/src/pages/space/Artifacts.tsx
 msgid "Isolated preview: no access to your account"
 msgstr "Isolated preview: no access to your account"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Issue a new password for {0} ({1})?"
+msgstr "Issue a new password for {0} ({1})?"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Issue initial password for existing profile"
+msgstr "Issue initial password for existing profile"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Issue or reset a password for a verified doctor. Rotating doctors use the guest link for leave and duty requests."
+msgstr "Issue or reset a password for a verified doctor. Rotating doctors use the guest link for leave and duty requests."
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Issue password"
+msgstr "Issue password"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Issue temporary password"
+msgstr "Issue temporary password"
 
 #: apps/web/src/components/pages/PageAppButton.tsx
 msgid "It can:"
@@ -7029,6 +7780,14 @@ msgstr "Jump to latest, new messages"
 msgid "Jump to replied message: {excerpt}"
 msgstr "Jump to replied message: {excerpt}"
 
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "junior {specialty} doctors"
+msgstr "junior {specialty} doctors"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "junior doctors"
+msgstr "junior doctors"
+
 #: apps/mobile/components/integrations/connection-owner-picker.tsx
 #: apps/web/src/components/integrations/connection-owner-picker.tsx
 #: apps/web/src/pages/integrations/McpServerForm.tsx
@@ -7038,6 +7797,10 @@ msgstr "Just me"
 #: packages/i18n/src/activity.ts
 msgid "just now"
 msgstr "just now"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Just submitted"
+msgstr "Just submitted"
 
 #: apps/web/src/pages/space/Board.tsx
 msgid "Kanban"
@@ -7049,6 +7812,10 @@ msgstr "Kanban"
 msgid "Keep"
 msgstr "Keep"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Keep editing"
+msgstr "Keep editing"
+
 #: apps/web/src/pages/shell/composer/composer.tsx
 msgid "Keep inline"
 msgstr "Keep inline"
@@ -7057,6 +7824,10 @@ msgstr "Keep inline"
 #: apps/web/src/pages/shell/create-delete-dialogs.tsx
 msgid "Keep memories"
 msgstr "Keep memories"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Keep this profile"
+msgstr "Keep this profile"
 
 #: apps/mobile/app/(settings)/mcp-server.tsx
 #: apps/web/src/pages/integrations/McpServerForm.tsx
@@ -7130,6 +7901,10 @@ msgstr "Last check {checkedAt}: changed"
 msgid "Last check {checkedAt}: no changes"
 msgstr "Last check {checkedAt}: no changes"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Last day"
+msgstr "Last day"
+
 #: apps/web/src/components/account/SocialSignInButtons.tsx
 msgid "Last used"
 msgstr "Last used"
@@ -7149,6 +7924,12 @@ msgstr "Learn from conversations"
 msgid "Leave"
 msgstr "Leave"
 
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/hospital/leave/Doctor.tsx
+msgctxt "doctor time off"
+msgid "Leave"
+msgstr "Leave"
+
 #. placeholder {0}: space.name
 #: apps/web/src/components/spaces/SpaceMembersSettings.tsx
 msgid "Leave {0}?"
@@ -7157,6 +7938,23 @@ msgstr "Leave {0}?"
 #: apps/mobile/app/space-members.tsx
 msgid "Leave {name}?"
 msgstr "Leave {name}?"
+
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Leave access required."
+msgstr "Leave access required."
+
+#: apps/web/src/pages/hospital/leave/Doctor.tsx
+#: apps/web/src/pages/hospital/leave/DoctorLogin.tsx
+msgid "Leave and duty requests"
+msgstr "Leave and duty requests"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Leave and duty sign-in link"
+msgstr "Leave and duty sign-in link"
+
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Leave Management"
+msgstr "Leave Management"
 
 #: apps/mobile/app/meetings.tsx
 #: apps/web/src/pages/shell/meetings/meetings-dialog.tsx
@@ -7167,6 +7965,14 @@ msgstr "Leave meeting"
 #: apps/web/src/components/spaces/SpaceMembersSettings.tsx
 msgid "Leave space"
 msgstr "Leave space"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "Leave spans the major holiday starting {when}."
+msgstr "Leave spans the major holiday starting {when}."
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Leave type"
+msgstr "Leave type"
 
 #. js-lingui-explicit-id
 #: packages/i18n/src/meeting.ts
@@ -7259,6 +8065,10 @@ msgstr "Load web images automatically"
 msgid "Loading"
 msgstr "Loading"
 
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Loading access…"
+msgstr "Loading access…"
+
 #: apps/web/src/pages/space/ActivityList.tsx
 msgid "Loading activity…"
 msgstr "Loading activity…"
@@ -7272,6 +8082,14 @@ msgstr "Loading calendar…"
 msgid "checkpoint.loading"
 msgstr "Loading checkpoints…"
 
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Loading doctor contacts…"
+msgstr "Loading doctor contacts…"
+
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Loading doctors…"
+msgstr "Loading doctors…"
+
 #: apps/mobile/components/media/image-artifact-viewer.tsx
 #: apps/mobile/components/media/image-attachment-deck.tsx
 #: apps/mobile/components/media/inline-image-attachment.tsx
@@ -7281,6 +8099,10 @@ msgstr "Loading image…"
 #: apps/web/src/pages/plugins/PluginsOverlay.tsx
 msgid "Loading integrations…"
 msgstr "Loading integrations…"
+
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Loading leave…"
+msgstr "Loading leave…"
 
 #: apps/mobile/app/meetings.tsx
 #: apps/web/src/pages/shell/meetings/meetings-dialog.tsx
@@ -7329,6 +8151,13 @@ msgstr "Loading usage…"
 msgid "Loading voice providers…"
 msgstr "Loading voice providers…"
 
+#: apps/web/src/pages/hospital/leave/Doctor.tsx
+#: apps/web/src/pages/hospital/leave/DoctorDuties.tsx
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+#: apps/web/src/pages/hospital/leave/GuestLeave.tsx
+msgid "Loading your requests…"
+msgstr "Loading your requests…"
+
 #: apps/mobile/app/(settings)/bot-template.tsx
 #: apps/mobile/app/(settings)/bot-templates.tsx
 #: apps/mobile/app/(settings)/computers.tsx
@@ -7371,6 +8200,14 @@ msgstr "Local access lets bots run commands without asking. Avoid it on shared o
 #: apps/web/src/pages/shell/host-computer-prompt.tsx
 msgid "Local computer access requires the latest desktop app."
 msgstr "Local computer access requires the latest desktop app."
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Local preview only. No data is uploaded."
+msgstr "Local preview only. No data is uploaded."
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Local preview only. Unlock Edit before selecting the file to import changes."
+msgstr "Local preview only. Unlock Edit before selecting the file to import changes."
 
 #: apps/web/src/components/account/AccountMenu.tsx
 #: apps/web/src/pages/shell/sidebar/sidebar-footer.tsx
@@ -7459,6 +8296,10 @@ msgstr "Manage access"
 msgid "Manage billing"
 msgstr "Manage billing"
 
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Manage guest access"
+msgstr "Manage guest access"
+
 #: apps/web/src/pages/plugins/add-menu.tsx
 #: apps/web/src/pages/plugins/manage-view.tsx
 msgid "Manage MCP servers"
@@ -7524,6 +8365,10 @@ msgstr "Markdown table"
 #: packages/i18n/src/plugin-catalog.ts
 msgid "Marketing"
 msgstr "Marketing"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Match Excel columns"
+msgstr "Match Excel columns"
 
 #: packages/i18n/src/thinking-level.ts
 msgid "Max"
@@ -7783,6 +8628,22 @@ msgstr "minutes"
 msgid "Missed call"
 msgstr "Missed call"
 
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Missing CMS code"
+msgstr "Missing CMS code"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Missing from the latest list ({0})"
+msgstr "Missing from the latest list ({0})"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Missing from this list ({0}). Flag for review only."
+msgstr "Missing from this list ({0}). Flag for review only."
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Missing full name"
+msgstr "Missing full name"
+
 #: apps/web/src/components/settings/ApprovalRulesSettings.tsx
 msgid "Mode"
 msgstr "Mode"
@@ -7871,6 +8732,10 @@ msgstr "Monday"
 msgid "month"
 msgstr "month"
 
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Month"
+msgstr "Month"
+
 #: apps/mobile/app/(settings)/account.tsx
 #: apps/mobile/app/(settings)/billing.tsx
 #: apps/mobile/app/(settings)/spending-limit.tsx
@@ -7881,6 +8746,10 @@ msgstr "month"
 #: packages/i18n/src/cron.ts
 msgid "Monthly"
 msgstr "Monthly"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "Monthly {label}: {used} days (limit {limit})."
+msgstr "Monthly {label}: {used} days (limit {limit})."
 
 #: apps/mobile/app/(settings)/billing.tsx
 #: apps/web/src/components/billing/ModelCredits.tsx
@@ -7893,10 +8762,31 @@ msgstr "Monthly credits"
 msgid "Monthly credits expire at renewal. Top-ups do not expire."
 msgstr "Monthly credits expire at renewal. Top-ups do not expire."
 
+#: apps/web/src/pages/hospital/leave/Policy.tsx
+msgid "Monthly deadline for next month’s leave"
+msgstr "Monthly deadline for next month’s leave"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Monthly fields filled: {0}. Doctors updated: {1}."
+msgstr "Monthly fields filled: {0}. Doctors updated: {1}."
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "Monthly leave: {used} days (limit {limit})."
+msgstr "Monthly leave: {used} days (limit {limit})."
+
 #: apps/mobile/components/routines/routine-schedule-editor.tsx
 #: apps/web/src/lib/routines/cron.ts
 msgid "Monthly on the 1st"
 msgstr "Monthly on the 1st"
+
+#. placeholder {0}: exported.monthly
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Monthly records without an active, verified contact: {0}. Check Doctor Contact List before scheduling."
+msgstr "Monthly records without an active, verified contact: {0}. Check Doctor Contact List before scheduling."
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Monthly roster editing is not available in this workspace."
+msgstr "Monthly roster editing is not available in this workspace."
 
 #: apps/mobile/app/(settings)/vault.tsx
 #: apps/mobile/app/artifact.tsx
@@ -7922,10 +8812,18 @@ msgstr "More approval options"
 msgid "More apps"
 msgstr "More apps"
 
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "More fields for {0} ({1})"
+msgstr "More fields for {0} ({1})"
+
 #: apps/mobile/lib/bots/bot-template-copy.ts
 #: apps/web/src/components/bot-templates/bot-template-copy.ts
 msgid "Morning briefing"
 msgstr "Morning briefing"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Move all leave records to {0} ({1}) and retire the other profile?"
+msgstr "Move all leave records to {0} ({1}) and retire the other profile?"
 
 #: apps/mobile/components/models/model-role-settings.tsx
 #: apps/web/src/pages/model-settings/ModelRoleSettings.tsx
@@ -7953,6 +8851,10 @@ msgstr "Move to"
 msgid "Move up"
 msgstr "Move up"
 
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Multiple directory matches"
+msgstr "Multiple directory matches"
+
 #: apps/mobile/components/calls/CallCard.tsx
 #: apps/web/src/components/call/CallCard.tsx
 msgid "Mute"
@@ -7965,6 +8867,14 @@ msgstr "Muted"
 #: apps/web/src/components/computers/ComputerProviderSettings.tsx
 msgid "My computers"
 msgstr "My computers"
+
+#: apps/web/src/pages/hospital/leave/DoctorDuties.tsx
+msgid "My duty requests"
+msgstr "My duty requests"
+
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+msgid "My requests"
+msgstr "My requests"
 
 #: apps/mobile/app/(settings)/mcp-server.tsx
 #: apps/mobile/app/(settings)/organization.tsx
@@ -8004,12 +8914,25 @@ msgstr "Name"
 msgid "checkpoint.namePlaceholder"
 msgstr "Name (optional)"
 
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Name already listed under a different ID"
+msgstr "Name already listed under a different ID"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Name differs for this Corp ID"
+msgstr "Name differs for this Corp ID"
+
 #: apps/mobile/components/vault/vault-item-editor.tsx
 #: apps/mobile/components/vault/vault-item-sheet.tsx
 #: apps/web/src/components/vault/VaultItemDetail.tsx
 #: apps/web/src/components/vault/VaultItemEditor.tsx
 msgid "Name on card"
 msgstr "Name on card"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+#: apps/web/src/pages/hospital/DoctorCombobox.tsx
+msgid "Name or Corp ID"
+msgstr "Name or Corp ID"
 
 #: apps/web/src/pages/shell/bots/agent-import-plan.tsx
 msgid "Name this bot"
@@ -8141,6 +9064,10 @@ msgstr "New computers run on"
 msgid "New contact"
 msgstr "New contact"
 
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "New doctors {added} · Guests {guestCount} · Temporary passwords {passwords}"
+msgstr "New doctors {added} · Guests {guestCount} · Temporary passwords {passwords}"
+
 #: apps/web/src/pages/space/GroupPanel.tsx
 msgid "New group"
 msgstr "New group"
@@ -8165,6 +9092,10 @@ msgstr "New instructions"
 #: apps/mobile/app/(settings)/vault.tsx
 msgid "New item"
 msgstr "New item"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "New leave starts on or after {firstStart}. Contact your manager for exceptions."
+msgstr "New leave starts on or after {firstStart}. Contact your manager for exceptions."
 
 #: apps/web/src/components/vault/VaultSettings.tsx
 msgid "New login"
@@ -8193,6 +9124,10 @@ msgstr "New organization"
 #: apps/web/src/pages/settings/AccountSettingsOverlay.tsx
 msgid "New password"
 msgstr "New password"
+
+#: apps/web/src/pages/hospital/leave/DoctorLogin.tsx
+msgid "New password (12–128 characters)"
+msgstr "New password (12–128 characters)"
 
 #: apps/mobile/app/_layout.tsx
 #: apps/mobile/app/(settings)/spaces.tsx
@@ -8281,6 +9216,10 @@ msgstr "Next thinking level"
 msgid "Next week"
 msgstr "Next week"
 
+#: apps/web/src/pages/hospital/leave/LeaveReasonsField.tsx
+msgid "No additional reasons match"
+msgstr "No additional reasons match"
+
 #: apps/mobile/app/(settings)/ai-data-sharing.tsx
 msgid "No AI services configured."
 msgstr "No AI services configured."
@@ -8308,10 +9247,18 @@ msgstr "No auth"
 msgid "No authentication"
 msgstr "No authentication"
 
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "No blanks could be filled from last month."
+msgstr "No blanks could be filled from last month."
+
 #. js-lingui-explicit-id
 #: packages/i18n/src/vault.ts
 msgid "No bots"
 msgstr "No bots"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "No blanks could be filled from last month."
+msgstr "No blanks could be filled from last month."
 
 #: apps/web/src/components/integrations/agent-access.tsx
 msgid "No bots"
@@ -8327,6 +9274,15 @@ msgstr "No bots match"
 msgid "checkpoint.empty"
 msgstr "No checkpoints yet."
 
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/call-requests/DutyFields.tsx
+msgid "No call"
+msgstr "No call"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "No changes found."
+msgstr "No changes found."
+
 #: apps/mobile/lib/pages/page-review-comments.tsx
 msgid "No comments yet."
 msgstr "No comments yet."
@@ -8334,6 +9290,23 @@ msgstr "No comments yet."
 #: packages/i18n/src/computer-usage.ts
 msgid "No computer hours used yet"
 msgstr "No computer hours used yet"
+
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "No CSV was downloaded."
+msgstr "No CSV was downloaded."
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "No doctors found under these headings. Check the worksheet and header row."
+msgstr "No doctors found under these headings. Check the worksheet and header row."
+
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/call-requests/DutyFields.tsx
+msgid "No duty"
+msgstr "No duty"
+
+#: apps/web/src/pages/hospital/leave/DoctorDuties.tsx
+msgid "No duty requests yet."
+msgstr "No duty requests yet."
 
 #: apps/mobile/components/cards/OutgoingDraftCard.tsx
 #: apps/mobile/components/thread/message-bubble.tsx
@@ -8367,6 +9340,10 @@ msgstr "No matching artifacts on this page."
 msgid "No matching bots"
 msgstr "No matching bots"
 
+#: apps/web/src/pages/hospital/DoctorCombobox.tsx
+msgid "No matching doctors"
+msgstr "No matching doctors"
+
 #: apps/mobile/components/models/connection-model-list.tsx
 #: apps/mobile/components/models/model-picker-list.tsx
 #: apps/web/src/pages/model-settings/compatible-model-fields.tsx
@@ -8395,6 +9372,10 @@ msgstr "No messages yet"
 #: apps/web/src/pages/model-settings/ModelSettingsOverlay.tsx
 msgid "No model catalog is available."
 msgstr "No model catalog is available."
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "No name match"
+msgstr "No name match"
 
 #: apps/web/src/pages/shell/bots/use-agent-import-source.ts
 msgid "No OpenClaw, Hermes or agent document found."
@@ -8432,6 +9413,14 @@ msgstr "No remote MCP servers found"
 msgid "No reply"
 msgstr "No reply"
 
+#: apps/web/src/pages/CallRequests.tsx
+msgid "No requests this month."
+msgstr "No requests this month."
+
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+msgid "No requests yet."
+msgstr "No requests yet."
+
 #: apps/mobile/app/(settings)/spending-limit.tsx
 #: apps/web/src/components/billing/SpendingLimitSettings.tsx
 msgid "No reset"
@@ -8444,6 +9433,11 @@ msgstr "No reset"
 #: apps/web/src/pages/space/SpaceSearch.tsx
 msgid "No results"
 msgstr "No results"
+
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/call-requests/DutyFields.tsx
+msgid "No round"
+msgstr "No round"
 
 #: apps/web/src/pages/routines/RoutineList.tsx
 msgid "No routines yet"
@@ -8618,6 +9612,10 @@ msgstr "Not sent. Tap for options"
 msgid "Not sent. Tap to retry"
 msgstr "Not sent. Tap to retry"
 
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Not set"
+msgstr "Not set"
+
 #: apps/web/src/pages/shell/bots/agent-import-plan.tsx
 #: apps/web/src/pages/shell/bots/import-status.ts
 msgid "Not supported in Rakazo"
@@ -8635,6 +9633,10 @@ msgstr "Not working"
 #: apps/web/src/components/integrations/McpServerHealthLine.tsx
 msgid "Not working"
 msgstr "Not working"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Notes"
+msgstr "Notes"
 
 #: apps/mobile/app/(settings)/memory.tsx
 #: apps/web/src/pages/space/KnowledgeSection.tsx
@@ -8736,6 +9738,10 @@ msgstr "on the 1st at {time}"
 msgid "On the button"
 msgstr "On the button"
 
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "One name match"
+msgstr "One name match"
+
 #: packages/i18n/src/cron.ts
 msgid "One-time"
 msgstr "One-time"
@@ -8747,6 +9753,10 @@ msgstr "One-time purchase. Credits do not expire."
 #: apps/web/src/pages/routines/routine-editor/access-note.tsx
 msgid "Only {name} can change this routine."
 msgstr "Only {name} can change this routine."
+
+#: apps/web/src/components/messages/ContactQuestion.tsx
+msgid "Only a manager can review this contact list."
+msgstr "Only a manager can review this contact list."
 
 #: apps/mobile/components/integrations/tool-permissions.tsx
 #: apps/web/src/pages/plugins/tool-permissions.tsx
@@ -8775,6 +9785,10 @@ msgstr "Only the bot's creator can see its webhook key."
 #: apps/web/src/pages/shell/use-routine-editor.ts
 msgid "Only the bot's creator can set its webhook key."
 msgstr "Only the bot's creator can set its webhook key."
+
+#: apps/web/src/pages/hospital/leave/LeaveReasonsField.tsx
+msgid "Only the leave type above counts towards the allowance."
+msgstr "Only the leave type above counts towards the allowance."
 
 #: apps/mobile/app/paywall.tsx
 msgid "Only the owner of this account can choose a plan."
@@ -9025,6 +10039,11 @@ msgstr "OTA {id}"
 msgid "OTA {id}, {date}"
 msgstr "OTA {id}, {date}"
 
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/call-requests/DutyFields.tsx
+msgid "Other"
+msgstr "Other"
+
 #: apps/mobile/components/integrations/tool-permissions.tsx
 #: apps/web/src/pages/plugins/tool-permissions.tsx
 msgid "Other actions"
@@ -9044,6 +10063,14 @@ msgstr "Other computers"
 #: apps/web/src/pages/model-settings/compatible-model-fields.tsx
 msgid "Other model…"
 msgstr "Other model…"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Out1 (whole month)"
+msgstr "Out1 (whole month)"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Out2 (weekends)"
+msgstr "Out2 (weekends)"
 
 #: apps/web/src/pages/settings/UsageSettingsPanel.tsx
 msgid "Output"
@@ -9144,6 +10171,15 @@ msgstr "Pages this group builds for you appear here."
 msgid "Pages this group builds for you appear here. Ask for a dashboard, tracker or plan to make one."
 msgstr "Pages this group builds for you appear here. Ask for a dashboard, tracker or plan to make one."
 
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Partial update"
+msgstr "Partial update"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Participation"
+msgstr "Participation"
+
 #: apps/mobile/app/(settings)/profile.tsx
 #: apps/web/src/components/account/PasskeySettings.tsx
 msgid "Passkey"
@@ -9198,6 +10234,10 @@ msgstr "Password updated"
 msgid "Passwords do not match"
 msgstr "Passwords do not match"
 
+#: apps/web/src/pages/hospital/leave/DoctorLogin.tsx
+msgid "Passwords do not match."
+msgstr "Passwords do not match."
+
 #: apps/web/src/pages/settings/BillingSettingsPanel.tsx
 msgid "Past due"
 msgstr "Past due"
@@ -9249,12 +10289,20 @@ msgstr "Paused"
 msgid "Payment failed"
 msgstr "Payment failed"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "pending"
+msgstr "pending"
+
 #: apps/mobile/app/(settings)/messaging.tsx
 #: apps/web/src/pages/auth/AdminAccessPage.tsx
 #: apps/web/src/pages/plugins/PluginSubmissionsPanel.tsx
 #: apps/web/src/pages/settings/MessagingSettingsPanel.tsx
 msgid "Pending"
 msgstr "Pending"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Pending review"
+msgstr "Pending review"
 
 #: apps/mobile/app/bot-settings.tsx
 msgid "Permissions"
@@ -9383,10 +10431,32 @@ msgstr "Plugin submissions"
 msgid "Plugins"
 msgstr "Plugins"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "PM"
+msgstr "PM"
+
 #: apps/mobile/lib/cards/import-setup.ts
 #: apps/web/src/pages/shell/bots/import-status.ts
 msgid "Point its source at the new webhook"
 msgstr "Point its source at the new webhook"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Position"
+msgstr "Position"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Possible duplicate. Another request for the same leave type and dates is pending."
+msgstr "Possible duplicate. Another request for the same leave type and dates is pending."
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Possible duplicates ({0})"
+msgstr "Possible duplicates ({0})"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Post"
+msgstr "Post"
 
 #: apps/web/src/pages/routines/routine-editor/trigger-cards.tsx
 msgid "Post a chat message when a check finds no changes. The routine won't run."
@@ -9412,9 +10482,23 @@ msgstr "Pre-rollback checkpoint"
 msgid "checkpoint.preSolve"
 msgstr "Pre-solve checkpoint"
 
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/call-requests/DutyFields.tsx
+msgid "Prefer call"
+msgstr "Prefer call"
+
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/call-requests/DutyFields.tsx
+msgid "Prefer round"
+msgstr "Prefer round"
+
 #: apps/web/src/pages/settings/AccountSettingsOverlay.tsx
 msgid "Preferences"
 msgstr "Preferences"
+
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Preparing CSV…"
+msgstr "Preparing CSV…"
 
 #. js-lingui-explicit-id
 #: packages/i18n/src/meeting.ts
@@ -9459,6 +10543,10 @@ msgstr "Previous instructions"
 #: apps/web/src/pages/shell/chat/chat-find-bar.tsx
 msgid "Previous match"
 msgstr "Previous match"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Previous notes"
+msgstr "Previous notes"
 
 #: apps/web/src/components/messages/markdown-copy.tsx
 msgid "Previous page"
@@ -9663,6 +10751,10 @@ msgstr "Read calendar events?"
 msgid "Read from the page, not checked"
 msgstr "Read from the page, not checked"
 
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Read header row"
+msgstr "Read header row"
+
 #: apps/mobile/lib/personal-calendar/device-calendar.ts
 msgid "Read reminders?"
 msgstr "Read reminders?"
@@ -9684,6 +10776,22 @@ msgstr "Ready"
 #: apps/web/src/pages/plugins/PluginSubmissionsPanel.tsx
 msgid "Reason"
 msgstr "Reason"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Reason (required)"
+msgstr "Reason (required)"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Reason for approving despite warnings"
+msgstr "Reason for approving despite warnings"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Reason for declining"
+msgstr "Reason for declining"
+
+#: apps/web/src/pages/hospital/leave/LeaveReasonsField.tsx
+msgid "Reason limit reached"
+msgstr "Reason limit reached"
 
 #: apps/web/src/components/models/ProviderSettingsForm.tsx
 msgid "Recall and write"
@@ -9869,9 +10977,21 @@ msgstr "Redirect URI"
 msgid "Refresh"
 msgstr "Refresh"
 
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Refresh contact list"
+msgstr "Refresh contact list"
+
 #: apps/web/src/components/billing/ModelCredits.tsx
 msgid "Refresh credits"
 msgstr "Refresh credits"
+
+#: apps/web/src/pages/hospital/leave/GuestLeave.tsx
+msgid "Refresh requests"
+msgstr "Refresh requests"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Refresh the contact list and check the doctor before issuing a password."
+msgstr "Refresh the contact list and check the doctor before issuing a password."
 
 #: apps/web/src/components/teach/TeachComputerOverlay.tsx
 msgid "Refresh view"
@@ -9887,6 +11007,10 @@ msgstr "Refreshing…"
 #: apps/web/src/pages/onboarding/model-step.tsx
 msgid "Region"
 msgstr "Region"
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Register"
+msgstr "Register"
 
 #: packages/i18n/src/user-error.ts
 msgid "Registration is closed"
@@ -9913,6 +11037,11 @@ msgstr "Rejecting…"
 #: apps/web/src/pages/shell/bots/instruction-settings.tsx
 msgid "Reload"
 msgstr "Reload"
+
+#: apps/web/src/components/messages/ContactQuestion.tsx
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Reload review"
+msgstr "Reload review"
 
 #: apps/mobile/components/integrations/add-custom-integration.tsx
 msgid "Remote MCP server"
@@ -10028,9 +11157,17 @@ msgstr "Remove access for {0}"
 msgid "Remove access?"
 msgstr "Remove access?"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Remove all days"
+msgstr "Remove all days"
+
 #: apps/web/src/pages/routines/routine-editor/trigger-cards.tsx
 msgid "Remove change trigger"
 msgstr "Remove change trigger"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Remove dates or cancel leave"
+msgstr "Remove dates or cancel leave"
 
 #: apps/mobile/components/routines/routine-email-trigger.tsx
 #: apps/web/src/pages/routines/routine-editor/trigger-cards.tsx
@@ -10040,6 +11177,10 @@ msgstr "Remove email trigger"
 #: apps/web/src/pages/routines/RoutineEditor.tsx
 msgid "Remove end date"
 msgstr "Remove end date"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Remove from active list and disable account"
+msgstr "Remove from active list and disable account"
 
 #: apps/mobile/app/(settings)/plugin.tsx
 #: apps/mobile/app/(settings)/tool-source.tsx
@@ -10071,6 +11212,10 @@ msgstr "Remove organization model"
 msgid "Remove photo"
 msgstr "Remove photo"
 
+#: apps/web/src/pages/hospital/leave/LeaveReasonsField.tsx
+msgid "Remove reason {reason}"
+msgstr "Remove reason {reason}"
+
 #: apps/mobile/components/routines/routine-schedule-editor.tsx
 #: apps/web/src/pages/routines/RoutineSchedule.tsx
 msgid "Remove schedule"
@@ -10097,6 +11242,10 @@ msgstr "Remove this saved session?"
 #: apps/web/src/pages/routines/routine-editor/trigger-cards.tsx
 msgid "Remove webhook"
 msgstr "Remove webhook"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Removed {day}"
+msgstr "Removed {day}"
 
 #: apps/mobile/app/page-share.tsx
 #: apps/web/src/components/pages/SharePopover.tsx
@@ -10155,6 +11304,14 @@ msgstr "Renews {day}"
 #: apps/web/src/pages/space/ScratchpadSection.tsx
 msgid "Reopen"
 msgstr "Reopen"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Repeated CMS code"
+msgstr "Repeated CMS code"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Repeated full name"
+msgstr "Repeated full name"
 
 #. js-lingui-explicit-id
 #: packages/i18n/src/vault.ts
@@ -10231,14 +11388,43 @@ msgstr "Request a new code"
 msgid "Request cancelled"
 msgstr "Request cancelled"
 
+#: apps/web/src/pages/call-requests/DutyFields.tsx
+msgid "Request category"
+msgstr "Request category"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Request month"
+msgstr "Request month"
+
+#: apps/web/src/pages/hospital/leave/DoctorDuties.tsx
+msgid "Request submitted."
+msgstr "Request submitted."
+
 #: apps/mobile/lib/computers/use-computer-boot.ts
 msgid "Request timed out"
 msgstr "Request timed out"
+
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/hospital/leave/DoctorDuties.tsx
+msgid "Request withdrawn."
+msgstr "Request withdrawn."
+
+#: apps/web/src/pages/hospital/leave/RequestFacts.tsx
+msgid "Requested change"
+msgstr "Requested change"
 
 #: apps/mobile/app/(settings)/messaging.tsx
 #: apps/web/src/pages/settings/MessagingSettingsPanel.tsx
 msgid "Requests"
 msgstr "Requests"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Requests changed. Review the updated table before exporting."
+msgstr "Requests changed. Review the updated table before exporting."
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Requests excluded from the month table ({0})"
+msgstr "Requests excluded from the month table ({0})"
 
 #: apps/web/src/pages/shell/chat/message-cards.tsx
 msgid "Research & writing"
@@ -10269,6 +11455,10 @@ msgstr "Reset computer?"
 #: apps/web/src/pages/auth/Auth.tsx
 msgid "Reset password"
 msgstr "Reset password"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Reset password and sign out this doctor"
+msgstr "Reset password and sign out this doctor"
 
 #: apps/mobile/app/(settings)/model-settings.tsx
 #: apps/web/src/pages/model-settings/model-settings-panel.tsx
@@ -10319,6 +11509,10 @@ msgstr "Resize panel"
 msgid "Resolve"
 msgstr "Resolve"
 
+#: apps/web/src/pages/hospital/leave/Policy.tsx
+msgid "Resolve monthly deadline"
+msgstr "Resolve monthly deadline"
+
 #: packages/i18n/src/page-review.ts
 msgid "Resolved"
 msgstr "Resolved"
@@ -10363,6 +11557,10 @@ msgstr "Restore checkpoint"
 msgid "checkpoint.restoreError"
 msgstr "Restore did not complete. Please try again."
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Restore all days"
+msgstr "Restore all days"
+
 #: apps/mobile/components/computers/computer-home-versions.tsx
 #: apps/web/src/components/computers/ComputerHomeVersions.tsx
 msgid "Restore earlier version"
@@ -10396,6 +11594,14 @@ msgstr "Restoring your workspace"
 #: apps/web/src/components/computers/ComputerHomeVersions.tsx
 msgid "Restoring…"
 msgstr "Restoring…"
+
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+msgid "Resume amendment"
+msgstr "Resume amendment"
+
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+msgid "Resume application"
+msgstr "Resume application"
 
 #: apps/mobile/components/inbox/bot-organize-modal.tsx
 #: apps/mobile/components/inbox/chat-menu-items.ios.tsx
@@ -10472,10 +11678,38 @@ msgstr "Return to Rakazo"
 msgid "Review {0}"
 msgstr "Review {0}"
 
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Review changes for {month}. New doctors will be verified. Guest access is independent of Rotate Out."
+msgstr "Review changes for {month}. New doctors will be verified. Guest access is independent of Rotate Out."
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Review import for {month}"
+msgstr "Review import for {month}"
+
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Review in Doctor Contact List"
+msgstr "Review in Doctor Contact List"
+
 #: apps/mobile/app/page.tsx
 #: apps/web/src/components/pages/PageViewHost.tsx
 msgid "Review page"
 msgstr "Review page"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Review sends the selected month's contact data to this workspace. No changes are saved until you confirm."
+msgstr "Review sends the selected month's contact data to this workspace. No changes are saved until you confirm."
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Review the existing requests before submitting again."
+msgstr "Review the existing requests before submitting again."
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Review the profile first. Check for missing names, inactive records, unverified IDs, duplicates or a Guest password reset."
+msgstr "Review the profile first. Check for missing names, inactive records, unverified IDs, duplicates or a Guest password reset."
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Reviewed {0}"
+msgstr "Reviewed {0}"
 
 #: apps/mobile/lib/bots/bot-template-copy.ts
 #: apps/web/src/components/bot-templates/bot-template-copy.ts
@@ -10514,9 +11748,34 @@ msgstr "Right"
 msgid "Root filesystem"
 msgstr "Root filesystem"
 
+#: apps/web/src/components/messages/ContactQuestion.tsx
+msgid "Roster month"
+msgstr "Roster month"
+
 #: apps/web/src/pages/routines/routine-editor/trigger-cards.tsx
 msgid "Rotate key"
 msgstr "Rotate key"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Rotate out"
+msgstr "Rotate out"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Rotate Out"
+msgstr "Rotate Out"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Rotate out (Out1)"
+msgstr "Rotate out (Out1)"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Rotate out (Out2)"
+msgstr "Rotate out (Out2)"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Rotating doctor (Guest)"
+msgstr "Rotating doctor (Guest)"
 
 #: apps/mobile/app/_layout.tsx
 #: apps/mobile/app/routine.tsx
@@ -10994,10 +12253,22 @@ msgstr "Security & Ops"
 msgid "Security code"
 msgstr "Security code"
 
+#: apps/web/src/components/messages/ContactQuestion.tsx
+msgid "Select a roster month to review this file."
+msgstr "Select a roster month to review this file."
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Select a valid period of up to 367 days."
+msgstr "Select a valid period of up to 367 days."
+
 #: apps/mobile/components/calls/VoiceChatCard.tsx
 #: apps/mobile/components/thread/message-row.tsx
 msgid "Select messages"
 msgstr "Select messages"
+
+#: apps/web/src/pages/hospital/leave/LeaveReasonsField.tsx
+msgid "Select or type a reason"
+msgstr "Select or type a reason"
 
 #: apps/mobile/components/thread/message-row.tsx
 msgid "Select text"
@@ -11048,6 +12319,10 @@ msgstr "Send answer"
 msgid "Send as file"
 msgstr "Send as file"
 
+#: apps/web/src/pages/shell/composer/use-composer-actions.ts
+msgid "Send Contact List workbooks in a private chat."
+msgstr "Send Contact List workbooks in a private chat."
+
 #: apps/mobile/lib/settings/ai-consent.ts
 msgid "Send data to {name}?"
 msgstr "Send data to {name}?"
@@ -11090,6 +12365,18 @@ msgstr "Sending..."
 #: apps/web/src/components/vault/VaultItemEditor.tsx
 msgid "Sending…"
 msgstr "Sending…"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Senior"
+msgstr "Senior"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "senior {specialty} doctors"
+msgstr "senior {specialty} doctors"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "senior doctors"
+msgstr "senior doctors"
 
 #: apps/mobile/components/cards/ToolQuestionCard.tsx
 #: apps/mobile/components/thread/ask-block.tsx
@@ -11145,6 +12432,10 @@ msgstr "Set"
 #: apps/web/src/lib/checkpoint-i18n.ts
 msgid "checkpoint.set"
 msgstr "Set a checkpoint"
+
+#: apps/web/src/pages/hospital/leave/DoctorLogin.tsx
+msgid "Set your password"
+msgstr "Set your password"
 
 #: apps/mobile/app/(settings)/_layout.tsx
 #: apps/mobile/components/calls/CallCard.tsx
@@ -11286,6 +12577,15 @@ msgstr "Shared memory"
 msgid "Shared with guests"
 msgstr "Shared with guests"
 
+#: apps/web/src/components/messages/ContactColumns.tsx
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Short name"
+msgstr "Short name"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Short name only"
+msgstr "Short name only"
+
 #: apps/mobile/components/vault/vault-item-sheet.tsx
 #: apps/web/src/components/vault/VaultItemDetail.tsx
 #: apps/web/src/components/vault/VaultSettings.tsx
@@ -11311,6 +12611,10 @@ msgstr "Show {label}"
 msgid "Show all"
 msgstr "Show all"
 
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Show all rows"
+msgstr "Show all rows"
+
 #: apps/web/src/pages/shell/sidebar/sidebar-header.tsx
 msgid "Show bots"
 msgstr "Show bots"
@@ -11319,6 +12623,14 @@ msgstr "Show bots"
 msgid "Show chats"
 msgstr "Show chats"
 
+#: apps/web/src/pages/hospital/DoctorCombobox.tsx
+msgid "Show doctor choices"
+msgstr "Show doctor choices"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Show issues only"
+msgstr "Show issues only"
+
 #: apps/web/src/pages/routines/routine-editor/trigger-cards.tsx
 msgid "Show key"
 msgstr "Show key"
@@ -11326,6 +12638,10 @@ msgstr "Show key"
 #: apps/mobile/components/computers/computer-keyboard-bar.tsx
 msgid "Show keyboard"
 msgstr "Show keyboard"
+
+#: apps/web/src/pages/hospital/leave/LeaveReasonsField.tsx
+msgid "Show leave reasons"
+msgstr "Show leave reasons"
 
 #: apps/web/src/pages/space/Artifacts.tsx
 msgid "Show list"
@@ -11376,6 +12692,10 @@ msgstr "Show transcript: {title}, {duration}"
 #: apps/web/src/pages/shell/chat/routine-event-row.tsx
 msgid "Show webhook key"
 msgstr "Show webhook key"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Shown once and valid for seven days. Give each doctor only their own password. They must change it at sign-in."
+msgstr "Shown once and valid for seven days. Give each doctor only their own password. They must change it at sign-in."
 
 #: apps/web/src/pages/settings/AccountSettingsOverlay.tsx
 msgid "Sidebar density"
@@ -11444,6 +12764,10 @@ msgstr "Sign in with demo account"
 #: apps/web/src/components/account/PasskeySignIn.tsx
 msgid "Sign in with passkey"
 msgstr "Sign in with passkey"
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Sign in with your personal doctor account"
+msgstr "Sign in with your personal doctor account"
 
 #: apps/mobile/app/(settings)/account.tsx
 #: apps/mobile/app/paywall.tsx
@@ -11738,6 +13062,10 @@ msgstr "Speak message"
 msgid "Speaking"
 msgstr "Speaking"
 
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Specialty"
+msgstr "Specialty"
+
 #: apps/mobile/app/page-share.tsx
 #: apps/web/src/components/pages/SharePopover.tsx
 #: packages/i18n/src/page-review.ts
@@ -11910,6 +13238,10 @@ msgstr "Stopped."
 msgid "Storage"
 msgstr "Storage"
 
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Store Corp IDs as text in Excel to preserve leading zeros."
+msgstr "Store Corp IDs as text in Excel to preserve leading zeros."
+
 #: apps/web/src/pages/integrations/McpServerForm.tsx
 msgid "Stored encrypted"
 msgstr "Stored encrypted"
@@ -11938,6 +13270,35 @@ msgstr "Submit"
 #: apps/web/src/pages/plugins/plugin-browse.tsx
 msgid "Submit a plugin"
 msgstr "Submit a plugin"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Submit change"
+msgstr "Submit change"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Submit for approval"
+msgstr "Submit for approval"
+
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/hospital/leave/DoctorDuties.tsx
+msgid "Submit request"
+msgstr "Submit request"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Submitted {0}"
+msgstr "Submitted {0}"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Submitted <0>{0}</0>"
+msgstr "Submitted <0>{0}</0>"
+
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+msgid "Submitted for review."
+msgstr "Submitted for review."
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Submitted. You can withdraw here until you refresh or leave this page."
+msgstr "Submitted. You can withdraw here until you refresh or leave this page."
 
 #: apps/mobile/app/paywall.tsx
 #: apps/web/src/components/billing/CreditChoice.tsx
@@ -12079,6 +13440,10 @@ msgstr "Tap to open"
 msgid "Target"
 msgstr "Target"
 
+#: apps/web/src/pages/call-requests/DutyFields.tsx
+msgid "Target date"
+msgstr "Target date"
+
 #: apps/web/src/components/teach/TeachComputerOverlay.tsx
 msgid "Teach a task"
 msgstr "Teach a task"
@@ -12117,6 +13482,14 @@ msgstr "Template"
 #: apps/web/src/pages/plugins/PluginsOverlay.tsx
 msgid "Templates"
 msgstr "Templates"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Temporary password for {corpId}"
+msgstr "Temporary password for {corpId}"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Temporary passwords"
+msgstr "Temporary passwords"
 
 #: apps/mobile/app/paywall.tsx
 msgid "Terms"
@@ -12212,6 +13585,10 @@ msgstr "The checkpoint operation could not be completed. Please try again."
 msgid "checkpoint.internal"
 msgstr "The checkpoint operation failed. Check workspace status before trying again."
 
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "The changes may have been saved. Reload the contact list and check it before retrying. If temporary passwords were lost, reset them individually in Doctor accounts."
+msgstr "The changes may have been saved. Reload the contact list and check it before retrying. If temporary passwords were lost, reset them individually in Doctor accounts."
+
 #: apps/web/src/components/computers/ComputerHomeVersions.tsx
 msgid "The computer gets the files from the chosen time when it next starts. Its current files stay restorable."
 msgstr "The computer gets the files from the chosen time when it next starts. Its current files stay restorable."
@@ -12219,6 +13596,22 @@ msgstr "The computer gets the files from the chosen time when it next starts. It
 #: apps/mobile/components/computers/computer-home-versions.tsx
 msgid "The computer gets these files when it next starts. Its current files stay restorable."
 msgstr "The computer gets these files when it next starts. Its current files stay restorable."
+
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "The contact list contains conflicting verified IDs. Resolve them before exporting."
+msgstr "The contact list contains conflicting verified IDs. Resolve them before exporting."
+
+#: apps/web/src/pages/hospital/leave/Policy.tsx
+msgid "The daily specialty limit is half the junior or senior headcount for that month, rounded down to at least one. Out1 and Out2 are excluded from the headcount. Blank participation counts as In. Doctors without a specialty are excluded from this check. Personal caps use the starting month."
+msgstr "The daily specialty limit is half the junior or senior headcount for that month, rounded down to at least one. Out1 and Out2 are excluded from the headcount. Blank participation counts as In. Doctors without a specialty are excluded from this check. Personal caps use the starting month."
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "The doctor details changed. Check the current name before continuing."
+msgstr "The doctor details changed. Check the current name before continuing."
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "The file is too large. Keep up to 1,000 doctors and remove unused sheets or columns."
+msgstr "The file is too large. Keep up to 1,000 doctors and remove unused sheets or columns."
 
 #: packages/i18n/src/bot-removal.ts
 msgid "The group {names} will be deleted too, including its messages, files, and pages."
@@ -12251,6 +13644,14 @@ msgstr "The owner may have turned off its link or deleted it."
 msgid "The page and selected comment are sent to draft a revision."
 msgstr "The page and selected comment are sent to draft a revision."
 
+#: apps/web/src/pages/hospital/leave/DoctorLogin.tsx
+msgid "The password change could not be confirmed. Sign in with your new password. If that fails, ask your manager for a new temporary password."
+msgstr "The password change could not be confirmed. Sign in with your new password. If that fails, ask your manager for a new temporary password."
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "The password may have changed. Refresh the list and issue a new password if you did not receive it."
+msgstr "The password may have changed. Refresh the list and issue a new password if you did not receive it."
+
 #: apps/mobile/lib/cards/run-error-presentation.ts
 msgid "The provider couldn't serve the model selected for this bot."
 msgstr "The provider couldn't serve the model selected for this bot."
@@ -12266,6 +13667,11 @@ msgstr "The provider refused the key this bot used for its reply."
 #: apps/web/src/lib/bots/agent-import-errors.ts
 msgid "The reply looks cut off. Ask the Bot for the rest, then paste both."
 msgstr "The reply looks cut off. Ask the Bot for the rest, then paste both."
+
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "The request could not be completed."
+msgstr "The request could not be completed."
 
 #: apps/mobile/app/computer.tsx
 #: apps/web/src/lib/computers/computer-screen.ts
@@ -12307,6 +13713,14 @@ msgstr "The server had a problem. Try again in a moment."
 msgid "The shared link stops working"
 msgstr "The shared link stops working"
 
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "The sources did not return the same workspace and month. Reopen the export and try again."
+msgstr "The sources did not return the same workspace and month. Reopen the export and try again."
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "The submission may have been saved. Retry on this page. If you leave or sign in again, ask the manager to check before submitting it again."
+msgstr "The submission may have been saved. Retry on this page. If you leave or sign in again, ask the manager to check before submitting it again."
+
 #: apps/mobile/app/meeting-transcript.tsx
 #: apps/web/src/pages/shell/meetings/meeting-transcript.tsx
 msgid "The transcript will be removed from Rakazo."
@@ -12321,6 +13735,19 @@ msgstr "The unused difference is credited to your next invoice."
 #: apps/web/src/lib/checkpoint-i18n.ts
 msgid "checkpoint.conflict"
 msgstr "The workspace is busy or unavailable. Check its status before trying again."
+
+#. js-lingui-explicit-id
+#: apps/web/src/lib/checkpoint-i18n.ts
+msgid "checkpoint.offline"
+msgstr "The bot's computer is offline. Start it to use checkpoint actions."
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "The workspace changed. Reopen Duty Requests."
+msgstr "The workspace changed. Reopen Duty Requests."
+
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "The workspace changed. Reopen the export and try again."
+msgstr "The workspace changed. Reopen the export and try again."
 
 #: apps/mobile/components/settings/space-bots-model.tsx
 msgid "Their own model is cleared. You can pick one again in each bot."
@@ -12488,9 +13915,21 @@ msgstr "This deletes all {count} versions of this artifact. This can't be undone
 msgid "This device"
 msgstr "This device"
 
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "This doctor is inactive. Contact your manager."
+msgstr "This doctor is inactive. Contact your manager."
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "This doctor is not in the Doctor Contact List."
+msgstr "This doctor is not in the Doctor Contact List."
+
 #: apps/web/src/components/pages/PageReviewHost.tsx
 msgid "This draft isn't available"
 msgstr "This draft isn't available"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "This ends the current Guest session. Use the new email next time."
+msgstr "This ends the current Guest session. Use the new email next time."
 
 #: apps/web/src/lib/bots/agent-import-errors.ts
 msgid "This export is newer than Rakazo can read. Update Rakazo and try again."
@@ -12597,6 +14036,10 @@ msgstr "This page couldn't load"
 msgid "This page isn't available"
 msgstr "This page isn't available"
 
+#: apps/web/src/pages/CallRequests.tsx
+msgid "This page was cleared. The server could not confirm sign-out."
+msgstr "This page was cleared. The server could not confirm sign-out."
+
 #: apps/mobile/app/routine.tsx
 #: apps/mobile/app/routines.tsx
 msgid "This permanently deletes the routine and its run history."
@@ -12626,6 +14069,10 @@ msgstr "This removes the connection from every space."
 #: apps/mobile/app/index.tsx
 msgid "This removes the space for everyone."
 msgstr "This removes the space for everyone."
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "This request changed while you were editing. Your draft is kept. Discard these edits to load the current version."
+msgstr "This request changed while you were editing. Your draft is kept. Discard these edits to load the current version."
 
 #: apps/web/src/pages/auth/Auth.tsx
 msgid "This reset link is invalid or expired"
@@ -12666,6 +14113,10 @@ msgstr "This Space keeps its own vault, so its bots can't use account items."
 #: packages/i18n/src/vault.ts
 msgid "This Space keeps its own vault. Its bots save and use items there, not here: open the Space's settings, then Vault."
 msgstr "This Space keeps its own vault. Its bots save and use items there, not here: open the Space's settings, then Vault."
+
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "This submission page belongs to {0}. Switch to that workspace to copy its link or manage its password."
+msgstr "This submission page belongs to {0}. Switch to that workspace to copy its link or manage its password."
 
 #: apps/mobile/app/(settings)/model-connection.tsx
 #: apps/web/src/pages/model-settings/connection-controls.tsx
@@ -12720,6 +14171,10 @@ msgstr "Timezone"
 msgid "Timing may differ"
 msgstr "Timing may differ"
 
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Tip: If leave spans months, export each relevant month so the Bot can schedule across the boundary."
+msgstr "Tip: If leave spans months, export each relevant month so the Bot can schedule across the boundary."
+
 #: apps/mobile/components/vault/vault-item-editor.tsx
 #: apps/web/src/pages/space/Board.tsx
 msgid "Title"
@@ -12745,6 +14200,10 @@ msgstr "To add"
 #: apps/web/src/pages/space/ticket-status.ts
 msgid "To do"
 msgstr "To do"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "To merge, verify which email to keep and clear the obsolete email in the other profile first."
+msgstr "To merge, verify which email to keep and clear the obsolete email in the other profile first."
 
 #: apps/mobile/lib/settings/ai-consent.ts
 msgid "To turn this off, use Withdraw all permissions in Account → AI data sharing."
@@ -12780,6 +14239,14 @@ msgstr "Tomorrow"
 #: apps/mobile/lib/api/user-error.ts
 msgid "Too many attempts. Try again in a few minutes."
 msgstr "Too many attempts. Try again in a few minutes."
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Too many attempts. Try again later."
+msgstr "Too many attempts. Try again later."
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Too many sign-in attempts. Try again later."
+msgstr "Too many sign-in attempts. Try again later."
 
 #: apps/mobile/lib/thread/send/thread-feedback.ts
 msgid "Too many unsent messages"
@@ -13011,6 +14478,14 @@ msgstr "Type without recording"
 msgid "Type your answer"
 msgstr "Type your answer"
 
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Unable to complete review."
+msgstr "Unable to complete review."
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Unable to review the list."
+msgstr "Unable to review the list."
+
 #: apps/mobile/components/inbox/bot-organize-modal.tsx
 #: apps/mobile/components/inbox/chat-menu-items.ios.tsx
 #: apps/mobile/lib/inbox/inbox-spaces.ts
@@ -13047,6 +14522,14 @@ msgstr "Unlink"
 msgid "Unlisted model"
 msgstr "Unlisted model"
 
+#: apps/web/src/pages/hospital/UnlockEdit.tsx
+msgid "Unlock Edit"
+msgstr "Unlock Edit"
+
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Unlock editing to enter leave for a doctor."
+msgstr "Unlock editing to enter leave for a doctor."
+
 #: apps/mobile/components/calls/CallCard.tsx
 #: apps/web/src/components/call/CallCard.tsx
 msgid "Unmute"
@@ -13068,6 +14551,10 @@ msgstr "unread"
 #: apps/web/src/pages/space/ActivityList.tsx
 msgid "Unread"
 msgstr "Unread"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Unsaved changes"
+msgstr "Unsaved changes"
 
 #: apps/mobile/lib/thread/send/unsent-send-warning.ts
 msgid "Unsent messages"
@@ -13112,6 +14599,11 @@ msgstr "Up to {limit} sites."
 #: packages/i18n/src/computer-usage.ts
 msgid "Up to {vcpus} vCPU and {memoryGb} GB, {hours} Standard computer hours a month"
 msgstr "Up to {vcpus} vCPU and {memoryGb} GB, {hours} Standard computer hours a month"
+
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/hospital/leave/DoctorDuties.tsx
+msgid "Up to 5 requests per month."
+msgstr "Up to 5 requests per month."
 
 #: apps/web/src/components/DesktopUpdates.tsx
 msgid "Up to date"
@@ -13181,6 +14673,10 @@ msgstr "Updated routine \"{name}\""
 #: apps/web/src/pages/settings/settings-nav.ts
 msgid "Updates"
 msgstr "Updates"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Updates not confirmed: {0}. Check the refreshed list before trying again."
+msgstr "Updates not confirmed: {0}. Check the refreshed list before trying again."
 
 #. placeholder {0}: update.name
 #: apps/web/src/components/computers/ComputerUpdateProgress.tsx
@@ -13287,9 +14783,17 @@ msgstr "Use an account with the same email address"
 msgid "Use an http or https URL"
 msgstr "Use an http or https URL"
 
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Use at least 12 characters."
+msgstr "Use at least 12 characters."
+
 #: apps/mobile/app/server.tsx
 msgid "Use default server"
 msgstr "Use default server"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Use each Excel column only once."
+msgstr "Use each Excel column only once."
 
 #: apps/mobile/app/(settings)/plugin.tsx
 #: apps/web/src/components/integrations/plugin-marketplace.tsx
@@ -13339,6 +14843,10 @@ msgstr "Use saved main model"
 #: apps/mobile/components/settings/space-bots-model.tsx
 msgid "Use space default"
 msgstr "Use space default"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Use up to 48 letters, numbers, dots, hyphens or underscores for the Corp ID."
+msgstr "Use up to 48 letters, numbers, dots, hyphens or underscores for the Corp ID."
 
 #: apps/web/src/components/models/ProviderSettingsForm.tsx
 msgid "Use up to 512 letters, digits, _ or -."
@@ -13445,10 +14953,30 @@ msgstr "Vault"
 msgid "Vault full"
 msgstr "Vault full"
 
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Verified"
+msgstr "Verified"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Verified (Guest)"
+msgstr "Verified (Guest)"
+
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Verify an active doctor in the Doctor Contact List first."
+msgstr "Verify an active doctor in the Doctor Contact List first."
+
 #: apps/mobile/components/integrations/add-custom-integration.tsx
 #: apps/web/src/pages/plugins/source-form.tsx
 msgid "Verify and add"
 msgstr "Verify and add"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "Verify the doctor's identity and active status."
+msgstr "Verify the doctor's identity and active status."
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Verify this doctor in the Doctor Contact List."
+msgstr "Verify this doctor in the Doctor Contact List."
 
 #: apps/web/src/pages/plugins/source-form.tsx
 msgid "Verifying…"
@@ -13457,6 +14985,10 @@ msgstr "Verifying…"
 #: apps/web/src/pages/space/Artifacts.tsx
 msgid "Version"
 msgstr "Version"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Version {0}"
+msgstr "Version {0}"
 
 #: apps/mobile/app/artifact.tsx
 msgid "Versions"
@@ -13560,6 +15092,10 @@ msgstr "Wake"
 msgid "Wallet"
 msgstr "Wallet"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Warnings acknowledged at approval"
+msgstr "Warnings acknowledged at approval"
+
 #: apps/web/src/components/billing/CreditChoice.tsx
 msgid "Web, desktop and mobile"
 msgstr "Web, desktop and mobile"
@@ -13591,6 +15127,10 @@ msgstr "week"
 #: packages/i18n/src/cron.ts
 msgid "Weekdays"
 msgstr "Weekdays"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "Weekend leave needs a full Friday or Monday."
+msgstr "Weekend leave needs a full Friday or Monday."
 
 #: packages/i18n/src/cron.ts
 msgid "Weekends"
@@ -13794,6 +15334,10 @@ msgstr "Works with"
 msgid "Works with your ChatGPT or Claude plan."
 msgstr "Works with your ChatGPT or Claude plan."
 
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Worksheet"
+msgstr "Worksheet"
+
 #: apps/web/src/components/models/ProviderSettingsForm.tsx
 msgid "Workspace"
 msgstr "Workspace"
@@ -13864,6 +15408,10 @@ msgstr "You can close this tab if it does not redirect automatically."
 msgid "You can close this window."
 msgstr "You can close this window."
 
+#: apps/web/src/pages/hospital/leave/GuestLeave.tsx
+msgid "You can review and amend requests made in this session. For earlier requests, contact your manager."
+msgstr "You can review and amend requests made in this session. For earlier requests, contact your manager."
+
 #: apps/web/src/components/call/VoiceChatCard.tsx
 msgid "You declined"
 msgstr "You declined"
@@ -13886,6 +15434,10 @@ msgstr "Your account"
 #: packages/i18n/src/run-error.ts
 msgid "Your Anthropic"
 msgstr "Your Anthropic"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Your approved leave stays unchanged."
+msgstr "Your approved leave stays unchanged."
 
 #: apps/web/src/pages/plugins/manage-view.tsx
 msgid "Your apps"
@@ -13954,6 +15506,10 @@ msgstr "Your email address"
 msgid "Your free trial has started"
 msgstr "Your free trial has started"
 
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+msgid "Your manager updated this request. Contact them to confirm the current dates."
+msgstr "Your manager updated this request. Contact them to confirm the current dates."
+
 #. js-lingui-explicit-id
 #: packages/i18n/src/run-error.ts
 msgid "Your model provider"
@@ -14006,6 +15562,10 @@ msgstr "Your plan becomes {tierTargetLabel} when your trial ends."
 msgid "Your plan does not include this size."
 msgstr "Your plan does not include this size."
 
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Your profile is no longer available. Sign out and ask your manager to check the Corp ID."
+msgstr "Your profile is no longer available. Sign out and ask your manager to check the Corp ID."
+
 #: apps/mobile/lib/settings/ai-consent.ts
 msgid "Your recordings and the text you play are sent for transcription and speech."
 msgstr "Your recordings and the text you play are sent for transcription and speech."
@@ -14014,6 +15574,14 @@ msgstr "Your recordings and the text you play are sent for transcription and spe
 #: apps/web/src/components/call/AiDataConsentDialog.tsx
 msgid "Your recordings are sent for transcription, and text you play is sent to generate speech."
 msgstr "Your recordings are sent for transcription, and text you play is sent to generate speech."
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Your request may have been saved. Retry here without changing it. If you leave this page, check with your manager before submitting again."
+msgstr "Your request may have been saved. Retry here without changing it. If you leave this page, check with your manager before submitting again."
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Your session ended. Sign in again."
+msgstr "Your session ended. Sign in again."
 
 #: apps/mobile/components/inbox/inbox-error-state.tsx
 msgid "Your session expired"

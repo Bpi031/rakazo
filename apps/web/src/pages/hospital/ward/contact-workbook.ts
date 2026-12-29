@@ -1,4 +1,5 @@
 import type { HospitalWardDoctor } from "@rakazo/contracts";
+import { rosterParticipation } from "@rakazo/contracts";
 import { strToU8, zipSync } from "fflate";
 import type { WardMonth } from "../../ward-assignment/model";
 import type { ReviewAnalysis, ReviewCell } from "../../ward-assignment/review/review-types";
@@ -64,12 +65,12 @@ function contactRows(
         team,
         priority,
         eligibleCall,
-        participation,
+        rosterParticipation(participation),
         position,
         specialty,
         senior ? "Yes" : "No",
         names.join(", "),
-        doctor.monthConfirmed === false ? "No" : "Yes",
+        !participation || doctor.monthConfirmed === false ? "No" : "Yes",
         names.length ? "Yes" : "No",
       ];
     }),

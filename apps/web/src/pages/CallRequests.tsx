@@ -3,26 +3,28 @@ import { I18nProvider } from "@lingui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type {
   CallRequestDoctorView,
+  CallRequestGuestView,
   CallRequestKind,
   CallRequestManagerView,
   CallRequestPortalSignIn,
-  CallRequestPublicRow,
-  CallRequestPublicView,
   CallRequestRow,
   CallRequestSubmitted,
 } from "@rakazo/contracts";
+import { bestEffort } from "@rakazo/logging/best-effort";
 import {
   Button,
-  Field,
   FieldGroup,
-  FieldLabel,
   Input,
   InputRevealLabelsProvider,
   Label,
   OptionSelect,
   Skeleton,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
 } from "@rakazo/ui-web";
-import { useQuery } from "@tanstack/react-query";
+
 import { ArrowLeft, CircleMinus, Download, Undo2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -43,15 +45,19 @@ import { loadUiCatalog } from "../lib/locale/i18n";
 import type { SaveScope } from "../lib/query/query";
 import { useManagedOperation } from "../lib/query/use-managed-operation";
 import { useEventListener } from "../lib/use-event-listener";
+import { DutyFields, RequestKind } from "./call-requests/DutyFields";
 import type { RequestRemovalDecision } from "./call-requests/ExcludeRequestDialog";
 import { ExcludeRequestDialog } from "./call-requests/ExcludeRequestDialog";
+import type { GuestSession } from "./call-requests/GuestRegistration";
+import { GuestRegistration } from "./call-requests/GuestRegistration";
 import type { ExclusionNotice } from "./call-requests/MonthRequests";
 import { MonthRequests } from "./call-requests/MonthRequests";
 import { CallRequestPortalSettings } from "./call-requests/PortalSettings";
+import { GuestLeave } from "./hospital/leave/GuestLeave";
 
-function useDutyRequestsTitle() {
+function useDutyRequestsTitle(guest = false) {
   const { t } = useLingui();
-  const title = t`Duty Requests`;
+  const title = guest ? t`Duty requests and leave` : t`Duty Requests`;
   useEffect(() => {
     const previous = document.title;
     document.title = title;
@@ -74,23 +80,6 @@ function Page({ children, doctorLanguage }: { children: ReactNode; doctorLanguag
       </div>
     </main>
   );
-}
-
-function RequestKind({ kind }: { kind: CallRequestRow["kind"] }) {
-  switch (kind) {
-    case "no_duty":
-      return <Trans>No duty</Trans>;
-    case "no_call":
-      return <Trans>No call</Trans>;
-    case "no_round":
-      return <Trans>No round</Trans>;
-    case "prefer_call":
-      return <Trans>Prefer call</Trans>;
-    case "prefer_round":
-      return <Trans>Prefer round</Trans>;
-    case "other":
-      return <Trans>Other</Trans>;
-  }
 }
 
 function usePageSignal() {
@@ -135,6 +124,7 @@ export function DoctorCallRequestsPage({ portalId }: { portalId: string }) {
   return (
     <I18nProvider i18n={portalI18n}>
       <DoctorCallRequestsPortal
+        key={portalId}
         base={`/${encodeURIComponent(portalId)}`}
         language={language}
         onLanguageChange={setLanguage}
@@ -153,7 +143,7 @@ function DoctorCallRequestsPortal({
   onLanguageChange: (language: DoctorLanguage) => void;
 }) {
   const { i18n, t } = useLingui();
-  const title = useDutyRequestsTitle();
+  const title = useDutyRequestsTitle(true);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -161,17 +151,30 @@ function DoctorCallRequestsPortal({
     null,
   );
   const signIn = useManagedOperation();
-  const busy = signIn.pending;
+  const signOut = useManagedOperation();
+  const busy = signIn.pending || signOut.pending;
   const signInAttempt = useRef<AbortController | null>(null);
   useEffect(() => () => signInAttempt.current?.abort(), []);
+  const revoke = useCallback(async () => {
+    if (!sessionToken) return;
+    try {
+      await callRequestApi(`${base}/sign-out`, { body: {}, sessionToken });
+    } catch (cause) {
+      if (!(cause instanceof CallRequestApiError && cause.status === 401)) throw cause;
+    }
+  }, [base, sessionToken]);
   const clearExpiredSession = useCallback(() => {
+    void bestEffort("end invalid Guest session", revoke());
     setError("expired");
     setSessionToken(null);
-  }, []);
+    setUsername("");
+    setPassword("");
+  }, [revoke]);
 
   // A browser restoring this document must not restore its shared login or private request details.
   useEventListener(window, "pagehide", () => {
     signInAttempt.current?.abort();
+    void bestEffort("end Guest session on page exit", revoke());
     flushSync(() => {
       setSessionToken(null);
       setUsername("");
@@ -181,6 +184,7 @@ function DoctorCallRequestsPortal({
   });
 
   function submitSignIn() {
+    signOut.reset();
     signIn.run(async (scope) => {
       const controller = new AbortController();
       signInAttempt.current = controller;
@@ -210,14 +214,9 @@ function DoctorCallRequestsPortal({
   return (
     <InputRevealLabelsProvider show={t`Show password`} hide={t`Hide password`}>
       <Page doctorLanguage={i18n.locale || "en"}>
-        <header className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+        <header className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
-          {sessionToken && (
-            <p className="col-span-2 row-start-2 text-center text-sm text-muted-foreground md:col-span-1 md:col-start-2 md:row-start-1">
-              <Trans>Up to 5 requests per month.</Trans>
-            </p>
-          )}
-          <div className="col-start-2 row-start-1 flex items-center justify-self-end gap-2 md:col-start-3">
+          <div className="flex items-center gap-2">
             <OptionSelect
               value={language}
               options={doctorLanguages}
@@ -226,14 +225,22 @@ function DoctorCallRequestsPortal({
               className="w-auto min-w-24 sm:min-w-28"
             />
             {sessionToken && (
-              <Button variant="ghost" onClick={() => setSessionToken(null)}>
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  signOut.run(revoke);
+                  setSessionToken(null);
+                  setUsername("");
+                  setPassword("");
+                }}
+              >
                 <Trans>Sign out</Trans>
               </Button>
             )}
           </div>
         </header>
         {sessionToken ? (
-          <DoctorRequestForm
+          <GuestRequests
             base={base}
             sessionToken={sessionToken}
             onSessionExpired={clearExpiredSession}
@@ -246,6 +253,9 @@ function DoctorCallRequestsPortal({
               if (username.trim() && password) submitSignIn();
             }}
           >
+            <p className="text-body font-medium">
+              <Trans>Guest sign-in for rotating doctors</Trans>
+            </p>
             <div className="space-y-2">
               <Label htmlFor="doctor-portal-username">
                 <Trans>Username</Trans>
@@ -276,6 +286,11 @@ function DoctorCallRequestsPortal({
                 onChange={(event) => setPassword(event.target.value)}
               />
             </div>
+            {signOut.error && (
+              <p role="alert" className="text-sm text-destructive">
+                <Trans>This page was cleared. The server could not confirm sign-out.</Trans>
+              </p>
+            )}
             {error && (
               <p role="alert" className="text-sm text-destructive">
                 {error === "credentials" && <Trans>Incorrect username or password.</Trans>}
@@ -296,58 +311,90 @@ function DoctorCallRequestsPortal({
   );
 }
 
+function GuestRequests(session: GuestSession) {
+  const [guest, setGuest] = useState<CallRequestGuestView>();
+  const [lost, setLost] = useState(false);
+  const [leaveActive, setLeaveActive] = useState(false);
+  if (!guest) return <GuestRegistration {...session} onRegistered={setGuest} />;
+  if (guest.state !== "registered")
+    return (
+      <p role="status" className="text-body">
+        <Trans>Awaiting manager verification. Sign in again once approved.</Trans>
+      </p>
+    );
+  if (lost)
+    return (
+      <p role="alert" className="text-body text-destructive">
+        <Trans>
+          Your profile is no longer available. Sign out and ask your manager to check the Corp ID.
+        </Trans>
+      </p>
+    );
+  return (
+    <Tabs
+      defaultValue="duty"
+      className="gap-5"
+      onValueChange={(value) => setLeaveActive(value === "leave")}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <TabsList>
+          <TabsTrigger value="duty">
+            <Trans>Duty requests</Trans>
+          </TabsTrigger>
+          <TabsTrigger value="leave">
+            <Trans context="doctor time off">Leave</Trans>
+          </TabsTrigger>
+        </TabsList>
+        <p className="wrap-anywhere text-body-sm">
+          <span className="font-medium">{guest.name}</span> ({guest.corpId})
+        </p>
+      </div>
+      <TabsContent value="duty" keepMounted className="space-y-4">
+        <DoctorRequestForm
+          {...session}
+          guest={guest}
+          onRename={(name) => setGuest({ ...guest, name })}
+          onLost={() => setLost(true)}
+        />
+      </TabsContent>
+      <TabsContent value="leave" keepMounted>
+        <GuestLeave {...session} active={leaveActive} />
+      </TabsContent>
+    </Tabs>
+  );
+}
+
 function DoctorRequestForm({
   base,
   sessionToken,
   onSessionExpired,
-}: {
-  base: string;
-  sessionToken: string;
-  onSessionExpired: () => void;
+  guest,
+  onRename,
+  onLost,
+}: GuestSession & {
+  guest: CallRequestGuestView;
+  onRename: (name: string) => void;
+  onLost: () => void;
 }) {
-  const { i18n, t } = useLingui();
-  const [requests, setRequests] = useState<(CallRequestPublicRow & { key: number })[] | null>(null);
-  // Two doctors can share a name and submit in the same millisecond. Log keys stay local.
-  const nextKey = useRef(0);
+  const { t } = useLingui();
+  const { corpId } = guest;
   const pendingOperations = useRef(new Map<string, string>());
-  const [registrationUrl, setRegistrationUrl] = useState("");
   const [own, setOwn] = useState<CallRequestSubmitted[]>([]);
-  const [corpId, setCorpId] = useState("");
-  const [missingDoctor, setMissingDoctor] = useState(false);
-  const normalizedCode = corpId.trim().toUpperCase();
-  const identity = useQuery({
-    queryKey: ["call-request-doctor", base, normalizedCode],
-    queryFn: ({ signal }) =>
-      callRequestApi<CallRequestDoctorView>(`${base}/doctor`, {
-        body: { corpId: normalizedCode },
-        sessionToken,
-        signal,
-      }),
-    enabled: /^[A-Z0-9_.-]{1,48}$/.test(normalizedCode),
-    retry: false,
-    gcTime: 0,
-  });
-  useEffect(() => {
-    if (identity.error instanceof CallRequestApiError && identity.error.status === 401)
-      onSessionExpired();
-  }, [identity.error, onSessionExpired]);
   const [date, setDate] = useState("");
   const [kind, setKind] = useState<CallRequestKind | "">("");
-  const [loading, setLoading] = useState(true);
-  const [loadAttempt, setLoadAttempt] = useState(0);
   const write = useManagedOperation();
   const busy = write.pending;
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const pageSignal = usePageSignal();
-  const submittedTime = new Intl.DateTimeFormat(i18n.locale || "en", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
   const showRequestError = useCallback(
     (cause: unknown) => {
       const status = cause instanceof CallRequestApiError ? cause.status : undefined;
-      if (status === 401) onSessionExpired();
+      if (
+        status === 401 ||
+        (cause instanceof CallRequestApiError && cause.code === "profile_changed")
+      )
+        onSessionExpired();
       else if (status === 409)
         setError(
           cause instanceof Error
@@ -360,31 +407,12 @@ function DoctorRequestForm({
     [onSessionExpired, t],
   );
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    void callRequestApi<CallRequestPublicView>(base, { sessionToken, signal: controller.signal })
-      .then(({ requests, spaceId }) => {
-        if (controller.signal.aborted) return;
-        setRegistrationUrl(`/leave/${encodeURIComponent(spaceId)}`);
-        setRequests(requests.map((row) => ({ ...row, key: nextKey.current++ })));
-      })
-      .catch((cause: unknown) => {
-        if (!controller.signal.aborted) showRequestError(cause);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-    return () => controller.abort();
-  }, [base, loadAttempt, sessionToken, showRequestError]);
-
   function run(action: (signal: AbortSignal, scope: SaveScope) => Promise<void>) {
     const signal = pageSignal.current?.signal;
     if (!signal) return;
     write.run(async (scope) => {
       setError("");
       setNotice("");
-      setMissingDoctor(false);
       try {
         await action(signal, scope);
       } catch (cause) {
@@ -400,14 +428,7 @@ function DoctorRequestForm({
         className="rounded-xl border border-border bg-card p-4 sm:p-5"
         onSubmit={(event) => {
           event.preventDefault();
-          if (
-            !requests ||
-            identity.data?.state !== "registered" ||
-            !corpId.trim() ||
-            !date ||
-            !kind
-          )
-            return;
+          if (!date || !kind) return;
           run(async (signal, scope) => {
             const input = JSON.stringify([corpId.trim().toUpperCase(), date, kind]);
             if (!pendingOperations.current.has(input))
@@ -417,7 +438,7 @@ function DoctorRequestForm({
               response = await callRequestApi<CallRequestSubmitted>(`${base}/requests`, {
                 body: {
                   corpId,
-                  confirmedName: identity.data?.name,
+                  confirmedName: guest.name,
                   date,
                   kind,
                   operationId: pendingOperations.current.get(input)!,
@@ -433,21 +454,25 @@ function DoctorRequestForm({
                   );
                 return;
               }
-              if (cause.code === "identity_changed") await identity.refetch();
-              if (!(cause.status === 404)) throw cause;
-              if (!signal.aborted && scope.isCurrent()) setMissingDoctor(true);
-              return;
+              if (cause.code === "identity_changed" && scope.isCurrent() && !signal.aborted) {
+                const current = await callRequestApi<CallRequestDoctorView>(`${base}/doctor`, {
+                  sessionToken,
+                  signal,
+                  body: { corpId },
+                });
+                if (signal.aborted || !scope.isCurrent()) return;
+                if (current.state !== "registered" || !current.name) return onLost();
+                onRename(current.name);
+              }
+              if (cause.status === 404 && !signal.aborted && scope.isCurrent()) return onLost();
+              throw cause;
             }
             if (signal.aborted || !scope.isCurrent()) return;
             pendingOperations.current.delete(input);
             if (response.withdrawn) {
               setNotice(t`Request withdrawn.`);
-              setLoadAttempt((attempt) => attempt + 1);
               return;
             }
-            const { name, submittedAt } = response.request;
-            const row = { name, submittedAt, key: nextKey.current++ };
-            setRequests((previous) => [row, ...(previous ?? [])]);
             setOwn((previous) => [
               response,
               ...previous.filter((item) => item.request.id !== response.request.id),
@@ -458,134 +483,28 @@ function DoctorRequestForm({
           });
         }}
       >
-        <fieldset disabled={busy || !requests || loading}>
-          <FieldGroup className="grid gap-4 md:grid-cols-[repeat(3,minmax(0,1fr))_auto] md:items-end">
-            <Field>
-              <FieldLabel htmlFor="call-corp-id">
-                <Trans>Corp ID</Trans>
-              </FieldLabel>
-              <Input
-                id="call-corp-id"
-                required
-                maxLength={48}
-                autoCapitalize="characters"
-                spellCheck={false}
-                value={corpId}
-                onChange={(event) => {
-                  setCorpId(event.target.value);
-                  setMissingDoctor(false);
-                }}
-              />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="call-date">
-                <Trans>Target date</Trans>
-              </FieldLabel>
-              <Input
-                id="call-date"
-                type="date"
-                required
-                min="1900-01-01"
-                max="2199-12-31"
-                value={date}
-                onChange={(event) => setDate(event.target.value)}
-              />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="call-kind">
-                <Trans>Request category</Trans>
-              </FieldLabel>
-              <OptionSelect
-                id="call-kind"
-                disabled={busy || !requests}
-                required
-                value={kind}
-                onValueChange={setKind}
-                options={[
-                  { value: "", label: t`Choose a category`, disabled: true },
-                  { value: "no_duty", label: t`No duty` },
-                  { value: "no_call", label: t`No call` },
-                  { value: "no_round", label: t`No round` },
-                  { value: "prefer_call", label: t`Prefer call` },
-                  { value: "prefer_round", label: t`Prefer round` },
-                ]}
-              />
-            </Field>
-            <Button
-              type="submit"
-              className="justify-self-start"
-              disabled={identity.data?.state !== "registered" || !corpId.trim() || !date || !kind}
-            >
+        <fieldset disabled={busy}>
+          <p className="mb-3 text-body-sm text-muted-foreground">
+            <Trans>Up to 5 requests per month.</Trans>
+          </p>
+          <FieldGroup className="grid gap-4 md:grid-cols-[repeat(2,minmax(0,1fr))_auto] md:items-end">
+            <DutyFields
+              date={date}
+              setDate={setDate}
+              kind={kind}
+              setKind={setKind}
+              disabled={busy}
+            />
+            <Button type="submit" className="justify-self-start" disabled={busy || !date || !kind}>
               <Trans>Submit request</Trans>
             </Button>
           </FieldGroup>
-          <div className="mt-2 empty:hidden" aria-live="polite">
-            {identity.isFetching ? (
-              <p className="text-xs text-muted-foreground">
-                <Trans>Checking doctor…</Trans>
-              </p>
-            ) : identity.data && identity.data.state !== "missing" ? (
-              <p
-                className={
-                  identity.data.state === "registered" ? "text-sm" : "text-sm text-warning"
-                }
-              >
-                {identity.data.state === "registered"
-                  ? identity.data.name
-                  : identity.data.state === "unverified"
-                    ? t`Identity awaiting verification. Contact the directory maintainer.`
-                    : identity.data.state === "inactive"
-                      ? t`This doctor is inactive. Contact the directory maintainer.`
-                      : t`Corp ID not found. Register in Leave first.`}
-              </p>
-            ) : identity.isError ? (
-              <p role="alert" className="text-xs text-destructive">
-                <Trans>Could not check the doctor.</Trans>{" "}
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => void identity.refetch()}
-                >
-                  <Trans>Retry</Trans>
-                </Button>
-              </p>
-            ) : null}
-          </div>
         </fieldset>
-        {(missingDoctor || identity.data?.state === "missing") && (
-          <p role="alert" className="mt-3 text-sm">
-            <Trans>Corp ID not found. Check the ID or</Trans>{" "}
-            <a
-              href={registrationUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="font-medium underline underline-offset-4"
-            >
-              <Trans>register in Leave</Trans>
-            </a>
-            .
-          </p>
-        )}
       </form>
       {error && (
-        <div className="flex flex-wrap items-center gap-3">
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-          {!requests && !loading && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setError("");
-                setLoadAttempt((attempt) => attempt + 1);
-              }}
-            >
-              <Trans>Retry</Trans>
-            </Button>
-          )}
-        </div>
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
       )}
       {notice && (
         <p role="status" className="text-sm text-muted-foreground">
@@ -628,7 +547,6 @@ function DoctorRequestForm({
                       setOwn((previous) =>
                         previous.filter((item) => item.request.id !== request.id),
                       );
-                      setLoadAttempt((attempt) => attempt + 1);
                       setNotice(t`Request withdrawn.`);
                     })
                   }
@@ -641,32 +559,6 @@ function DoctorRequestForm({
           </ul>
         </section>
       )}
-      <section aria-labelledby="call-log-heading">
-        <h2 id="call-log-heading" className="text-base font-semibold">
-          <Trans>Shared submission log</Trans>
-        </h2>
-        {loading ? (
-          <Skeleton role="status" aria-label={t`Loading…`} className="mt-3 h-14 w-full" />
-        ) : requests?.length ? (
-          <ul className="mt-3 divide-y divide-border rounded-xl border border-border">
-            {requests.map((row) => (
-              <li
-                key={row.key}
-                className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-4 py-3 text-sm"
-              >
-                <span className="min-w-0 break-words font-medium">{row.name}</span>
-                <time dateTime={row.submittedAt} className="text-muted-foreground">
-                  {submittedTime.format(new Date(row.submittedAt))}
-                </time>
-              </li>
-            ))}
-          </ul>
-        ) : requests ? (
-          <p className="mt-3 text-sm text-muted-foreground">
-            <Trans>No submissions yet.</Trans>
-          </p>
-        ) : null}
-      </section>
     </>
   );
 }

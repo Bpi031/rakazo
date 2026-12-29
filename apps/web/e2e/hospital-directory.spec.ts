@@ -1,15 +1,18 @@
+import { readFile } from "node:fs/promises";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import type { HospitalDoctor, MonthlyDoctor } from "@rakazo/contracts";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { captureScreenshot } from "./helpers/helpers";
 
-async function signIn(page: Page, userId: string) {
+async function signIn(page: Page, userId: string, thread: unknown = null) {
   const me = {
     userId,
     spaceId: "clinic",
     name: userId,
     email: `${userId}@example.test`,
     managedServices: true,
+    hospitalWorkflowsAvailable: true,
     billingEnabled: false,
     ticketBoardEnabled: false,
     labs: [],
@@ -21,10 +24,27 @@ async function signIn(page: Page, userId: string) {
     id: me.spaceId,
     name: "Clinic",
     hasContent: true,
-    bots: [],
+    bots: thread
+      ? [
+          {
+            id: "chief",
+            name: "Chief",
+            color: "blue",
+            avatarSet: "organic",
+            description: "",
+            preview: "",
+            unreadCount: 0,
+            disabledBuiltinTools: [],
+            createdAt: new Date().toISOString(),
+          },
+        ]
+      : [],
     groups: [],
     botSections: [],
   };
+  await page.route("**/api/hospital/appStatus", (route) =>
+    route.fulfill({ json: { installed: true, canManage: false, canManageDutyRequests: false } }),
+  );
   await page.route("**/api/hospital/permissions", (route) =>
     route.fulfill({ json: { directory: true } }),
   );
@@ -55,10 +75,11 @@ async function signIn(page: Page, userId: string) {
           spaces: [space],
           archivedBots: [],
           archivedGroups: [],
-          thread: null,
+          thread,
           routines: [],
           firstBotDue: false,
         },
+        "threads/get": thread,
         "spaces/list": { spaces: [space], firstBotDue: false, current: space },
       };
       return route.fulfill({ json: { json: fixtures[procedure] ?? [] } });
@@ -81,6 +102,423 @@ function doctor(id: string, name: string, verified: boolean): HospitalDoctor {
     verified,
   };
 }
+
+function monthlyWorkbook(custom = false) {
+  const rows = (
+    custom
+      ? [
+          ["January"],
+          ["Notes", "Staff ID", "Doctor Name", "Group", "Corp ID", "Grade", "Roster Priority"],
+          ["Private note", "001", "Alex Smith", "A", "X01", "RS", "2"],
+          ["", "", "Sam Lee", "B", "X02", "RS", "1"],
+          ["", "003", "Taylor Test", "C", "X03", "RS", "1"],
+        ]
+      : [
+          ["January"],
+          [
+            "Full Name (English)",
+            "Short Name (English)",
+            "Post",
+            "CMS Code",
+            "Priority",
+            "Rotate Out",
+            "Team",
+          ],
+          ["Alex Smith", "Alex", "RS", "001", "2", "", "A"],
+          ["Sam Lee", "Sam", "RS", "", "1", "", "B"],
+          ["Taylor Test", "Taylor", "RS", "003", "1", "", "C"],
+        ]
+  )
+    .map(
+      (values, i) =>
+        `<row r="${i + 1}">${values.map((v, j) => `<c r="${"ABCDEFG"[j]}${i + 1}" t="inlineStr"><is><t>${v}</t></is></c>`).join("")}</row>`,
+    )
+    .join("");
+  const rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  const bytes = zipSync({
+    "xl/workbook.xml": strToU8(
+      `<workbook xmlns:r="${rel}"><sheets><sheet name="January" r:id="s"/></sheets></workbook>`,
+    ),
+    "xl/_rels/workbook.xml.rels": strToU8(
+      `<Relationships><Relationship Id="s" Type="${rel}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+    ),
+    "xl/worksheets/sheet1.xml": strToU8(`<worksheet><sheetData>${rows}</sheetData></worksheet>`),
+  });
+  return bytes;
+}
+
+test("a private workbook starts restricted and an explicit grant applies to just that file", async ({
+  page,
+}, testInfo) => {
+  await signIn(page, "manager", {
+    threadId: "thread",
+    botId: "chief",
+    cursor: 1,
+    olderCursor: null,
+    messages: [],
+    run: null,
+  });
+  await page.goto("/app/chief");
+  await expect(
+    page.getByRole("button", { name: "Doctor Contact List", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Attach file", exact: true }).click();
+  const picker = page.waitForEvent("filechooser");
+  await page.getByRole("menuitem", { name: "Contact List only" }).click();
+  await (await picker).setFiles(
+    ["Doctors.xlsx", "Ward.xlsx"].map((name) => ({
+      name,
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      buffer: Buffer.from(monthlyWorkbook()),
+    })),
+  );
+  const grants = page.getByRole("checkbox", { name: "Allow the bot to read this entire workbook" });
+  await expect(grants).toHaveCount(2);
+  await expect(grants.first()).not.toBeChecked();
+  await expect(grants.last()).not.toBeChecked();
+  await grants.last().check();
+  await expect(grants.last()).toBeChecked();
+  await expect(grants.first()).not.toBeChecked();
+  await expect(page.getByText("Contact List only", { exact: true })).toHaveCount(1);
+  await captureScreenshot(page, testInfo, "private-workbooks");
+});
+
+test("past Guest profiles are read-only in the monthly directory", async ({ page }, testInfo) => {
+  await signIn(page, "maintainer");
+  await page.route("**/api/hospital/directory", (route) =>
+    route.fulfill({
+      json: {
+        spaceId: "clinic",
+        doctors: [
+          { ...doctor("01", "Alex Smith", true), rotating: true },
+          doctor("02", "Sam Lee", true),
+        ],
+        archivedDoctorIds: ["01"],
+        monthly: {},
+        duplicates: [],
+        members: [],
+        revision: 1,
+        canEdit: true,
+        canSchedule: true,
+      },
+    }),
+  );
+  await page.goto("/app/doctor-directory");
+  await page.getByRole("button", { name: "Unlock Edit" }).click();
+  const row = page.getByRole("row").filter({ hasText: "Alex Smith" });
+  await expect(row).toContainText("Archived Guest");
+  await expect(row.getByRole("button")).toHaveCount(0);
+  await captureScreenshot(page, testInfo, "guest-history");
+});
+
+test("a maintainer can check a monthly contact workbook locally without unlocking or saving", async ({
+  page,
+}, testInfo) => {
+  await signIn(page, "maintainer");
+  const writes: string[] = [];
+  await page.route("**/api/hospital/**", (route) => {
+    const action = new URL(route.request().url()).pathname.split("/").at(-1)!;
+    if (action === "permissions" || action === "appStatus") return route.fallback();
+    if (action !== "directory") {
+      writes.push(action);
+      return route.abort();
+    }
+    return route.fulfill({
+      json: {
+        spaceId: "clinic",
+        doctors: [
+          { ...doctor("01", "Alex Smith", true), corpId: "001" },
+          doctor("02", "Sam Lee", true),
+        ],
+        monthly: {},
+        duplicates: [],
+        members: [],
+        revision: 1,
+        canEdit: true,
+        canSchedule: false,
+      },
+    });
+  });
+  await page.goto("/app/doctor-directory");
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download Excel template" }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe("Contact-List-template.xlsx");
+  const parts = unzipSync(await readFile(await file.path()));
+  const path = "xl/worksheets/sheet1.xml";
+  const xml = strFromU8(parts[path]!);
+  expect(xml.match(/<row /g)).toHaveLength(1);
+  expect(xml).toContain('sqref="I2:I1001"');
+  expect(strFromU8(parts["xl/styles.xml"]!)).toContain('numFmtId="49"');
+  await captureScreenshot(page, testInfo, "contact-template");
+  const bytes = monthlyWorkbook();
+  const choose = async (buffer: Buffer) => {
+    const picker = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "Check Excel" }).click();
+    await (await picker).setFiles({
+      name: "example.xlsx",
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      buffer,
+    });
+  };
+  const cells = ["001", "Alex Smith", "Alex", "RS", "Medicine", "A", "2", "A/B", "Out2"]
+    .map((v, i) => `<c r="${String.fromCharCode(65 + i)}2" t="inlineStr"><is><t>${v}</t></is></c>`)
+    .join("");
+  parts[path] = strToU8(xml.replace("</sheetData>", `<row r="2">${cells}</row></sheetData>`));
+  await choose(Buffer.from(zipSync(parts)));
+  const preview = page.getByRole("dialog");
+  await expect(preview.getByRole("row").last().getByRole("cell")).toHaveText([
+    "One name match",
+    "001",
+    "Alex Smith",
+    "Alex",
+    "RS",
+    "Medicine",
+    "A",
+    "2",
+    "A/B",
+    "Out2",
+  ]);
+  await page.keyboard.press("Escape");
+  await expect(preview).toHaveCount(0);
+  await choose(Buffer.from(bytes));
+  const dialog = page.getByRole("dialog", { name: "Contact list check" });
+  await expect(dialog.getByRole("status")).toContainText("2 of 3 rows need review");
+  await expect(dialog.getByText("Missing CMS code", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("No name match")).toBeVisible();
+  await expect(dialog.getByText("001")).toHaveCount(0);
+  await captureScreenshot(page, testInfo, "contact-list-check");
+  await dialog.getByRole("button", { name: "CMS code issues (1)" }).click();
+  await expect(dialog.getByText("No name match")).toHaveCount(0);
+  await expect(dialog.getByText("Missing CMS code", { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "Show all rows" }).click();
+  await expect(dialog.getByText("001")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await choose(Buffer.from("bad file"));
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await expect(dialog.getByText("Taylor Test")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Unlock Edit" })).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+test("a manager reviews Excel conflicts and Guest designations without manual Bot setup", async ({
+  page,
+}, testInfo) => {
+  await signIn(page, "manager");
+  const draftId = "00000000-0000-4000-8000-000000000111";
+  const reviewKey = "00000000-0000-4000-8000-000000000222";
+  const selected: unknown[] = [];
+  let pending = false;
+  await page.route("**/api/hospital/**", (route) => {
+    const action = new URL(route.request().url()).pathname.split("/").at(-1);
+    if (action === "appStatus" || action === "permissions") return route.fallback();
+    const input = route.request().postDataJSON();
+    if (action === "directory")
+      return route.fulfill({
+        json: {
+          spaceId: "clinic",
+          revision: 1,
+          doctors: [
+            { ...doctor("01", "Alex Smith", true), corpId: "001" },
+            doctor("02", "Sam Lee", true),
+          ],
+          monthly: {},
+          members: [],
+          duplicates: [],
+          canEdit: true,
+          canSchedule: true,
+          canManageDirectory: true,
+          missingDoctors: pending ? ["02"] : [],
+        },
+      });
+    if (action === "prepareContacts") {
+      expect(input.changes.map((c: { corpId: string }) => c.corpId)).toEqual(["001", "003"]);
+      expect(input.scope).toBe("full");
+      expect(input.changes[0].participation).toBe("In");
+      expect(input.month).toBe("2031-01");
+      return route.fulfill({
+        json: {
+          draftId,
+          reviewKey,
+          revision: 1,
+          source: "excel",
+          month: input.month,
+          rows: [
+            {
+              corpId: "001",
+              name: "Alex Smith",
+              isNew: false,
+              fields: [
+                { field: "team", before: "B", after: "A" },
+                { field: "priority", before: "1", after: "2" },
+              ],
+            },
+            {
+              corpId: "003",
+              name: "Taylor Test",
+              isNew: true,
+              fields: [
+                { field: "name", before: "", after: "Taylor Test" },
+                { field: "team", before: "", after: "C" },
+              ],
+            },
+          ],
+          missing: [{ corpId: "DR-02", name: "Sam Lee" }],
+        },
+      });
+    }
+    if (action === "confirmContacts") {
+      expect(input.reviewKey).toBe(reviewKey);
+      selected.push(input.selections);
+      pending = selected.length === 1;
+      return route.fulfill({
+        json: { updated: input.selections.length, issued: [], pending: Number(pending) },
+      });
+    }
+    if (action === "resolveAbsent") {
+      expect(input).toMatchObject({ decision: "keep", doctorId: "02" });
+      pending = false;
+      return route.fulfill({ json: { ok: true } });
+    }
+    return route.abort();
+  });
+  await page.goto("/app/doctor-directory");
+  await page.getByLabel("Roster month").fill("2031-01");
+  await page.getByRole("button", { name: "Unlock Edit" }).click();
+  const choose = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Check Excel" }).click();
+  await (await choose).setFiles({
+    name: "example.xlsx",
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: Buffer.from(monthlyWorkbook()),
+  });
+  const dialog = page.getByRole("dialog");
+  const scope = dialog.getByRole("combobox", { name: "Import scope" });
+  await expect(scope).toContainText("Partial update");
+  await scope.click();
+  await page.getByRole("option", { name: "Complete list" }).click();
+  await page.getByRole("button", { name: "Review import for 2031-01" }).click();
+  await expect(dialog).toContainText("Excluded Excel row numbers: 4");
+  await expect(dialog).toContainText("New doctors 1, Guests 0, Temporary passwords 1");
+  await dialog.getByRole("checkbox", { name: /Priority/ }).uncheck();
+  await dialog.getByRole("checkbox", { name: /Rotating doctor/ }).check();
+  await expect(dialog).toContainText("New doctors 1, Guests 1, Temporary passwords 0");
+  await captureScreenshot(page, testInfo, "contact-import-review");
+  expect(selected).toHaveLength(0);
+  await dialog.getByRole("button", { name: "Confirm changes (2)" }).click();
+  const missing = page.getByText(/Missing from the latest list/);
+  await missing.click();
+  expect(selected[0]).toEqual([
+    { corpId: "001", fields: ["team"] },
+    { corpId: "003", fields: ["name", "team"], rotating: true },
+  ]);
+  await page.getByRole("button", { name: "Confirm review" }).click();
+  await expect(missing).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Review Bot draft|Contact List MCP/ })).toHaveCount(
+    0,
+  );
+});
+
+test("a manager can reload a conflicting import without re-uploading or accepting changed values", async ({
+  page,
+}, testInfo) => {
+  await signIn(page, "manager");
+  let reviews = 0;
+  let confirms = 0;
+  await page.route("**/api/hospital/**", (route) => {
+    const action = new URL(route.request().url()).pathname.split("/").at(-1);
+    const input = route.request().postDataJSON();
+    if (action === "directory")
+      return route.fulfill({
+        json: {
+          spaceId: "clinic",
+          revision: 1,
+          doctors: [{ ...doctor("01", "Alex Smith", true), corpId: "001" }],
+          monthly: {},
+          members: [],
+          duplicates: [],
+          canEdit: true,
+          canSchedule: true,
+          canManageDirectory: true,
+        },
+      });
+    if (action === "prepareContacts") {
+      reviews++;
+      return route.fulfill({
+        json: {
+          draftId: `draft-${reviews}`,
+          reviewKey: `review-${reviews}`,
+          revision: reviews,
+          source: "excel",
+          month: input.month,
+          rows: [
+            {
+              corpId: "001",
+              name: "Alex Smith",
+              isNew: false,
+              fields: [
+                { field: "team", before: reviews === 1 ? "B" : "D", after: "A" },
+                { field: "priority", before: "1", after: "2" },
+              ],
+            },
+          ],
+          missing: [],
+        },
+      });
+    }
+    if (action === "confirmContacts") {
+      confirms++;
+      if (confirms === 1)
+        return route.fulfill({ status: 409, json: { error: "The contact list changed." } });
+      expect(input).toEqual({
+        draftId: `draft-${confirms}`,
+        reviewKey: `review-${confirms}`,
+        selections: [{ corpId: "001", fields: ["team"] }],
+      });
+      if (confirms === 2) return route.abort("failed");
+      return route.fulfill({ json: { updated: 1, issued: [], pending: 0 } });
+    }
+    return route.fallback();
+  });
+  await page.goto("/app/doctor-directory");
+  await page.getByRole("button", { name: "Unlock Edit" }).click();
+  const choose = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Check Excel" }).click();
+  await (await choose).setFiles({
+    name: "example.xlsx",
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: Buffer.from(monthlyWorkbook()),
+  });
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: /Review import for/ }).click();
+  const confirm = dialog.getByRole("button", { name: /Confirm changes/ });
+  const priority = dialog.getByRole("checkbox", { name: /Priority/ });
+  await priority.uncheck();
+  await confirm.click();
+  await expect(confirm).toBeDisabled();
+  const reload = dialog.getByRole("button", { name: "Reload review" });
+  await expect(reload).toBeVisible();
+  await captureScreenshot(page, testInfo, "contact-review-conflict");
+  await reload.click();
+  const team = dialog.getByRole("checkbox", { name: /Team.*D/ });
+  await expect(team).not.toBeChecked();
+  await expect(priority).not.toBeChecked();
+  expect(confirms).toBe(1);
+  await team.check();
+  await confirm.click();
+  await expect(dialog.getByRole("alert")).toContainText(
+    "reset them individually in Doctor accounts",
+  );
+  await expect(confirm).toBeDisabled();
+  await reload.click();
+  await expect(confirm).toBeEnabled();
+  expect(confirms).toBe(2);
+  await confirm.click();
+  await expect(dialog).toHaveCount(0);
+  expect(confirms).toBe(3);
+});
 
 async function editField(page: Page, row: Locator, field: string) {
   await row.getByRole("button", { name: new RegExp(`^Edit ${field} for `) }).click();
@@ -135,7 +573,7 @@ test("directory verification and duplicate decisions survive refresh, while rost
     await actor.route("**/api/hospital/**", (route) => {
       const input = route.request().postDataJSON();
       const action = new URL(route.request().url()).pathname.split("/").at(-1);
-      if (action === "permissions") return route.fallback();
+      if (action === "permissions" || action === "appStatus") return route.fallback();
       if (action === "directory")
         return route.fulfill({
           json: {
@@ -175,7 +613,7 @@ test("directory verification and duplicate decisions survive refresh, while rost
         const base = monthly[input.month]?.[input.doctorId] ?? null;
         expect(input.base).toEqual(base);
         expect(input.fields).toEqual({
-          ...(base ?? { team: "", priority: "", eligibleCall: "", participation: "In" }),
+          ...(base ?? { team: "", priority: "", eligibleCall: "", participation: "" }),
           ...rosterChanges.shift(),
         });
         monthly[input.month] = { [input.doctorId]: input.fields };
@@ -249,10 +687,11 @@ test("directory verification and duplicate decisions survive refresh, while rost
   await searchDoctors.fill("Casey L.");
   await searchDoctors.press("Escape");
   const selected = roster.getByRole("row").filter({ hasText: "DR-04" });
-  await expect(selected.getByRole("cell", { name: "In (unconfirmed)", exact: true })).toBeVisible();
+  await expect(selected.getByRole("cell").last()).toHaveText("—");
   await expect(selected.getByRole("button", { name: /^Edit Team/ })).toHaveCount(0);
   const rosterUnlock = roster.getByRole("button", { name: "Unlock Edit", exact: true });
   await rosterUnlock.click();
+  await expect(roster.getByRole("button", { name: "Check Excel" })).toHaveCount(0);
   await expect(selected.getByRole("button", { name: /^Edit (Full name|Alias)/ })).toHaveCount(0);
   await expect(roster.getByRole("button", { name: "Add doctor" })).toHaveCount(0);
   const team = await editField(roster, selected, "Team");
@@ -266,6 +705,8 @@ test("directory verification and duplicate decisions survive refresh, while rost
   await eligible.getByLabel("Eligible call", { exact: true }).fill("Night");
   await confirm(eligible);
   const participation = await editField(roster, selected, "Participation");
+  await expect(participation.getByRole("combobox")).toHaveText("Not set");
+  await expect(participation.getByRole("button", { name: "Confirm" })).toBeDisabled();
   await participation.getByRole("combobox", { name: "Participation" }).click();
   await roster.getByRole("option", { name: "Out2 (weekends)" }).click();
   await captureScreenshot(roster, testInfo, "directory-roster");
@@ -390,7 +831,7 @@ test("carry forward respects the edit lock, fills only January blanks and never 
   let revision = 9;
   await page.route("**/api/hospital/**", (route) => {
     const action = new URL(route.request().url()).pathname.split("/").at(-1);
-    if (action === "permissions") return route.fallback();
+    if (action === "permissions" || action === "appStatus") return route.fallback();
     const input = route.request().postDataJSON();
     if (action === "directory") {
       expect(["2030-12", "2031-01"]).toContain(input.month);
@@ -437,7 +878,7 @@ test("carry forward respects the edit lock, fills only January blanks and never 
   const unlock = page.getByRole("button", { name: "Unlock Edit", exact: true });
   const result = page.getByRole("status").filter({ hasText: /Monthly fields filled|No blanks/ });
   await expect(page.getByLabel("Roster month")).toHaveValue("2031-01");
-  await expect(row("02")).toContainText("In (unconfirmed)");
+  await expect(row("02").getByRole("cell").last()).toHaveText("—");
   await expect(fill).toHaveCount(0);
   await unlock.click();
   await expect(fill).toBeEnabled();
@@ -456,7 +897,7 @@ test("carry forward respects the edit lock, fills only January blanks and never 
   await expect(row("01")).toContainText("Out2");
   await expect(row("02")).toContainText("Previous team");
   await expect(row("02")).toContainText("Out1");
-  await expect(row("04")).toContainText("In (unconfirmed)");
+  await expect(row("04").getByRole("cell").last()).toHaveText("—");
   await captureScreenshot(page, testInfo, "directory-carry-forward");
   await fill.click();
   await expect(result).toContainText("No blanks could be filled from last month.");
@@ -481,7 +922,7 @@ test("field edits validate, preserve a failed draft, and rebase only the confirm
   const writes: string[] = [];
   await page.route("**/api/hospital/**", (route) => {
     const action = new URL(route.request().url()).pathname.split("/").at(-1);
-    if (action === "permissions") return route.fallback();
+    if (action === "permissions" || action === "appStatus") return route.fallback();
     const body = route.request().postDataJSON();
     if (action === "directory") {
       if (failed) return route.fulfill({ status: 503, json: { error: "Refresh failed" } });
@@ -565,3 +1006,179 @@ test("field edits validate, preserve a failed draft, and rebase only the confirm
   await expect(row).toContainText("NEW-10");
   await expect(row.getByRole("button", { name: /^Edit / })).toHaveCount(0);
 });
+
+for (const custom of [false, true]) {
+  test(
+    custom
+      ? "a manager resolves conflicting columns in private chat before reviewing changes"
+      : "a manager selects the month and confirms an attached workbook in the private chat",
+    async ({ page }, testInfo) => {
+      const requestId = "10000000-0000-4000-8000-000000000001",
+        draftId = "10000000-0000-4000-8000-000000000002",
+        reviewKey = "10000000-0000-4000-8000-000000000003";
+      const createdAt = new Date().toISOString();
+      const threadId = "thread",
+        botId = "chief",
+        runId = "run",
+        userId = "manager",
+        artifactId = "sheet";
+      const ref = { threadId, botId, runId, createdAt };
+      const thread = {
+        threadId,
+        botId,
+        cursor: 1,
+        olderCursor: null,
+        run: {
+          ...ref,
+          id: runId,
+          userId,
+          status: "running",
+          trigger: "user",
+          startedAt: createdAt,
+        },
+        messages: [
+          {
+            ...ref,
+            id: "request",
+            seq: 0,
+            role: "user",
+            blocks: [{ kind: "text", text: "Update the doctor contact list using this workbook." }],
+          },
+          {
+            ...ref,
+            id: "question",
+            seq: 1,
+            role: "bot",
+            blocks: [
+              {
+                kind: "tool_question",
+                status: "pending",
+                expiresAt: new Date(Date.now() + 600000).toISOString(),
+                publicKey: "fixture",
+                question: {
+                  source: "Doctor Contact List",
+                  message: "Review changes before saving.",
+                  fields: [],
+                  contactReview: { requestId, artifactId, fileName: "Doctors.xlsx" },
+                },
+              },
+            ],
+          },
+        ],
+      };
+      if (custom) await page.setViewportSize({ width: 1280, height: 960 });
+      await signIn(page, userId, thread);
+      const approved: unknown[] = [];
+      await page.route("**/rpc/artifacts/get", (route) =>
+        route.fulfill({
+          json: {
+            json: {
+              id: artifactId,
+              name: "Doctors.xlsx",
+              contentBase64: Buffer.from(monthlyWorkbook(custom)).toString("base64"),
+            },
+          },
+        }),
+      );
+      await page.route("**/api/hospital/directory", (route) =>
+        route.fulfill({
+          json: { revision: 7, spaceId: "clinic", canManageDirectory: true, doctors: [] },
+        }),
+      );
+      let opened = false;
+      await page.route("**/api/hospital/chatContacts", (route) => {
+        const data = route.request().postDataJSON();
+        expect(data).toMatchObject({
+          messageId: "question",
+          requestId,
+          workbook: {
+            month: "2031-01",
+            scope: "full",
+            revision: 7,
+            changes: [{ corpId: "001" }, { corpId: "003" }],
+          },
+        });
+        expect(data.workbook.changes[0].participation).toBe(custom ? undefined : "In");
+        if (custom) {
+          expect(JSON.stringify(data)).not.toMatch(/Private note|X0[1-3]/);
+          expect(data.workbook.changes[0]).toMatchObject({
+            name: "Alex Smith",
+            team: "A",
+            position: "RS",
+          });
+        }
+        opened = true;
+        return route.fulfill({
+          json: {
+            draftId,
+            reviewKey,
+            revision: 7,
+            source: "excel",
+            month: "2031-01",
+            rows: [
+              {
+                corpId: "001",
+                name: "Alex Smith",
+                isNew: false,
+                fields: [{ field: "team", before: "B", after: "A" }],
+              },
+              {
+                corpId: "003",
+                name: "Taylor Test",
+                isNew: true,
+                fields: [{ field: "name", before: "", after: "Taylor Test" }],
+              },
+            ],
+            missing: [],
+            returned: [],
+          },
+        });
+      });
+      await page.route("**/api/hospital/confirmContacts", (route) => {
+        approved.push(route.request().postDataJSON());
+        return route.fulfill({ json: { updated: 1, pending: 0, issued: [] } });
+      });
+      await page.goto("/app/chief");
+      const card = page.getByTestId("contact-review");
+      await expect(card).toContainText("Doctors.xlsx");
+      expect(opened).toBe(false);
+      await card.getByLabel("Roster month").fill("2031-01");
+      if (custom) {
+        const accept = card.getByRole("button", { name: "Confirm columns" });
+        const corp = card.getByRole("combobox", { name: "Corp ID" });
+        await expect(accept).toBeDisabled();
+        await expect(card.getByLabel("Header row")).toHaveValue("2");
+        await card.getByText("Match Excel columns").click();
+        await expect(
+          card.getByText(/Check the suggested columns.*Staff ID.*Corp ID/),
+        ).toBeVisible();
+        await captureScreenshot(page, testInfo, "doctor-column-review");
+        await corp.click();
+        await page.getByRole("option", { name: /Doctor Name/ }).click();
+        await expect(card).toContainText("Use each Excel column only once");
+        await expect(accept).toBeDisabled();
+        await corp.click();
+        await page.getByRole("option", { name: /Staff ID/ }).click();
+        expect(opened).toBe(false);
+        await accept.click();
+        await expect(card.getByRole("button", { name: /Confirm changes/ })).toBeVisible();
+        await card.getByRole("button", { name: "Change columns" }).click();
+        await expect(corp).toContainText("Staff ID");
+        await expect(card.getByRole("button", { name: /Confirm changes/ })).toHaveCount(0);
+        await accept.click();
+      }
+      await expect(card).toContainText("Excluded Excel row numbers: 4");
+      await card
+        .getByRole("checkbox", { name: /Taylor Test/ })
+        .first()
+        .uncheck();
+      expect(approved).toEqual([]);
+      if (!custom) await captureScreenshot(page, testInfo, "doctor-chat-review");
+      await card.getByRole("button", { name: "Confirm changes (1)" }).click();
+      await expect(page.getByText("Contact list saved")).toBeVisible();
+      expect(approved).toEqual([
+        { draftId, reviewKey, requestId, selections: [{ corpId: "001", fields: ["team"] }] },
+      ]);
+    },
+  );
+}

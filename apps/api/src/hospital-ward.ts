@@ -1,10 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { HospitalAction, HospitalWardDoctor } from "@rakazo/contracts";
-import { hospitalActions, hospitalDoctorSchema, monthlyDoctor } from "@rakazo/contracts";
+import {
+  emptyMonthlyDoctor,
+  hospitalActions,
+  hospitalDoctorSchema,
+  monthlyDoctor,
+} from "@rakazo/contracts";
 import { z } from "zod";
+import { missingForMonth, requireReviewedContacts } from "./contact-list/absence.js";
 import type { HospitalRights } from "./hospital-directory.js";
-import { defaultMonth, guard } from "./hospital-directory.js";
+import { guard } from "./hospital-directory.js";
 import type { HospitalState, HospitalStore } from "./hospital-store.js";
+import { doctorsForMonth } from "./hospital-store.js";
 
 const meta = z.object({
   batchId: z.string().optional(),
@@ -48,10 +55,11 @@ function publisherName({ publisher, author }: z.infer<typeof meta>) {
 }
 
 export function wardDoctors(state: HospitalState, month: string): HospitalWardDoctor[] {
-  return state.doctors
+  return doctorsForMonth(state, month)
     .filter((d) => d.verified && d.active)
     .map((d) => {
       const { corpId, name, aliases, position, specialty, senior } = d;
+      const monthly = state.months[month]?.[d.id] ?? emptyMonthlyDoctor;
       return {
         corpId,
         name,
@@ -59,8 +67,8 @@ export function wardDoctors(state: HospitalState, month: string): HospitalWardDo
         position,
         specialty,
         senior,
-        ...(state.months[month]?.[d.id] ?? defaultMonth),
-        monthConfirmed: !!state.months[month]?.[d.id],
+        ...monthly,
+        monthConfirmed: !!monthly.participation,
       };
     });
 }
@@ -82,15 +90,23 @@ export async function wardAction(
         ? hospitalActions.download.parse(input)
         : hospitalActions.ward.parse(input);
   const doctors = wardDoctors(state, month);
+  const pending = await missingForMonth(store, state, month);
   const digest = hash(JSON.stringify(doctors));
   const handoff = await store.get(`published:${month}`, meta);
   const publicationToken = hash(
-    JSON.stringify([month, digest, handoff?.batchId ?? null, handoff?.updatedAt ?? null]),
+    JSON.stringify([
+      month,
+      digest,
+      handoff?.batchId ?? null,
+      handoff?.updatedAt ?? null,
+      ...pending,
+    ]),
   );
   const history = (await store.get(`ward-history:${month}`, z.array(batchMeta))) ?? [];
   if (action === "ward")
     return {
       doctors,
+      ...(pending.length && { pendingContactCount: pending.length }),
       publicationToken,
       revision: state.revision,
       canPublish,
@@ -111,19 +127,21 @@ export async function wardAction(
               contactsFilename: handoff.contactsFilename,
               updatedAt: handoff.updatedAt,
               publisher: publisherName(handoff),
-              stale: handoff.digest !== digest,
+              stale: pending.length > 0 || handoff.digest !== digest,
             }
           : null,
     };
   if (action === "download") {
     guard(canDownload);
     const { batchId, archive = false } = hospitalActions.download.parse(input);
-    if (!archive)
+    if (!archive) {
+      requireReviewedContacts(pending, month);
       guard(
         handoff?.batchId === batchId && handoff.digest === digest,
         "This handoff changed. Refresh and download the complete pair again.",
         409,
       );
+    }
     const saved = await store.get(`ward-batch:${month}:${batchId}`, batch);
     guard(saved, "This handoff is unavailable. Ask the secretary to publish a new pair.", 404);
     guard(
@@ -144,6 +162,7 @@ export async function wardAction(
     };
   }
   guard(canPublish);
+  requireReviewedContacts(pending, month);
   const {
     revision,
     filename,
@@ -215,7 +234,11 @@ export async function wardAction(
     contacts,
     workbookHash,
     contactsHash,
-    doctors,
+    // Legacy archive readers encode an unset choice as In with monthConfirmed=false.
+    // The live roster and review digest retain the blank. The handoff uses the same default as the archive.
+    doctors: doctors.map((d) =>
+      d.participation ? d : { ...d, participation: "In", monthConfirmed: false },
+    ),
     acknowledgedUnconfirmed,
     unlocatedDoctors,
   });

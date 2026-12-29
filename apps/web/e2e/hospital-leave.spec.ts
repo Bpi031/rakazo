@@ -16,6 +16,7 @@ async function signIn(page: Page, userId: string) {
     name: userId,
     email: `${userId}@example.test`,
     managedServices: true,
+    hospitalWorkflowsAvailable: true,
     billingEnabled: false,
     ticketBoardEnabled: false,
     labs: [],
@@ -23,6 +24,9 @@ async function signIn(page: Page, userId: string) {
     sandboxProvider: "none",
     avatarStyle: "organic",
   };
+  await page.route("**/api/hospital/appStatus", (route) =>
+    route.fulfill({ json: { installed: true, canManage: false, canManageDutyRequests: false } }),
+  );
   const space = {
     id: me.spaceId,
     name: "Clinic",
@@ -69,6 +73,135 @@ async function signIn(page: Page, userId: string) {
   );
 }
 
+test("the manager issues a temporary password once, excluding rotating doctors", async ({
+  page,
+}, testInfo) => {
+  await signIn(page, "manager");
+  const doctor = {
+    id: "regular",
+    name: "Example Doctor",
+    corpId: "EX-1",
+    aliases: [],
+    email: "",
+    verified: true,
+    active: true,
+    position: "RS",
+    employee: true,
+    senior: false,
+    specialty: "",
+  };
+  const password = "fixture-temporary";
+  let resets = 0;
+  let directoryUnavailable = false;
+  await page.route("**/api/hospital/permissions", (route) =>
+    route.fulfill({ json: { directory: true } }),
+  );
+  await page.route("**/api/hospital/directory", (route) =>
+    directoryUnavailable
+      ? route.fulfill({ status: 503, json: { error: "Temporary directory error" } })
+      : route.fulfill({
+          json: {
+            spaceId: "clinic",
+            revision: 3 + resets,
+            passwordReviewKeys: { regular: String(resets).repeat(64) },
+            canEdit: true,
+            canSchedule: true,
+            canManageDirectory: true,
+            duplicates: [],
+            monthly: {},
+            members: [],
+            plannedLeave: {},
+            doctors: [
+              doctor,
+              { ...doctor, id: "rotation", corpId: "EX-2", name: "Guest Doctor", rotating: true },
+            ],
+          },
+        }),
+  );
+  await page.route("**/api/hospital/resetDoctorPassword", (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      revision: 3 + resets,
+      doctorId: doctor.id,
+      reviewKey: String(resets).repeat(64),
+    });
+    resets++;
+    if (resets === 1) directoryUnavailable = true;
+    if (resets === 2) return route.abort();
+    return route.fulfill({ json: { doctorId: doctor.id, corpId: doctor.corpId, password } });
+  });
+  await page.goto("/app/doctor-directory");
+  const accounts = page.getByRole("button", { name: "Doctor accounts", exact: true });
+  const unlock = page.getByRole("button", { name: "Unlock Edit", exact: true });
+  await expect(unlock).toBeVisible();
+  await expect(accounts).toHaveCount(0);
+  await unlock.click();
+  await accounts.click();
+  const manage = page.getByRole("dialog", { name: "Doctor accounts" });
+  await expect(manage.getByLabel("Leave and duty sign-in link")).toHaveValue(
+    new URL("/leave/clinic", page.url()).href,
+  );
+  await manage.getByRole("combobox", { name: "Doctor", exact: true }).click();
+  await expect(page.getByRole("option", { name: /Example Doctor/ })).toBeVisible();
+  await expect(page.getByRole("option", { name: /Guest Doctor/ })).toHaveCount(0);
+  await page.getByRole("option", { name: /Example Doctor/ }).click();
+  const issue = manage.getByRole("button", { name: "Issue temporary password" });
+  await issue.click();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(resets).toBe(0);
+  await issue.click();
+  const failedRead = page.waitForResponse(
+    (r) => r.url().endsWith("/hospital/directory") && r.status() === 503,
+  );
+  await page.getByRole("button", { name: "Issue password", exact: true }).click();
+  await failedRead;
+  await expect(page.getByText("Temporary directory error")).toBeAttached();
+  const passwords = page.getByRole("dialog", { name: "Temporary passwords" });
+  const secret = passwords.getByLabel("Temporary password for EX-1", { exact: true });
+  await expect(secret).toHaveValue(password);
+  await expect(secret).toHaveAttribute("type", "password");
+  await expect(passwords.getByRole("button", { name: "Done" })).toBeInViewport();
+  await captureScreenshot(page, testInfo, "doctor-issued-password");
+  await passwords.getByRole("button", { name: "Done" }).click();
+  await expect(secret).toHaveCount(0);
+  directoryUnavailable = false;
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await accounts.click();
+  await expect(manage).toBeVisible();
+  await expect(secret).toHaveCount(0);
+  expect(resets).toBe(1);
+  expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain(
+    password,
+  );
+  await page.keyboard.press("Escape");
+  await page.route("**/api/hospital/saveDoctor", (route) => {
+    const input = route.request().postDataJSON();
+    expect(input.doctor.id).toBe(doctor.id);
+    doctor.email = input.doctor.email;
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.getByRole("button", { name: /More fields for Example Doctor/ }).click();
+  await page.getByRole("menuitem", { name: "HA email" }).click();
+  const edit = page.getByRole("dialog", { name: "Edit HA email" });
+  await edit.getByLabel("HA email").fill("update@example.test");
+  await expect(edit).toContainText("invalidates the current password");
+  await edit.getByRole("button", { name: "Confirm", exact: true }).click();
+  const reissue = page.getByRole("status").filter({ hasText: /Email updated for Example Doctor/ });
+  await reissue.getByRole("button", { name: "Issue temporary password" }).click();
+  expect(resets).toBe(1);
+  await page.getByRole("button", { name: "Issue password", exact: true }).click();
+  await expect(manage).toContainText("The password may have changed");
+  await expect(secret).toHaveCount(0);
+  await captureScreenshot(page, testInfo, "doctor-password-recovery");
+  await manage.getByRole("button", { name: "Refresh contact list" }).click();
+  await issue.click();
+  expect(resets).toBe(2);
+  await page.getByRole("button", { name: "Issue password", exact: true }).click();
+  await expect(secret).toHaveValue(password);
+  await passwords.getByRole("button", { name: "Done" }).click();
+  await expect(reissue).toHaveCount(0);
+  expect(resets).toBe(3);
+});
+
 function exportedCalendar(parts: Record<string, Uint8Array>) {
   expect(parts["xl/worksheets/sheet2.xml"]).toBeUndefined();
   expect(strFromU8(parts["xl/workbook.xml"]!).match(/<sheet /g)).toHaveLength(1);
@@ -98,6 +231,14 @@ async function openLeaveEditor(page: Page, path = "/app/leave") {
   await page.getByRole("button", { name: "Unlock Edit", exact: true }).click();
 }
 
+async function doctorSignIn(page: Page, corpId: string) {
+  await expect(page.getByLabel("Corp ID", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /email|send code/i })).toHaveCount(0);
+  await page.getByLabel("Corp ID", { exact: true }).fill(corpId);
+  await page.getByLabel("Password", { exact: true }).fill("example personal password");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+}
+
 test("a doctor can amend approved leave and only the reapproved dates reach the calendar and Excel", async ({
   page,
   browser,
@@ -109,7 +250,7 @@ test("a doctor can amend approved leave and only the reapproved dates reach the 
     id: "staff",
     corpId: "DR-01",
     name: "Jamie Park",
-    verified: false,
+    verified: true,
     aliases: [],
     position: "RS",
     active: true,
@@ -137,31 +278,21 @@ test("a doctor can amend approved leave and only the reapproved dates reach the 
     await actor.route("**/api/hospital/**", (route) => {
       const input = route.request().postDataJSON();
       const action = new URL(route.request().url()).pathname.split("/").at(-1);
+      if (action === "appStatus") return route.fallback();
       if (action === "permissions")
         return route.fulfill({
           json: { canReview: true, canProxy: true, directory: true, ward: false, leave: true },
         });
-      if (["sendCode", "verifyCode", "register", "mine", "apply"].includes(action ?? "")) {
+      if (["doctorLogin", "mine", "apply"].includes(action ?? "")) {
         expect(actor).toBe(page);
         expect(input.spaceId).toBe("clinic");
       } else expect(actor).toBe(manager);
       switch (action) {
-        case "sendCode":
-          expect(input.email).toBe(doctor.email);
-          expect(input.corpId).toBe(doctor.verified ? undefined : doctor.corpId);
-          break;
-        case "verifyCode":
-          expect(input.code).toBe("123456");
-          return route.fulfill({ json: { ok: true, needsRegistration: !doctor.verified } });
-        case "register":
-          expect(input).toMatchObject({
-            corpId: doctor.corpId,
-            alias: doctor.name,
-            employee: true,
-          });
-          break;
+        case "doctorLogin":
+          expect(input.corpId).toBe(doctor.corpId);
+          return route.fulfill({ json: { doctorId: doctor.id, mustChange: false } });
         case "mine":
-          return route.fulfill({ json: { doctor, requests } });
+          return route.fulfill({ json: { doctor, requests, firstStart: "2031-03-01" } });
         case "leave":
           expect(input.month).toBe(month);
           return route.fulfill({
@@ -224,22 +355,20 @@ test("a doctor can amend approved leave and only the reapproved dates reach the 
   }
   await page.setViewportSize({ width: 430, height: 890 });
   await page.goto("/leave/clinic");
-  await page.getByLabel("HA email", { exact: true }).fill(doctor.email);
-  await page.getByLabel("Corp ID (first sign-in)").fill(doctor.corpId);
-  await page.getByRole("button", { name: "Send code" }).click();
-  await page.getByLabel(/Six-digit code/).fill("123456");
-  await page.getByRole("button", { name: "Verify code" }).click();
-  await page.getByLabel("Name used on the roster").fill(doctor.name);
-  await choose(page, "Employed by this hospital?", "Yes");
-  await page.getByRole("button", { name: "Save profile" }).click();
+  await doctorSignIn(page, doctor.corpId);
   await page.getByRole("button", { name: "Apply for leave" }).click();
+  await expect(page.getByLabel("From", { exact: true })).toHaveAttribute("min", "2031-03-01");
   await page.getByLabel("From", { exact: true }).fill("2031-03-03");
   await page.getByLabel("To", { exact: true }).fill("2031-03-05");
   await page.getByRole("button", { name: "Submit for approval" }).click();
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText(
+    "Your request may have been saved. Retry here",
+  );
   await page.getByRole("button", { name: "Submit for approval" }).click();
   expect(requests).toHaveLength(1);
   await expect(page.getByText(/Pending review/)).toBeVisible();
+  // A manager must reverify a profile flagged after submission before approval.
+  doctor.verified = false;
   await openLeaveEditor(manager);
   await expect(manager).toHaveURL("/app/leave");
   await expect(manager.getByRole("button", { name: /^Approve/ })).toBeDisabled();
@@ -251,10 +380,7 @@ test("a doctor can amend approved leave and only the reapproved dates reach the 
   await approve.click();
   await expect(manager.getByText("Decision saved.")).toBeVisible();
   await page.reload();
-  await page.getByLabel("HA email", { exact: true }).fill(doctor.email);
-  await page.getByRole("button", { name: "Send code" }).click();
-  await page.getByLabel(/Six-digit code/).fill("123456");
-  await page.getByRole("button", { name: "Verify code" }).click();
+  await doctorSignIn(page, doctor.corpId);
   await expect(page.getByText("Approved", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Amend", exact: true }).click();
   await choose(page, "Last day", "AM");
@@ -308,9 +434,12 @@ test("a doctor can amend approved leave and only the reapproved dates reach the 
   expect(exportedCalendar(parts).boundaries).toEqual([[3, 5.5]]);
   await manager.getByRole("tab", { name: "Rules" }).click();
   await manager.getByLabel("Juniors per day").fill("4");
+  await manager.getByLabel(/Monthly deadline/).fill("15");
+  await captureScreenshot(manager, testInfo, "monthly-deadline");
   await manager.getByRole("button", { name: "Save rules" }).click();
   await expect(manager.getByText("Rules saved")).toBeVisible();
   expect(settings.dailyJunior).toBe(4);
+  expect(settings.deadlineDay).toBe(15);
   await list.click();
   await choose(manager, "Request status", "All requests");
   await manager.getByRole("button", { name: "Enter leave" }).click();
@@ -398,6 +527,7 @@ test("a stale rules editor keeps its draft and requires reloading the saved vers
       await actor.route("**/api/hospital/**", async (route) => {
         const action = new URL(route.request().url()).pathname.split("/").at(-1);
         const input = route.request().postDataJSON();
+        if (action === "appStatus") return route.fallback();
         if (action === "permissions")
           return route.fulfill({
             json: { canReview: true, canProxy: true, leave: true, ward: false, directory: false },
@@ -528,6 +658,7 @@ test("a secretary can enter leave with a minimal doctor list and no review histo
   const writes: unknown[] = [];
   await page.route("**/api/hospital/**", (route) => {
     const action = new URL(route.request().url()).pathname.split("/").at(-1);
+    if (action === "appStatus") return route.fallback();
     if (action === "permissions")
       return route.fulfill({
         json: { canReview: false, canProxy: true, leave: true, ward: true, directory: false },
@@ -540,6 +671,7 @@ test("a secretary can enter leave with a minimal doctor list and no review histo
     const input = route.request().postDataJSON();
     expect(input.operationId).toMatch(/^[a-f0-9-]{36}$/);
     expect(input.requestId).toBeUndefined();
+    expect(input.doctorId).toBe("doctor");
     expect(input.corpId).toBe("D1");
     writes.push(input);
     return route.fulfill({ json: { ok: true } });
@@ -605,6 +737,7 @@ async function leaveManagerFixture(page: Page) {
   await page.route("**/api/hospital/**", async (route) => {
     const action = new URL(route.request().url()).pathname.split("/").at(-1);
     const input = route.request().postDataJSON();
+    if (action === "appStatus") return route.fallback();
     if (action === "permissions")
       return route.fulfill({
         json: {
@@ -659,9 +792,8 @@ async function openDoctorPortal(
   page: Page,
   model: Awaited<ReturnType<typeof leaveManagerFixture>>,
 ) {
-  await page.route("**/api/hospital/sendCode", (route) => route.fulfill({ json: { ok: true } }));
-  await page.route("**/api/hospital/verifyCode", (route) =>
-    route.fulfill({ json: { ok: true, needsRegistration: false } }),
+  await page.route("**/api/hospital/doctorLogin", (route) =>
+    route.fulfill({ json: { doctorId: model.doctor.id, mustChange: false } }),
   );
   await page.route("**/api/hospital/mine", (route) =>
     route.fulfill({ json: { doctor: model.doctor, requests: [model.request] } }),
@@ -671,10 +803,7 @@ async function openDoctorPortal(
     return route.fulfill({ json: { ok: true } });
   });
   await page.goto("/leave/clinic");
-  await page.getByLabel("HA email", { exact: true }).fill("doctor@example.test");
-  await page.getByRole("button", { name: "Send code" }).click();
-  await page.getByLabel(/Six-digit code/).fill("123456");
-  await page.getByRole("button", { name: "Verify code" }).click();
+  await doctorSignIn(page, model.doctor.corpId);
 }
 
 for (const width of [1440, 390]) {
@@ -701,7 +830,8 @@ for (const width of [1440, 390]) {
     await expect(old.locator("strong")).toHaveText("14–15");
     await expect(next.locator("strong")).toHaveText("14–16");
     await expect(row.getByText("Pending review", { exact: true })).toBeVisible();
-    await expect(page.getByRole("tab")).toHaveCount(0);
+    await expect(page.getByRole("tab")).toHaveText(["Leave", "Duty requests"]);
+    await expect(page.getByRole("tab", { name: "Leave" })).toHaveAttribute("aria-selected", "true");
     await expect(
       page.getByRole("button", { name: /^(Approve|Decline|Enter leave|Export|Rules)$/ }),
     ).toHaveCount(0);
@@ -1818,6 +1948,7 @@ for (const label of ["Unlocked Leave Management", "Read-only Leave Management"] 
     let reviewReads = 0;
     await page.route("**/api/hospital/**", (route) => {
       const action = new URL(route.request().url()).pathname.split("/").at(-1);
+      if (action === "appStatus") return route.fallback();
       if (action === "permissions")
         return route.fulfill({
           json: { plannedLeave: true, canProxy: manager, canReview: manager },
@@ -1914,6 +2045,7 @@ test("roster opens read-only Leave Management from Agents and exports only its a
   };
   await page.route("**/api/hospital/**", (route) => {
     const action = new URL(route.request().url()).pathname.split("/").at(-1);
+    if (action === "appStatus") return route.fallback();
     if (action === "permissions")
       return route.fulfill({ json: { plannedLeave: true, canReview: false, canProxy: false } });
     if (action === "plannedLeave") {
@@ -2256,6 +2388,7 @@ test("manager drags real endpoints in half days, confirms a pending amendment, a
   const changes: unknown[] = [];
   await page.route("**/api/hospital/**", (route) => {
     const action = new URL(route.request().url()).pathname.split("/").at(-1);
+    if (action === "appStatus") return route.fallback();
     if (action === "permissions")
       return route.fulfill({ json: { canReview: true, canProxy: true } });
     if (action === "leave")
@@ -2340,6 +2473,7 @@ test("manager drags real endpoints in half days, confirms a pending amendment, a
   await expect(page.getByRole("status")).toContainText("Change submitted for approval.");
   expect(changes).toEqual([
     {
+      doctorId: doctor.id,
       corpId: "D-1",
       requestId: "approved",
       expectedVersion: 1,

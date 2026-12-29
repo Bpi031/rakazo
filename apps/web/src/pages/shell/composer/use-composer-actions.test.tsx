@@ -448,6 +448,43 @@ it("names the open page only on text the chat itself sends", async () => {
   );
 });
 
+it("grants one selected batch of workbooks to the bot, not the next private upload", async () => {
+  act(() => root.render(<Harness extras={{ hospitalInstalled: true }} />));
+  rpc.artifacts.create
+    .mockResolvedValueOnce({ id: "roster" })
+    .mockResolvedValueOnce({ id: "ward" })
+    .mockResolvedValueOnce({ id: "contacts" });
+  rpc.threads.send.mockResolvedValue(null);
+  const named = (name: string) => new File(["data"], name);
+  act(() => void latest.onAttachmentPick([named("roster.xlsx"), named("ward.xlsx")], false, "bot"));
+  act(() => void latest.onAttachmentPick([named("contacts.xlsx")]));
+  await act(async () => void (await latest.sendMessage("Review", [], "nonce-1")));
+  expect(rpc.artifacts.create.mock.calls.map(([item]) => item.shareWorkbookWithBot)).toEqual([
+    true,
+    true,
+    false,
+  ]);
+});
+
+it("never reuses a workbook upload after its permission changes on retry", async () => {
+  act(() => root.render(<Harness extras={{ hospitalInstalled: true }} />));
+  rpc.artifacts.create
+    .mockResolvedValueOnce({ id: "private" })
+    .mockResolvedValueOnce({ id: "shared" });
+  rpc.threads.send.mockRejectedValueOnce(new Error("offline"));
+  act(() => void latest.onAttachmentPick([new File(["a"], "ward.xlsx")]));
+  await act(async () => void (await latest.sendMessage("hello", [], "nonce-1")));
+  expect(rpc.artifacts.create.mock.calls[0]![0].shareWorkbookWithBot).toBe(false);
+  act(() => latest.setWorkbookSharing!(latest.activePendingAttachments[0]!, true));
+  await act(async () => void (await latest.sendMessage("hello", [], "nonce-1")));
+  const retry = rpc.artifacts.create.mock.calls[1]![0];
+  expect(retry.shareWorkbookWithBot).toBe(true);
+  expect(retry.clientNonce).not.toEqual(rpc.artifacts.create.mock.calls[0]![0].clientNonce);
+  expect(rpc.threads.send).toHaveBeenLastCalledWith(
+    expect.objectContaining({ artifactIds: ["shared"] }),
+  );
+});
+
 it("reuses an attachment's upload nonce across send retries", async () => {
   const file = new File(["a"], "a.txt", { type: "text/plain" });
   rpc.artifacts.create.mockResolvedValue({ id: "artifact-1" });

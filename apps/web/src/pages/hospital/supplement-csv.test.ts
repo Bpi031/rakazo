@@ -109,14 +109,16 @@ describe("schedule supplement CSV", () => {
           duty("legacy", "02", "other", "DR-01"),
           duty("unknown", "07", "prefer_call", "UNKNOWN"),
           duty("unmatched", "07", "no_duty", null),
+          { ...duty("former-guest", "07", "no_duty", "DR-01"), identity: "missing" },
           { ...duty("inactive", "08", "no_call", "DR-03"), identity: "inactive" },
         ],
       },
     );
     expect(result).toEqual({
       ok: true,
-      csv: `${header}\r\nDR-01,"Same ""Name"", MD",RS,Alpha,0,Out2,"1-4, 5am, 6-8, 10-12","12-no-call, 12-prefer-call, 18-no-duty, 29-prefer-round, 30-no-round"\r\nDR-02,"Same ""Name"", MD",RS,,,,"5pm, 6am",3-no-call`,
-      omitted: { contacts: 2, monthly: 2, leave: 1, duty: 4, duplicateDuty: 1 },
+      csv: `${header}\r\nDR-01,"Same ""Name"", MD",RS,Alpha,0,Out2,"1-4, 5am, 6-8, 10-12","12-no-call, 12-prefer-call, 18-no-duty, 29-prefer-round, 30-no-round"\r\nDR-02,"Same ""Name"", MD",RS,,,In,"5pm, 6am",3-no-call`,
+      omitted: { contacts: 2, monthly: 2, leave: 1, duty: 5, duplicateDuty: 1 },
+      defaulted: [{ id: "b", name: 'Same "Name", MD', corpId: "DR-02" }],
     });
   });
 
@@ -139,7 +141,7 @@ describe("schedule supplement CSV", () => {
         { spaceId, entries },
         { spaceId, month, requests: [] },
       ),
-    ).toMatchObject({ csv: `${header}\r\nDR-01,Fixture,RS,,,,"3-4, 6-7, 31pm",` });
+    ).toMatchObject({ csv: `${header}\r\nDR-01,Fixture,RS,,,In,"3-4, 6-7, 31pm",` });
     expect(
       buildScheduleSupplement(
         "2031-02",
@@ -147,7 +149,7 @@ describe("schedule supplement CSV", () => {
         { spaceId, entries },
         { spaceId, month: "2031-02", requests: [] },
       ),
-    ).toMatchObject({ csv: `${header}\r\nDR-01,Fixture,RS,,,,1am,` });
+    ).toMatchObject({ csv: `${header}\r\nDR-01,Fixture,RS,,,In,1am,` });
   });
 
   it("blocks duplicate verified identities and mixed workspaces rather than writing a misleading CSV", () => {
@@ -180,6 +182,6 @@ describe("schedule supplement CSV", () => {
     const requests = [duty("x", "12", "no_call", "DR-01")];
     expect(
       buildScheduleSupplement(month, directory, { spaceId, entries }, { spaceId, month, requests }),
-    ).toMatchObject({ csv: `${header}\r\nDR-01,"'＝""林""",'@RS,,,,1-2,12-no-call` });
+    ).toMatchObject({ csv: `${header}\r\nDR-01,"'＝""林""",'@RS,,,In,1-2,12-no-call` });
   });
 });

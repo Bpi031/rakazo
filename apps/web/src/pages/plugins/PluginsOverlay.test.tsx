@@ -193,7 +193,7 @@ function publicSearches() {
     .filter((input) => input.usePublicCatalog);
 }
 
-it("pins the TKO app in the app grid and preserves search, install and management", async () => {
+it("pins the leave app in the app grid and preserves search, install and management", async () => {
   api.connections.catalog.mockResolvedValue([
     {
       connectorId: "gmail",
@@ -228,14 +228,16 @@ it("pins the TKO app in the app grid and preserves search, install and managemen
     ),
   );
   await vi.waitFor(() => expect(searchBox().disabled).toBe(false));
-  const row = () => host.querySelector('[data-testid="tko-app"]');
+  const row = () => host.querySelector('[data-testid="hospital-app"]');
   const action = (label: string) =>
     [...row()!.querySelectorAll("button")].find((button) => button.textContent === label)!;
   expect(row()?.parentElement?.firstElementChild).toBe(row());
   expect(row()?.parentElement?.textContent).toContain("Gmail");
   expect(host.textContent).not.toContain("Install apps");
-  await type(searchBox(), "tko");
-  expect(row()?.textContent).toContain("TKO app");
+  await type(searchBox(), "leave");
+  expect(row()?.textContent).toContain("Leave and duty requests");
+  await type(searchBox(), "duty");
+  expect(row()?.textContent).toContain("Leave and duty requests");
   expect(host.textContent).not.toContain("No apps match");
   await type(searchBox(), "gmail");
   expect(row()).toBeNull();

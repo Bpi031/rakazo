@@ -48,11 +48,44 @@ describePostgres("call requests (PostgreSQL)", () => {
     ...extra,
   });
 
+  const registration = (corpId = "ADA-01", confirmedName = "Ada Chan") => ({
+    corpId,
+    confirmedName,
+    email: `${corpId.toLowerCase()}@example.test`,
+  });
+  const leaveInput = () => ({
+    operationId: randomUUID(),
+    entry: {
+      type: "L6",
+      start: "2027-02-09",
+      end: "2027-02-11",
+      startHalf: "FULL",
+      endHalf: "FULL",
+      notes: "Annual",
+    },
+  });
+
+  async function signInGuest() {
+    const credentials = { username: "臨床醫生", ...(await service.portalPassword(owner)) };
+    return (await service.signInPortal(portalId, credentials)).sessionToken;
+  }
+
+  async function registeredSession(data = registration()) {
+    const token = await signInGuest();
+    await service.registerGuest(portalId, token, data);
+    return token;
+  }
+
   async function createPage(actor: Actor, username = "臨床醫生") {
     const { view } = await service.createPortal(actor, { username });
     const portal = view.portal!;
     const { password } = await service.portalPassword(actor);
     const { sessionToken } = await service.signInPortal(portal.id, { username, password });
+    await service.registerGuest(
+      portal.id,
+      sessionToken,
+      registration("ADA-01", portal.spaceId === otherSpaceId ? "Other doctor" : "Ada Chan"),
+    );
     return { portal, password, sessionToken };
   }
 
@@ -149,6 +182,10 @@ describePostgres("call requests (PostgreSQL)", () => {
     await prisma.teamMemberControl.deleteMany({ where: { organizationId } });
     await changeApp(owner, "installApp");
     await changeApp(otherOwner, "installApp");
+    for (const space of [spaceId, otherSpaceId])
+      await editDirectory((state) => {
+        for (const doctor of state.doctors) doctor.rotating = true;
+      }, space);
     await cleanPortals();
     const page = await createPage(owner);
     portalId = page.portal.id;
@@ -264,6 +301,364 @@ describePostgres("call requests (PostgreSQL)", () => {
     expect((await service.manage(peer, "2026-12")).requests[0]?.id).toBe(saved.request.id);
   });
 
+  it("revokes only the signed-out login, even before registration", async () => {
+    const other = await registeredSession();
+    const pending = await signInGuest();
+    for (const token of [sessionToken, pending]) {
+      await expect(service.signOutPortal(portalId, token)).resolves.toEqual({ ok: true });
+      await expect(service.list(portalId, token)).rejects.toMatchObject({ status: 401 });
+      await expect(service.guestLeave(portalId, token)).rejects.toMatchObject({ status: 401 });
+      await expect(service.registerGuest(portalId, token, registration())).rejects.toMatchObject({
+        status: 401,
+      });
+    }
+    await expect(service.guestLeave(portalId, other)).resolves.toMatchObject({ requests: [] });
+  });
+
+  it("requires registration before either kind of submission and binds the portal session to one doctor", async () => {
+    const token = await signInGuest();
+    const data = registration();
+    await expect(service.submit(portalId, token, input(8))).rejects.toMatchObject({ status: 403 });
+    await expect(service.guestLeave(portalId, token)).rejects.toMatchObject({ status: 403 });
+    await expect(service.applyGuestLeave(portalId, token, leaveInput())).rejects.toMatchObject({
+      status: 403,
+    });
+    await expect(
+      service.registerGuest(portalId, token, { ...data, confirmedName: "Wrong" }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: "identity_changed",
+    });
+    const normalized = { ...data, corpId: " ada-01 ", email: " ADA-01@EXAMPLE.TEST " };
+    const result = await service.registerGuest(portalId, token, normalized);
+    expect(result).toEqual({ state: "registered", corpId: "ADA-01", name: "Ada Chan" });
+    expect(await service.registerGuest(portalId, token, data)).toEqual(result);
+    await expect(
+      service.registerGuest(portalId, token, registration("ADA-02")),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      service.submit(portalId, token, input(8, { corpId: "ADA-02" })),
+    ).rejects.toMatchObject({ status: 403 });
+    await service.submit(portalId, token, input(8));
+    expect((await service.manage(owner, "2026-12")).requests).toMatchObject([{ corpId: "ADA-01" }]);
+  });
+
+  it("blocks both lookup and existing Guest access while an inactive claim shares the Corp ID", async () => {
+    const id = randomUUID();
+    const corpId = "ADA-01";
+    await editDirectory((state) => {
+      const doctor = state.doctors.find((d) => d.corpId === corpId)!;
+      state.doctors.push({ ...doctor, id, active: false, verified: false, email: "" });
+    });
+    try {
+      expect(await service.doctor(portalId, sessionToken, { corpId })).toEqual({
+        state: "conflict",
+      });
+      await expect(service.guestLeave(portalId, sessionToken)).rejects.toMatchObject({
+        status: 409,
+        code: "profile_changed",
+      });
+    } finally {
+      await editDirectory((state) => {
+        state.doctors = state.doctors.filter((d) => d.id !== id);
+      });
+    }
+  });
+
+  it("fills a blank address once, rejecting overwrites and another doctor's address", async () => {
+    const token = await signInGuest();
+    const data = registration();
+    for (const conflict of [
+      { ...data, email: "changed@example.test" },
+      { ...registration("ADA-02"), email: data.email },
+    ]) {
+      await expect(service.registerGuest(portalId, token, conflict)).rejects.toMatchObject({
+        status: 409,
+      });
+    }
+    await expect(service.registerGuest(portalId, token, data)).resolves.toMatchObject({
+      state: "registered",
+    });
+    const { doctors } = await new HospitalStore(prisma, spaceId, secrets.encryptionKey).read();
+    expect(doctors.find((d) => d.corpId === data.corpId)?.email).toBe(data.email);
+  });
+
+  it("creates a single pending guest record on retry and blocks submissions until verified", async () => {
+    const token = await signInGuest();
+    const data = registration("NEW-01", "New Doctor");
+    const result = { state: "unverified", corpId: data.corpId, name: data.confirmedName };
+    expect(await service.registerGuest(portalId, token, data)).toEqual(result);
+    expect(await service.registerGuest(portalId, token, data)).toEqual(result);
+    expect(await service.doctor(portalId, token, { corpId: data.corpId })).toEqual({
+      state: "unverified",
+    });
+    await expect(
+      service.submit(
+        portalId,
+        token,
+        input(8, { corpId: data.corpId, confirmedName: data.confirmedName }),
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(service.applyGuestLeave(portalId, token, leaveInput())).rejects.toMatchObject({
+      status: 403,
+    });
+    const { doctors } = await new HospitalStore(prisma, spaceId, secrets.encryptionKey).read();
+    expect(doctors.filter((d) => d.corpId === data.corpId)).toMatchObject([
+      { name: data.confirmedName, email: data.email, verified: false, rotating: true },
+    ]);
+  });
+
+  it("expires old Guest sessions, requires verification on return and keeps the original requests", async () => {
+    const data = registration("OLD-01", "Returning Guest");
+    await registeredSession(data);
+    await editDirectory((state) => {
+      state.doctors.find((d) => d.corpId === data.corpId)!.verified = true;
+    });
+    const token = await registeredSession(data);
+    await service.applyGuestLeave(portalId, token, leaveInput());
+    const store = new HospitalStore(prisma, spaceId, secrets.encryptionKey);
+    const state = await store.read();
+    const request = state.requests.at(-1)!;
+    request.versions[0]!.submittedAt = "2020-01-01T00:00:00.000Z";
+    state.history.find(
+      (item) => item.action === "guestRegistration" && item.detail === request.doctorId,
+    )!.at = "2019-12-01T00:00:00.000Z";
+    await store.save(state, "manager", "fixture", "");
+    await expect(service.guestLeave(portalId, token)).rejects.toMatchObject({ status: 409 });
+    const next = await signInGuest();
+    expect(await service.registerGuest(portalId, next, data)).toMatchObject({
+      state: "unverified",
+    });
+    const current = await store.read();
+    const returning = current.doctors.find((d) => d.corpId === data.corpId)!;
+    expect(returning.id).not.toBe(request.doctorId);
+    expect(current.requests.find((r) => r.id === request.id)?.doctorId).toBe(request.doctorId);
+    await expect(service.guestLeave(portalId, next)).rejects.toMatchObject({ status: 403 });
+    returning.verified = true;
+    await store.save(current, "manager", "fixture", "");
+    expect((await service.guestLeave(portalId, await registeredSession(data))).requests).toEqual(
+      [],
+    );
+  });
+
+  it("keeps duties and the five-request quota with the registered Guest when a Corp ID returns", async () => {
+    const corpId = "DUTY-01";
+    async function enroll(name: string) {
+      const data = registration(corpId, name);
+      await registeredSession(data);
+      await editDirectory((state) => {
+        state.doctors.find((d) => d.corpId === corpId)!.verified = true;
+      });
+      return registeredSession(data);
+    }
+    const first = await enroll("Original Guest");
+    const month = "2099-02";
+    const submit = (token: string, confirmedName: string, day: number) =>
+      service.submit(
+        portalId,
+        token,
+        input(day, { corpId, confirmedName, date: `${month}-1${day}` }),
+      );
+    const original = await submit(first, "Original Guest", 0);
+    for (let day = 1; day < 5; day++) await submit(first, "Original Guest", day);
+    // An older installation also wrote a duty without a registration link.
+    await prisma.callRequest.create({
+      data: {
+        spaceId,
+        corpId,
+        name: "Original Guest",
+        nameKey: "original guest",
+        date: `${month}-20`,
+        type: "no_call",
+      },
+    });
+    expect((await service.manage(owner, month)).requests.every((r) => !r.identity)).toBe(true);
+    await editDirectory((state) => {
+      const doctor = state.doctors.find((d) => d.corpId === corpId)!;
+      state.history.find((h) => h.action === "guestRegistration" && h.detail === doctor.id)!.at =
+        "2019-12-01T00:00:00.000Z";
+    });
+    const second = await enroll("New Guest");
+    await expect(
+      service.submit(
+        portalId,
+        second,
+        input(1, {
+          corpId,
+          confirmedName: "New Guest",
+          date: "2020-01-01",
+        }),
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+    const prior = await service.manage(owner, month);
+    expect(prior.requests).toHaveLength(6);
+    for (const row of prior.requests)
+      expect(row).toMatchObject({ name: "Original Guest", identity: "missing" });
+    const replacement = await submit(second, "New Guest", 0);
+    const view = await service.manage(owner, month);
+    expect(view.requests.filter((r) => !r.identity).map((r) => r.id)).toEqual([
+      replacement.request.id,
+    ]);
+    for (let day = 1; day < 5; day++) await submit(second, "New Guest", day);
+    await expect(submit(second, "New Guest", 5)).rejects.toMatchObject({ status: 409 });
+    await expect(
+      service.managerRemove(owner, replacement.request.id, {
+        expectedName: "New Guest",
+        expectedGroupIds: [original.request.id, replacement.request.id],
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    await service.managerRemove(owner, original.request.id, {
+      expectedName: "Original Guest",
+      expectedGroupIds: [original.request.id],
+    });
+    expect(
+      (await service.manage(owner, month)).requests.some((r) => r.id === replacement.request.id),
+    ).toBe(true);
+  });
+
+  it("limits Leave viewing, amendments and retries to the registering session, even for the same doctor", async () => {
+    const data = leaveInput();
+    expect(await service.applyGuestLeave(portalId, sessionToken, data)).toEqual({ ok: true });
+    await service.applyGuestLeave(portalId, sessionToken, data);
+    const mine = await service.guestLeave(portalId, sessionToken);
+    expect(mine.doctor).toEqual({
+      id: "guest",
+      name: "Ada Chan",
+      corpId: "ADA-01",
+      verified: true,
+      active: true,
+    });
+    expect(mine.requests).toMatchObject([
+      { doctorId: "guest", versions: [{ ...data.entry, version: 1 }] },
+    ]);
+    const requestId = mine.requests[0]!.id;
+    const update = {
+      operationId: randomUUID(),
+      requestId,
+      expectedVersion: 1,
+      entry: { ...data.entry, endHalf: "AM" },
+    };
+    const other = await registeredSession();
+    expect((await service.guestLeave(portalId, other)).requests).toEqual([]);
+    await expect(service.applyGuestLeave(portalId, other, update)).rejects.toMatchObject({
+      status: 404,
+    });
+    await service.applyGuestLeave(portalId, sessionToken, update);
+    await service.applyGuestLeave(portalId, sessionToken, update);
+    await service.registerGuest(portalId, sessionToken, registration());
+    expect((await service.guestLeave(portalId, sessionToken)).requests).toMatchObject([
+      { id: requestId, versions: [{ version: 1 }, { version: 2, endHalf: "AM" }] },
+    ]);
+    expect((await service.guestLeave(portalId, other)).requests).toEqual([]);
+    await service.changePortalPassword(owner, {});
+    await expect(service.guestLeave(portalId, sessionToken)).rejects.toMatchObject({ status: 401 });
+    await expect(service.applyGuestLeave(portalId, sessionToken, update)).rejects.toMatchObject({
+      status: 401,
+    });
+  });
+
+  it("keeps duplicate notices within the guest session", async () => {
+    const data = leaveInput();
+    await service.applyGuestLeave(portalId, sessionToken, data);
+    const repeat = { ...data, operationId: randomUUID() };
+    await expect(service.applyGuestLeave(portalId, sessionToken, repeat)).rejects.toMatchObject({
+      status: 409,
+    });
+    const other = await registeredSession();
+    await service.applyGuestLeave(portalId, other, repeat);
+    const first = await service.guestLeave(portalId, sessionToken);
+    const second = await service.guestLeave(portalId, other);
+    expect(second.requests).toHaveLength(1);
+    expect(second.requests[0]!.id).not.toBe(first.requests[0]!.id);
+  });
+
+  it("hides internal review warnings and later manager amendments even after a guest retry", async () => {
+    const data = leaveInput();
+    data.entry.notes = "Another application";
+    await service.applyGuestLeave(portalId, sessionToken, data);
+    const { requests } = await service.guestLeave(portalId, sessionToken);
+    const requestId = requests[0]!.id;
+    await editDirectory((state) => {
+      const { versions } = state.requests.find((request) => request.id === requestId)!;
+      const original = versions[0]!;
+      original.status = "approved";
+      original.reason = "Approved for this day";
+      original.decisionWarnings = ["Conflicting doctor"];
+      original.decisionRulesVersion = "internal";
+    });
+    const reviewed = await service.guestLeave(portalId, sessionToken);
+    const versions = reviewed.requests[0]!.versions;
+    expect(versions).toMatchObject([{ version: 1, status: "approved" }]);
+    expect(versions[0]).not.toHaveProperty("decisionWarnings");
+    expect(versions[0]).not.toHaveProperty("decisionRulesVersion");
+    expect(versions[0]?.reason).toBe("Approved for this day");
+    await editDirectory((state) => {
+      const request = state.requests.find((item) => item.id === requestId)!;
+      request.versions.push({
+        ...request.versions[0]!,
+        version: 2,
+        notes: "Manager only",
+        start: "2027-02-10",
+      });
+    });
+    await service.applyGuestLeave(portalId, sessionToken, data);
+    const result = await service.guestLeave(portalId, sessionToken);
+    expect(result.requests).toEqual([]);
+    expect(result.updatedByManager).toEqual([
+      { id: requestId, submittedAt: versions[0]!.submittedAt },
+    ]);
+    expect(
+      (await service.guestLeave(portalId, await registeredSession())).updatedByManager,
+    ).toEqual([]);
+    await expect(
+      service.applyGuestLeave(portalId, sessionToken, {
+        ...leaveInput(),
+        requestId,
+        expectedVersion: 1,
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    await expect(
+      service.applyGuestLeave(portalId, sessionToken, {
+        ...leaveInput(),
+        requestId,
+        expectedVersion: 2,
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+    await service.applyGuestLeave(portalId, sessionToken, {
+      ...leaveInput(),
+      entry: { ...data.entry, start: "2027-02-10", notes: "Manager only" },
+    });
+  });
+
+  it("rejects personal IDs on the guest portal and isolates withdrawals even between two sessions of that portal", async () => {
+    const saved = await service.submit(portalId, sessionToken, input(21));
+    const fresh = await registeredSession();
+    expect(await service.list(portalId, fresh)).toEqual({ spaceId, requests: [] });
+    await expect(
+      service.withdraw(portalId, fresh, saved.request.id, {
+        withdrawalToken: saved.withdrawalToken,
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+    await editDirectory((state) => {
+      state.doctors.find((d) => d.corpId === "ADA-01")!.rotating = false;
+    });
+    expect(await service.doctor(portalId, sessionToken, { corpId: "ADA-01" })).toEqual({
+      state: "personal",
+    });
+    await expect(
+      service.registerGuest(portalId, await signInGuest(), registration()),
+    ).rejects.toMatchObject({ status: 403, code: "profile_changed" });
+    await expect(service.guestLeave(portalId, sessionToken)).rejects.toMatchObject({ status: 409 });
+    await expect(service.submit(portalId, sessionToken, input(22))).rejects.toMatchObject({
+      status: 409,
+    });
+    await expect(
+      service.withdraw(portalId, sessionToken, saved.request.id, {
+        withdrawalToken: saved.withdrawalToken,
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "profile_changed" });
+  });
+
   it("keeps the link and username stable when changing the password and invalidates all old sessions", async () => {
     const expected = await service.portal(owner);
     const old = await service.portalPassword(owner);
@@ -310,10 +705,10 @@ describePostgres("call requests (PostgreSQL)", () => {
   });
 
   it("refuses unregistered or foreign IDs, forged names and Leave before inserting anything", async () => {
-    for (const corpId of ["UNKNOWN", "OTHER-01"]) {
+    for (const corpId of ["UNKNOWN", "OTHER-01", "ADA-02"]) {
       await expect(
         service.submit(portalId, sessionToken, input(1, { corpId })),
-      ).rejects.toMatchObject({ status: 404 });
+      ).rejects.toMatchObject({ status: 403 });
     }
     for (const extra of [{ name: "Zoe Lee" }, { kind: "leave" }, { kind: "others" }]) {
       await expect(service.submit(portalId, sessionToken, input(1, extra))).rejects.toMatchObject({
@@ -340,7 +735,7 @@ describePostgres("call requests (PostgreSQL)", () => {
         body: JSON.stringify(input(4, extra)),
       });
     expect((await submit({ kind: "leave" })).status).toBe(400);
-    expect((await submit({ corpId: "OTHER-01" })).status).toBe(404);
+    expect((await submit({ corpId: "OTHER-01" })).status).toBe(403);
     const response = await submit({ corpId: " ada-01 " });
     expect(response.status).toBe(201);
     const saved = await response.json();
@@ -389,7 +784,11 @@ describePostgres("call requests (PostgreSQL)", () => {
     const { requests } = await service.manage(owner, "2026-12");
     expect(requests.map((r) => r.corpId)).toEqual(Array(5).fill("ADA-01"));
     await expect(
-      service.submit(portalId, sessionToken, input(8, { corpId: "ADA-02" })),
+      service.submit(
+        portalId,
+        await registeredSession(registration("ADA-02")),
+        input(8, { corpId: "ADA-02" }),
+      ),
     ).resolves.toBeDefined();
     expect((await service.manage(owner, "2026-12")).requests.map((r) => r.name)).toEqual(
       Array(6).fill("Ada Chan"),
@@ -440,7 +839,7 @@ describePostgres("call requests (PostgreSQL)", () => {
   it("keeps authorized manager review sorted by person and day and preserves exclusions", async () => {
     const zoe = await service.submit(
       portalId,
-      sessionToken,
+      await registeredSession(registration("ZOE-01", "Zoe Lee")),
       input(1, { corpId: "ZOE-01", confirmedName: "Zoe Lee", kind: "no_duty" }),
     );
     const adaLate = await service.submit(portalId, sessionToken, input(25, { kind: "no_round" }));
@@ -585,12 +984,11 @@ describePostgres("call requests (PostgreSQL)", () => {
   it("does not recover a prior session’s private request through a new login", async () => {
     const original = input(20);
     const first = await service.submit(portalId, sessionToken, original);
-    const { password } = await service.portalPassword(owner);
-    const login = await service.signInPortal(portalId, { username: "臨床醫生", password });
-    const second = await service.submit(portalId, login.sessionToken, original);
+    const login = await registeredSession();
+    const second = await service.submit(portalId, login, original);
     expect(second.request.id).not.toBe(first.request.id);
     expect(second.withdrawalToken).not.toBe(first.withdrawalToken);
-    await service.withdraw(portalId, login.sessionToken, second.request.id, {
+    await service.withdraw(portalId, login, second.request.id, {
       withdrawalToken: second.withdrawalToken,
     });
     expect((await service.manage(owner, "2026-12")).requests.map((row) => row.id)).toEqual([
@@ -691,7 +1089,7 @@ describePostgres("call requests (PostgreSQL)", () => {
       state.doctors.find((d) => d.corpId === "ADA-01")!.active = false;
     });
     try {
-      expect(await service.doctor(portalId, sessionToken, { corpId: "ADA-01" })).toMatchObject({
+      expect(await service.doctor(portalId, sessionToken, { corpId: "ADA-01" })).toEqual({
         state: "inactive",
       });
       rows = (await service.manage(owner, "2026-12")).requests;
@@ -699,6 +1097,12 @@ describePostgres("call requests (PostgreSQL)", () => {
       await expect(service.submit(portalId, sessionToken, input(12))).rejects.toMatchObject({
         status: 409,
       });
+      await expect(
+        service.withdraw(portalId, sessionToken, a.request.id, {
+          withdrawalToken: a.withdrawalToken,
+        }),
+      ).rejects.toMatchObject({ status: 409, code: "profile_changed" });
+      expect((await service.manage(owner, "2026-12")).requests).toHaveLength(2);
     } finally {
       await editDirectory((state) => {
         Object.assign(state.doctors.find((d) => d.corpId === "ADA-01")!, {
@@ -766,7 +1170,11 @@ describePostgres("call requests (PostgreSQL)", () => {
     const latest = await removalInput(a.request.id);
     await service.submit(portalId, sessionToken, input(24, { kind: "no_round" }));
     await service.submit(portalId, sessionToken, input(25));
-    await service.submit(portalId, sessionToken, input(24, { corpId: "ADA-02" }));
+    await service.submit(
+      portalId,
+      await registeredSession(registration("ADA-02")),
+      input(24, { corpId: "ADA-02" }),
+    );
     await expect(service.managerRemove(owner, a.request.id, latest)).resolves.toEqual({ ok: true });
     expect((await service.manage(owner, "2026-12")).requests).toHaveLength(3);
   });

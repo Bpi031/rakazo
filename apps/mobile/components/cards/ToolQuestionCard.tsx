@@ -160,7 +160,11 @@ export function ToolQuestionCard({
     <View testID="tool-question-card" style={[styles.card, { backgroundColor: native.fill }]}>
       <Text style={[typeScale.caption, { color: tokens.mutedForeground }]}>{question.source}</Text>
       <Text style={[typeScale.body, { color: tokens.foreground }]}>{question.message}</Text>
-      {open ? (
+      {open && question.contactReview ? (
+        <Text style={[typeScale.body, { color: tokens.foreground }]}>
+          {t`Open this conversation in the web app to review and confirm the contact changes.`}
+        </Text>
+      ) : open ? (
         <>
           {question.fields.map((field) => (
             <QuestionField

@@ -175,11 +175,11 @@ export function CallRequestPortalSettings({ spaceId }: { spaceId?: string | null
             }
           >
             {notice === "link" ? <Check /> : <Link2 />}
-            <Trans>Copy submission link</Trans>
+            <Trans>Copy guest link</Trans>
           </Button>
           <details className="text-sm">
             <summary className="cursor-pointer rounded-lg px-3 py-2 font-medium">
-              <Trans>Manage submission page</Trans>
+              <Trans>Manage guest access</Trans>
             </summary>
             <div className="mt-2 space-y-3 rounded-lg border border-border p-4">
               <p className="break-all text-muted-foreground">
@@ -216,7 +216,7 @@ export function CallRequestPortalSettings({ spaceId }: { spaceId?: string | null
         </div>
       ) : (
         <Button variant="outline" onClick={() => openDialog("generate")}>
-          <Trans>Generate doctor submission page</Trans>
+          <Trans>Create guest access</Trans>
         </Button>
       )}
       {notice && (
@@ -241,7 +241,7 @@ export function CallRequestPortalSettings({ spaceId }: { spaceId?: string | null
         <DialogContent>
           <DialogTitle className="pe-7">
             {dialog === "generate" ? (
-              <Trans>Generate doctor submission page</Trans>
+              <Trans>Create guest access</Trans>
             ) : (
               <Trans>Change password</Trans>
             )}

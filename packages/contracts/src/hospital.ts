@@ -1,4 +1,8 @@
 import { z } from "zod";
+import type { CallRequestRow } from "./call-requests.js";
+import type { DoctorAccountResults, DoctorCredential } from "./doctor-account.js";
+import { doctorAccountActions } from "./doctor-account.js";
+import { doctorCorpId as corpId, doctorText as text } from "./doctor-fields.js";
 import {
   additionalLeaveReasonsSchema,
   leaveDateRange,
@@ -6,17 +10,7 @@ import {
 } from "./hospital-leave-rules.js";
 
 const id = z.string().min(1).max(160);
-const text = z
-  .string()
-  .trim()
-  .max(120)
-  .regex(/^[^\p{Cc}]*$/u);
 const email = z.email().max(254).toLowerCase();
-const corpId = z
-  .string()
-  .trim()
-  .toUpperCase()
-  .regex(/^[A-Z0-9_.-]{1,48}$/);
 const month = z.string().regex(/^20\d\d-(0[1-9]|1[0-2])$/);
 const revision = z.number().int().nonnegative();
 const part = z.enum(["AM", "PM", "FULL"]);
@@ -30,17 +24,29 @@ export const hospitalDoctorSchema = z.strictObject({
   email: z.union([email, z.literal("")]),
   senior: z.boolean(),
   employee: z.boolean(),
+  rotating: z.boolean().optional(),
   verified: z.boolean(),
   active: z.boolean(),
 });
 export type HospitalDoctor = z.infer<typeof hospitalDoctorSchema>;
+const participation = z.enum(["In", "Out1", "Out2"]);
 export const monthlyDoctor = z.strictObject({
   team: text,
   priority: text,
   eligibleCall: text,
-  participation: z.enum(["In", "Out1", "Out2"]),
+  participation: participation.or(z.literal("")),
 });
 export type MonthlyDoctor = z.infer<typeof monthlyDoctor>;
+// Only apply this when interpreting a roster. An omitted field in an edit must stay omitted.
+export function rosterParticipation(value: MonthlyDoctor["participation"] | undefined) {
+  return value || "In";
+}
+export const emptyMonthlyDoctor: Readonly<MonthlyDoctor> = {
+  team: "",
+  priority: "",
+  eligibleCall: "",
+  participation: "",
+};
 export type HospitalPlannedLeave = null | { date: string; part: "AM" | "PM" | "FULL" }[];
 export type HospitalWardDoctor = MonthlyDoctor &
   Pick<HospitalDoctor, "corpId" | "name" | "aliases" | "position" | "specialty" | "senior"> & {
@@ -55,6 +61,7 @@ export type HospitalWardBatch = {
 };
 export type HospitalWardView = {
   publicationToken: string;
+  pendingContactCount?: number;
   canPublish: boolean;
   canDownload: boolean;
   doctors: HospitalWardDoctor[];
@@ -131,22 +138,109 @@ const change = {
   expectedVersion: z.number().int().positive().optional(),
   operationId: z.uuid(),
 };
+function hasLeaveTarget(input: { requestId?: string; expectedVersion?: number }) {
+  return (input.requestId === undefined) === (input.expectedVersion === undefined);
+}
+export const guestLeaveApplication = z.strictObject(change).refine(hasLeaveTarget);
 const file = z.string().min(4).max(11184812);
+export const contactChange = z.strictObject({
+  corpId,
+  resetPassword: z.literal(true).optional(),
+  name: text.min(1).optional(),
+  alias: text.min(1).optional(),
+  position: text.min(1).optional(),
+  specialty: text.min(1).optional(),
+  email: email.optional(),
+  team: text.min(1).optional(),
+  priority: text.min(1).optional(),
+  eligibleCall: text.min(1).optional(),
+  participation: participation.optional(),
+});
+export type ContactChange = z.infer<typeof contactChange>;
+export const contactChatRequest = z.strictObject({
+  owner: id,
+  generation: z.number().int().positive(),
+  runId: id,
+  revision,
+  month: month.optional(),
+  artifactId: id.optional(),
+  fileName: z.string().min(1).max(512).optional(),
+  changes: z.array(contactChange).min(1).max(100).optional(),
+  repeatPrevious: z.literal(true).optional(),
+  // Private worker-to-API record. Older pending requests only carry revision.
+  reviewBasis: z.union([z.uuid(), z.hex().length(64)]).optional(),
+});
+export type ContactChatRequest = z.infer<typeof contactChatRequest>;
+export type ContactField = Exclude<keyof ContactChange, "corpId" | "resetPassword">;
+export type ContactProposal = {
+  draftId: string;
+  reviewKey: string;
+  source: "excel" | "bot";
+  month: string;
+  revision: number;
+  rows: {
+    corpId: string;
+    name: string;
+    isNew: boolean;
+    blocked?: boolean;
+    accountOnly?: boolean;
+    account?: "guest" | "personal" | "unissued";
+    resetPassword?: boolean;
+    fields: { field: ContactField; before: string; after: string }[];
+  }[];
+  monthly?: { status: "record" | "incomplete" | "historical"; repeatFrom?: string };
+  missing: { corpId: string; name: string; consecutive?: number; deactivateId?: string }[];
+  returned: { corpId: string; name: string }[];
+};
+const workbook = z.strictObject({
+  month,
+  revision,
+  scope: z.enum(["full", "partial"]).optional(),
+  changes: z
+    .array(contactChange.omit({ email: true, resetPassword: true }))
+    .min(1)
+    .max(1000),
+  skippedCodes: z.array(corpId).max(1000),
+  // Older importers cannot distinguish a clean sheet from rows missing a Corp ID.
+  skippedCount: z.number().int().nonnegative().optional(),
+});
 export const hospitalActions = {
+  ...doctorAccountActions,
+  prepareContacts: workbook,
+  repeatContacts: z.strictObject({ month, revision }),
+  chatContacts: z.strictObject({
+    requestId: z.uuid(),
+    messageId: id,
+    workbook: workbook.optional(),
+  }),
+  confirmContacts: z.strictObject({
+    requestId: z.uuid().optional(),
+    draftId: z.uuid(),
+    reviewKey: z.uuid(),
+    deactivate: z.array(id).max(1000).optional(),
+    selections: z
+      .array(
+        z.strictObject({
+          corpId,
+          fields: z.array(contactChange.omit({ corpId: true, resetPassword: true }).keyof()).max(9),
+          resetPassword: z.literal(true).optional(),
+          rotating: z.boolean().optional(),
+        }),
+      )
+      .max(1000),
+  }),
+  resolveAbsent: z.strictObject({
+    revision,
+    month,
+    doctorId: id,
+    decision: z.enum(["keep", "Out1", "Out2"]),
+  }),
   appStatus: z.strictObject({}),
   installApp: z.strictObject({}),
   uninstallApp: z.strictObject({}),
-  sendCode: z.strictObject({ spaceId, email, corpId: corpId.optional() }),
-  verifyCode: z.strictObject({ spaceId, email, code: z.string().regex(/^\d{6}$/) }),
-  register: z.strictObject({
-    spaceId,
-    corpId: corpId.optional(),
-    alias: text.min(1),
-    employee: z.boolean(),
-  }),
   logout: z.strictObject(session),
   mine: z.strictObject(session),
-  apply: z.strictObject({ ...session, ...change }),
+  apply: z.strictObject({ ...session, ...change }).refine(hasLeaveTarget),
   permissions: z.strictObject({}),
   directory: z.strictObject({ month }),
   saveDoctor: z.strictObject({
@@ -159,12 +253,14 @@ export const hospitalActions = {
     month,
     doctorId: id,
     fields: monthlyDoctor,
+    explicitParticipation: z.literal(true).optional(),
     base: monthlyDoctor.nullable().optional(),
   }),
   resolve: z.strictObject({ revision, keep: id, other: id, merge: z.boolean() }),
   leave: z.strictObject({ month }),
   plannedLeave: z.strictObject({ month }),
-  proxy: z.strictObject({ corpId, ...change }),
+  supplement: z.strictObject({ month }),
+  proxy: z.strictObject({ doctorId: id.optional(), corpId, ...change }).refine(hasLeaveTarget),
   proxyDoctors: z.strictObject({}),
   review: z.strictObject({
     id,
@@ -220,6 +316,11 @@ export type DirectoryView = {
   spaceId: string;
   canEdit: boolean;
   canSchedule: boolean;
+  canManageDirectory?: boolean;
+  passwordReviewKeys?: Record<string, string>;
+  archivedDoctorIds?: string[];
+  missingDoctors?: string[];
+  repeatFrom?: string;
   members: { userId: string; name: string; role: HospitalAccess }[];
 };
 export type HospitalAppStatus = {
@@ -227,12 +328,37 @@ export type HospitalAppStatus = {
   canManage: boolean;
   canManageDutyRequests: boolean;
 };
-type Results = {
+type Results = DoctorAccountResults & {
+  supplement: {
+    directory: {
+      spaceId: string;
+      doctors: Pick<
+        HospitalDoctor,
+        "id" | "corpId" | "name" | "position" | "active" | "verified"
+      >[];
+      monthly: Record<string, Pick<MonthlyDoctor, "team" | "priority" | "participation">>;
+    };
+    leave: { spaceId: string; entries: HospitalApprovedLeave[] };
+    duty: {
+      spaceId: string;
+      month: string;
+      requests: Pick<CallRequestRow, "corpId" | "date" | "kind" | "identity">[];
+    };
+  };
+  prepareContacts: ContactProposal;
+  repeatContacts: ContactProposal;
+  chatContacts: ContactProposal;
+  confirmContacts: {
+    updated: number;
+    issued: DoctorCredential[];
+    pending: number;
+    deactivated?: number;
+    monthRecorded?: boolean;
+  };
   appStatus: HospitalAppStatus;
   installApp: HospitalAppStatus;
   uninstallApp: HospitalAppStatus;
-  verifyCode: { ok: true; needsRegistration: boolean };
-  mine: { doctor: HospitalDoctor; requests: LeaveRequest[] };
+  mine: { firstStart?: string; doctor: HospitalDoctor; requests: LeaveRequest[] };
   permissions: {
     directory: boolean;
     leave: boolean;

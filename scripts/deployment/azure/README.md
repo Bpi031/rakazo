@@ -161,6 +161,17 @@ changes do not migrate existing bots. Leave pinned solver computers Dedicated,
 and keep Compose projects, storage and provider configuration separate between
 organizations.
 
+Hospital Workflows is opt-in per deployment. For a new deployment use
+`configure.py --hospital-workflows`. For an existing one, set
+`HOSPITAL_WORKFLOWS_ENABLED=true` in that project's Compose `.env` and use
+the updated shared API/worker environment. Remove any API-only override.
+After draining existing work, roll out both services together and verify
+the flag in both containers. Leave it off in other projects. A space admin
+must still install the app; only authorized private chats get contact tools.
+On a synthetic stack, pass `--hospital-workflows` to `smoke_control_plane.py`
+for the enabled profile. Without it, the smoke expects the app to be off.
+Both profiles check each running API and worker replica, not just the Compose file.
+
 The Gurobi license stays on the VM and is mounted read-only into manager
 computers only. Members cannot request a solver role, image or license mount.
 Adding a slot does not authorize an additional solver computer. Verify the

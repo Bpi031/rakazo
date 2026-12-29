@@ -97,6 +97,7 @@ export function CalendarView({
       targets.set(request.id, {
         requestId: request.id,
         expectedVersion: latest.version,
+        doctorId: doctor.id,
         corpId: doctor.corpId,
         doctorName: doctor.name,
         original: toLeaveEntry(approved),
@@ -148,6 +149,7 @@ export function CalendarView({
       await hospitalApi(
         "proxy",
         {
+          doctorId: amendment.doctorId,
           corpId: amendment.corpId,
           requestId: amendment.requestId,
           expectedVersion: amendment.expectedVersion,
@@ -185,7 +187,9 @@ export function CalendarView({
           variant="outline"
           disabled={readOnly && (checkingExport || !hasIntervals)}
           onClick={() =>
-            onExportWorkbook ? onExportWorkbook(calendar) : downloadLeaveWorkbook(calendar, holidays)
+            onExportWorkbook
+              ? onExportWorkbook(calendar)
+              : downloadLeaveWorkbook(calendar, holidays)
           }
         >
           <Download />

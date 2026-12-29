@@ -15,7 +15,7 @@ import {
   updateComposerMentionBindings,
 } from "@rakazo/core";
 import { Button } from "@rakazo/ui-web";
-import { Box, Plus } from "lucide-react";
+import { Box } from "lucide-react";
 import type { ClipboardEvent, ComponentProps, ReactNode, RefObject } from "react";
 import {
   memo,
@@ -28,7 +28,6 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useCallSession } from "../../../lib/calls/call-session";
-import { attachmentPickerAccept } from "../../../lib/composer/attachment-picker-accept";
 import {
   appendComposerDraftText,
   beginComposerDraftSubmission,
@@ -53,6 +52,7 @@ import { ComposerReplyPreview } from "../chat/chat-context";
 import type { PendingAttachment } from "../chat/chat-shared";
 import { previewMessageText } from "../chat/chat-shared";
 import { isApplePlatform, isEditableTarget, primaryModifier } from "../shell-shortcuts";
+import { ComposerAttachmentPicker } from "./composer-attachment-picker";
 import { ComposerError } from "./composer-error";
 import { ComposerChip, ComposerMentionHighlights } from "./composer-mentions";
 import {
@@ -69,7 +69,6 @@ import { useComposerTriggers } from "./use-composer-triggers";
 
 export const LARGE_PASTE_THRESHOLD = 4_000;
 
-const ATTACHMENT_ACCEPT = attachmentPickerAccept(navigator.userAgent);
 const COMPOSER_TEXT = "rk-scroll whitespace-pre-wrap break-words px-0.5 py-0.5 text-body-lg";
 const ComposerBody = memo(function Composer({
   artifactTarget,
@@ -93,6 +92,7 @@ const ComposerBody = memo(function Composer({
   fileInputRef,
   onAttachmentPick,
   onRemoveAttachment,
+  onShareWorkbook,
   onSend,
   reportDraft,
   onStop,
@@ -131,8 +131,13 @@ const ComposerBody = memo(function Composer({
   onRetryRun?: () => void;
   sending: boolean;
   fileInputRef: RefObject<HTMLInputElement | null>;
-  onAttachmentPick: (files: FileList | readonly File[] | null) => boolean;
+  onAttachmentPick: (
+    files: FileList | readonly File[] | null,
+    requireAll?: boolean,
+    workbookTarget?: "bot",
+  ) => boolean;
   onRemoveAttachment: (attachment: PendingAttachment) => void;
+  onShareWorkbook?: (attachment: PendingAttachment, share: boolean) => void;
   onSend: (
     text: string,
     mentions: ComposerMention[],
@@ -714,10 +719,10 @@ const ComposerBody = memo(function Composer({
       ) : null}
       <PendingAttachmentChips
         attachments={pendingAttachments}
-        onRemove={(attachment) => {
-          markEdited();
-          onRemoveAttachment(attachment);
-        }}
+        sending={sending}
+        onEdit={markEdited}
+        onShareWorkbook={onShareWorkbook}
+        onRemove={onRemoveAttachment}
       />
       {mentionPickerOpen ? (
         <MentionPicker
@@ -753,27 +758,17 @@ const ComposerBody = memo(function Composer({
               : "gap-x-3.5 py-[9px]"
         }`}
       >
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          accept={ATTACHMENT_ACCEPT}
-          className="hidden"
-          onChange={(event) => pickAttachments(event.target.files)}
-        />
-        <Button
-          ref={attachButtonRef}
-          variant="ghost"
-          size="icon"
-          aria-label={t`Attach file`}
+        <ComposerAttachmentPicker
+          attachButtonRef={attachButtonRef}
           disabled={disabled}
-          onClick={() => fileInputRef.current?.click()}
-          className={`col-start-1 shrink-0 rounded-full border border-border bg-muted text-muted-foreground transition-colors hover:bg-accent hover:text-foreground ${
-            expanded ? "row-start-2" : ""
-          }`}
-        >
-          <Plus size={16} strokeWidth={2} />
-        </Button>
+          expanded={expanded}
+          fileInputRef={fileInputRef}
+          contactMode={!!onShareWorkbook}
+          onPick={pickAttachments}
+          onBotPick={(files) => {
+            if (onAttachmentPick(files, false, "bot")) markEdited();
+          }}
+        />
         <div
           ref={composerFieldRef}
           data-testid="composer-field"

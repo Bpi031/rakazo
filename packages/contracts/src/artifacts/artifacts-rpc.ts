@@ -92,6 +92,8 @@ export const artifactsRpc = {
             description: z.string().max(ARTIFACT_DESCRIPTION_MAX_LENGTH).optional(),
             mimeType: z.string().min(1),
             contentBase64: z.string().min(1),
+            /** In a hospital chat, only explicit consent makes a workbook a general bot input. */
+            shareWorkbookWithBot: z.boolean().optional(),
             /** Unique per upload; a retry with the same nonce returns the artifact it created. */
             clientNonce: z.string().min(1).max(200).optional(),
           }),

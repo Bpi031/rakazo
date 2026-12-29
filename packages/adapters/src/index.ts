@@ -80,6 +80,9 @@ export * from "./computers/screens/computer-screens.js";
 export * from "./computers/screens/computer-support.js";
 export { teamWorkspaceInstruction } from "./computers/screens/computer-support.prompt.js";
 export * from "./computers/screens/computer-tools.js";
+export * from "./contact-list/contact-connector.js";
+export * from "./contact-list/hospital-store.js";
+export { recordWorkbookAccess } from "./contact-list/workbook-access.js";
 export * from "./email/email-emulator.js";
 export * from "./email/email-provider.js";
 export * from "./email/inbound-email.js";
@@ -181,6 +184,11 @@ export {
 export * from "./policy/policy-priorities.js";
 export * from "./policy/policy-workflow.js";
 export {
+  queueRosterCard,
+  RosterBusyError,
+  RosterRulesPendingError,
+} from "./policy/roster-card-queue.js";
+export {
   deliveryResumeInput,
   getRosterDeliveryOffer,
   getRosterDeliveryRetirement,
@@ -189,11 +197,6 @@ export {
   retireRosterDelivery,
 } from "./policy/roster-delivery-resume.js";
 export { isOwnedRosterJobOutput, reconcileRosterLaunch } from "./policy/roster-launch.js";
-export {
-  queueRosterCard,
-  RosterBusyError,
-  RosterRulesPendingError,
-} from "./policy/roster-card-queue.js";
 export { rosterLaunchSlotOccupied } from "./policy/roster-launch-slot.js";
 export {
   type NativeRosterDraftProfile,

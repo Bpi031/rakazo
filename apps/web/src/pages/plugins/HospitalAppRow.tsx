@@ -21,7 +21,7 @@ export function HospitalAppRow({
   const apply = useManagedOperation();
 
   return (
-    <div data-testid="tko-app" className="min-w-0 self-start">
+    <div data-testid="hospital-app" className="min-w-0 self-start">
       <div className={ROW_SHELL}>
         <ConnectorIcon name={name} />
         <span className="min-w-0 flex-1 break-words text-body-lg font-medium">{name}</span>
@@ -74,7 +74,7 @@ export function HospitalAppRow({
       ) : null}
       {apply.error ? (
         <p role="alert" className="px-2.5 text-label text-muted-foreground">
-          <Trans>Could not update the TKO app. Try again.</Trans>
+          <Trans>Could not update {name}. Try again.</Trans>
         </p>
       ) : null}
     </div>

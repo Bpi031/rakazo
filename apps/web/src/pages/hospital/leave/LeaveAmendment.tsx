@@ -15,6 +15,7 @@ import { describeLeave, Failure } from "./Requests";
 export type LeaveAmendmentDraft = {
   requestId: string;
   expectedVersion: number;
+  doctorId: string;
   corpId: string;
   doctorName: string;
   original: LeaveEntry;

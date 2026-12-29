@@ -1,12 +1,18 @@
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
-import type { HospitalDoctor, LeaveEntry, LeaveRequest, LeaveVersion } from "@rakazo/contracts";
+import type {
+  HospitalDoctor,
+  HospitalInput,
+  LeaveEntry,
+  LeaveRequest,
+  LeaveVersion,
+} from "@rakazo/contracts";
 import {
   latestLeave,
   leaveCategoryCodes,
   leaveDateRange,
   leaveDays,
-  leaveReasonLabel,
   leaveTypeLabel,
+  withinLeaveDeadline,
 } from "@rakazo/contracts";
 import {
   AlertDialog,
@@ -34,12 +40,13 @@ import {
 import type { ReactNode, RefObject } from "react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { CallRequestApiError } from "../../../lib/call-requests";
 import { leaveManagementPath } from "../../../lib/hospital-routes";
 import { useManagedOperation } from "../../../lib/query/use-managed-operation";
-import { hospitalApi } from "../api";
+import { hospitalApi, hospitalWriteUncertain } from "../api";
 import { DoctorCombobox } from "../DoctorCombobox";
 import { LeaveReasonsField } from "./LeaveReasonsField";
-import { formatLeaveDates } from "./leave-date-label";
+import { describeLeave, toLeaveEntry } from "./leave-description";
 import { LeaveWarning } from "./leave-warning";
 import { RequestFacts } from "./RequestFacts";
 import type { RequestDraftStore, RequestEditorDraft } from "./request-editor";
@@ -65,46 +72,16 @@ const categoryOptions = leaveCategoryCodes.map((value) => ({
   value,
   label: leaveTypeLabel(value, true),
 }));
-const parts = [
-  { value: "FULL", label: "Full day" },
-  { value: "AM", label: "AM" },
-  { value: "PM", label: "PM" },
-] as const;
-export function toLeaveEntry(version: LeaveVersion): LeaveEntry {
-  const { type, start, end, startHalf, endHalf, excludedDates, notes, additionalReasons } = version;
-  return {
-    type,
-    start,
-    end,
-    startHalf,
-    endHalf,
-    excludedDates,
-    notes,
-    ...(additionalReasons?.length && { additionalReasons }),
-  };
-}
-function leaveKind(entry: LeaveEntry) {
-  return entry.additionalReasons?.length
-    ? leaveReasonLabel(entry)
-    : leaveTypeLabel(entry.type, true);
-}
 
-export function describeLeave(entry: LeaveEntry, locale = "en") {
-  const date = formatLeaveDates(entry, locale);
-  const kind = leaveKind(entry);
-  if (isFullLeaveCancellation(entry)) return `Cancel leave / ${kind} / ${date}`;
-  return [
-    kind,
-    date,
-    ...(entry.excludedDates?.length ? [`Except ${entry.excludedDates.join(", ")}`] : []),
-  ].join(" / ");
-}
+export { describeLeave, toLeaveEntry };
 
 export function RequestForm({
+  firstStart,
   month,
   doctors,
   request,
   spaceId,
+  applyGuest,
   managerSpaceId,
   embedded = false,
   onCancel,
@@ -114,11 +91,13 @@ export function RequestForm({
   draftStore,
   dialog,
 }: {
+  firstStart?: string;
   month: string;
   doctors: readonly (Pick<HospitalDoctor, "id" | "corpId" | "name" | "verified" | "active"> &
     Pick<Partial<HospitalDoctor>, "aliases">)[];
   request?: LeaveRequest;
   spaceId?: string;
+  applyGuest?: (input: Omit<HospitalInput<"apply">, "spaceId">) => Promise<void>;
   managerSpaceId?: string;
   embedded?: boolean;
   onCancel: () => void;
@@ -132,6 +111,12 @@ export function RequestForm({
     returnFocus?: RefObject<HTMLButtonElement | null>;
   };
 }) {
+  const { t, i18n } = useLingui();
+  const parts = [
+    { value: "FULL", label: t`Full day` },
+    { value: "AM", label: t`AM` },
+    { value: "PM", label: t`PM` },
+  ] as const;
   const id = useId();
   const [discardOpen, setDiscardOpen] = useState(false);
   const previous = request && latestLeave(request);
@@ -152,12 +137,15 @@ export function RequestForm({
         },
     doctors.find((doctor) => doctor.id === request?.doctorId)?.corpId ?? "",
     previous?.version,
+    request?.doctorId,
   );
   const [draft, setDraftState] = useState(() => draftStore?.entries.get(draftStore.key) ?? base);
-  const { entry, corpId, expectedVersion } = draft;
+  const { entry, corpId, doctorId, expectedVersion } = draft;
   const operation = useRef(draft.operation);
   const dirty = requestDraftChanged(draft, base);
-  const stale = expectedVersion !== previous?.version || (!!request && corpId !== base.corpId);
+  const stale =
+    expectedVersion !== previous?.version ||
+    (!!request && (corpId !== base.corpId || doctorId !== request.doctorId));
   function change(next: RequestEditorDraft) {
     setDraftState(next);
     if (draftStore) {
@@ -178,15 +166,28 @@ export function RequestForm({
   const single = entry.start === entry.end;
   const period = leaveDateRange(entry.start, entry.end);
   const days = leaveDays(entry, holidays);
+  const allowed = withinLeaveDeadline(
+    entry,
+    firstStart,
+    starting?.status === "declined" ? undefined : starting,
+  );
   const valid = period.length > 0 && (!!request || leaveDays(entry) > 0);
   const save = useManagedOperation();
+  const submitActions = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    // In a short dialog the error can push both the message and retry button below the fold.
+    if (dialog && save.error) submitActions.current?.scrollIntoView({ block: "nearest" });
+  }, [!!dialog, save.error]);
   function dates(start: string, end: string) {
     change(changeLeaveDates(draft, start, end));
   }
   const people = doctors.filter((doctor) => doctor.active && doctor.verified);
-  const selectedDoctor = (request ? doctors : people).find((doctor) => doctor.corpId === corpId);
+  const selectedDoctor = people.find(
+    (doctor) => doctor.id === doctorId && doctor.corpId === corpId,
+  );
   const canSubmit =
-    (spaceId || (request ? !!corpId : !!selectedDoctor)) &&
+    (applyGuest || spaceId || !!selectedDoctor) &&
+    allowed &&
     valid &&
     !stale &&
     (entry.type !== "L12" || !!entry.notes.trim());
@@ -207,6 +208,7 @@ export function RequestForm({
             entry,
             requestId: request?.id,
             expectedVersion,
+            doctorId,
             corpId,
           });
           if (operation.current?.payload !== payload)
@@ -218,8 +220,29 @@ export function RequestForm({
             expectedVersion,
             operationId: operation.current.id,
           };
-          if (spaceId) await hospitalApi("apply", { ...input, spaceId });
-          else await hospitalApi("proxy", { ...input, corpId }, { spaceId: managerSpaceId });
+          try {
+            if (applyGuest) await applyGuest(input);
+            else if (spaceId) await hospitalApi("apply", { ...input, spaceId });
+            else
+              await hospitalApi(
+                "proxy",
+                { ...input, doctorId, corpId },
+                { spaceId: managerSpaceId },
+              );
+          } catch (error) {
+            if (
+              (spaceId || applyGuest) &&
+              (hospitalWriteUncertain(error) ||
+                (error instanceof CallRequestApiError &&
+                  (error.status < 400 || error.status >= 500)))
+            ) {
+              throw new Error(
+                t`Your request may have been saved. Retry here without changing it. If you leave this page, check with your manager before submitting again.`,
+                { cause: error },
+              );
+            }
+            throw error;
+          }
           if (scope.isCurrent()) {
             if (draftStore) draftStore.entries.delete(draftStore.key);
             onSaved();
@@ -229,28 +252,36 @@ export function RequestForm({
     >
       {!hideHeading && !dialog && (
         <SectionHeading as="h2">
-          {request ? "Amend leave" : spaceId ? "Apply for leave" : "Enter leave for a doctor"}
+          {request
+            ? t`Amend leave`
+            : spaceId || applyGuest
+              ? t`Apply for leave`
+              : t`Enter leave for a doctor`}
         </SectionHeading>
       )}
       {stale && (
         <p role="alert" className="text-body-sm text-warning">
-          This request changed while you were editing. Your draft is kept. Discard these edits to
-          load the current version.
+          <Trans>
+            This request changed while you were editing. Your draft is kept. Discard these edits to
+            load the current version.
+          </Trans>
         </p>
       )}
       {draftStore && dirty && (
         <div className="flex items-center gap-3 text-body-sm text-muted-foreground">
-          Unsaved changes
+          <Trans>Unsaved changes</Trans>
           <Button type="button" variant="ghost" size="sm" disabled={save.pending} onClick={discard}>
-            Discard edits
+            <Trans>Discard edits</Trans>
           </Button>
         </div>
       )}
       <fieldset disabled={save.pending}>
         <FieldGroup>
-          {!spaceId && (
+          {!spaceId && !applyGuest && (
             <Field>
-              <FieldLabel htmlFor={`${id}doctor`}>Doctor</FieldLabel>
+              <FieldLabel htmlFor={`${id}doctor`}>
+                <Trans>Doctor</Trans>
+              </FieldLabel>
               <DoctorCombobox
                 id={`${id}doctor`}
                 value={selectedDoctor ?? null}
@@ -258,13 +289,17 @@ export function RequestForm({
                 doctors={people.toSorted(
                   (a, b) => a.name.localeCompare(b.name) || a.corpId.localeCompare(b.corpId),
                 )}
-                onValueChange={(doctor) => change({ ...draft, corpId: doctor?.corpId ?? "" })}
+                onValueChange={(doctor) =>
+                  change({ ...draft, doctorId: doctor?.id, corpId: doctor?.corpId ?? "" })
+                }
                 required
               />
             </Field>
           )}
           <Field>
-            <FieldLabel htmlFor={`${id}type`}>Leave type</FieldLabel>
+            <FieldLabel htmlFor={`${id}type`}>
+              <Trans>Leave type</Trans>
+            </FieldLabel>
             <OptionSelect
               id={`${id}type`}
               value={entry.type}
@@ -281,13 +316,23 @@ export function RequestForm({
             }}
             disabled={save.pending}
           />
+          {firstStart && (
+            <p className={allowed ? "text-sm text-muted-foreground" : "text-sm text-destructive"}>
+              <Trans>
+                New leave starts on or after {firstStart}. Contact your manager for exceptions.
+              </Trans>
+            </p>
+          )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field className="min-w-0">
-              <FieldLabel htmlFor={`${id}start`}>From</FieldLabel>
+              <FieldLabel htmlFor={`${id}start`}>
+                <Trans>From</Trans>
+              </FieldLabel>
               <Input
                 type="date"
                 id={`${id}start`}
                 required
+                min={request ? undefined : firstStart}
                 value={entry.start}
                 onChange={(event) => {
                   const date = event.target.value;
@@ -296,7 +341,9 @@ export function RequestForm({
               />
             </Field>
             <Field className="min-w-0">
-              <FieldLabel htmlFor={`${id}end`}>To</FieldLabel>
+              <FieldLabel htmlFor={`${id}end`}>
+                <Trans>To</Trans>
+              </FieldLabel>
               <Input
                 type="date"
                 id={`${id}end`}
@@ -307,7 +354,7 @@ export function RequestForm({
               />
             </Field>
             <Field>
-              <FieldLabel htmlFor={`${id}first`}>{single ? "Duration" : "First day"}</FieldLabel>
+              <FieldLabel htmlFor={`${id}first`}>{single ? t`Duration` : t`First day`}</FieldLabel>
               <OptionSelect
                 id={`${id}first`}
                 value={entry.startHalf}
@@ -317,7 +364,9 @@ export function RequestForm({
             </Field>
             {!single && (
               <Field>
-                <FieldLabel htmlFor={`${id}last`}>Last day</FieldLabel>
+                <FieldLabel htmlFor={`${id}last`}>
+                  <Trans>Last day</Trans>
+                </FieldLabel>
                 <OptionSelect
                   id={`${id}last`}
                   value={entry.endHalf}
@@ -329,13 +378,15 @@ export function RequestForm({
           </div>
           {draft.adjustedDate && !single && (
             <p role="status" className="text-body-sm text-warning">
-              {draft.adjustedDate} changed from AM to full day for this multi-day request.
+              <Trans>
+                {draft.adjustedDate} changed from AM to full day for this multi-day request.
+              </Trans>
             </p>
           )}
           {request && period.length > 0 && (
             <details>
               <summary className="cursor-pointer text-body-sm">
-                Remove dates or cancel leave
+                <Trans>Remove dates or cancel leave</Trans>
               </summary>
               <div className="my-2 flex max-h-44 flex-wrap gap-2 overflow-y-auto">
                 {period.map((day) => {
@@ -356,8 +407,7 @@ export function RequestForm({
                         })
                       }
                     >
-                      {removed ? "Removed " : ""}
-                      {day}
+                      {removed ? t`Removed ${day}` : day}
                     </Button>
                   );
                 })}
@@ -370,20 +420,20 @@ export function RequestForm({
                   setEntry({ ...entry, excludedDates: leaveDays(entry) ? period : [] })
                 }
               >
-                {leaveDays(entry) ? "Remove all days" : "Restore all days"}
+                {leaveDays(entry) ? t`Remove all days` : t`Restore all days`}
               </Button>
             </details>
           )}
           {entry.excludedDates?.length ? (
-            <p className="text-body-sm font-medium">{describeLeave(entry)}</p>
+            <p className="text-body-sm font-medium">{describeLeave(entry, i18n.locale)}</p>
           ) : null}
           <Field>
             <FieldLabel htmlFor={`${id}notes`}>
               {entry.type === "L12"
-                ? "Reason (required)"
+                ? t`Reason (required)`
                 : entry.type === "L4"
-                  ? "Exam details"
-                  : "Notes"}
+                  ? t`Exam details`
+                  : t`Notes`}
             </FieldLabel>
             <Textarea
               id={`${id}notes`}
@@ -397,27 +447,34 @@ export function RequestForm({
       </fieldset>
       {valid ? (
         <p className="text-body-sm text-muted-foreground">
-          {days}{" "}
-          {holidays.length
-            ? `${days === 1 ? "day" : "days"} excluding configured holidays`
-            : days === 1
-              ? "calendar day"
-              : "calendar days"}
+          {holidays.length ? (
+            <Plural
+              value={days}
+              one="# day excluding configured holidays"
+              other="# days excluding configured holidays"
+            />
+          ) : (
+            <Plural value={days} one="# calendar day" other="# calendar days" />
+          )}
           {request && latestLeave(request, true)
-            ? ". Current approval stays in effect until the change is approved."
+            ? t`. Current approval stays in effect until the change is approved.`
             : ""}
         </p>
       ) : (
-        <p role="alert">Select a valid period of up to 367 days.</p>
+        <p role="alert">
+          <Trans>Select a valid period of up to 367 days.</Trans>
+        </p>
       )}
-      <Failure error={save.error} />
-      <div className="flex flex-wrap gap-2">
-        <Button type="submit" disabled={save.pending || !canSubmit}>
-          {request ? "Submit change" : "Submit for approval"}
-        </Button>
-        <Button variant="ghost" type="button" disabled={save.pending} onClick={requestClose}>
-          {draftStore ? "Back to requests" : "Cancel"}
-        </Button>
+      <div ref={submitActions} className="space-y-3 scroll-mb-4">
+        <Failure error={save.error} />
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" disabled={save.pending || !canSubmit}>
+            {request ? t`Submit change` : t`Submit for approval`}
+          </Button>
+          <Button variant="ghost" type="button" disabled={save.pending} onClick={requestClose}>
+            {draftStore ? t`Back to requests` : t`Cancel`}
+          </Button>
+        </div>
       </div>
     </form>
   );
@@ -475,16 +532,36 @@ function stamp(iso: string) {
     timeZone: "Asia/Hong_Kong",
   });
 }
+export function SubmittedAt({ date }: { date: string }) {
+  return (
+    <p className="text-caption text-muted-foreground">
+      <Trans>
+        Submitted <time dateTime={date}>{stamp(date)}</time>
+      </Trans>
+    </p>
+  );
+}
 function VersionDetails({ entry }: { entry: LeaveVersion }) {
-  const { i18n } = useLingui();
+  const { i18n, t } = useLingui();
+  const status =
+    entry.status === "approved"
+      ? t`approved`
+      : entry.status === "declined"
+        ? t`declined`
+        : t`pending`;
   return (
     <div className="space-y-1 py-2 text-body-sm">
       <p className="font-medium">
-        Version {entry.version} / {entry.status} / {describeLeave(entry, i18n.locale)}
+        <Trans>Version {entry.version}</Trans> / {status} / {describeLeave(entry, i18n.locale)}
       </p>
       <p className="text-muted-foreground">
-        Submitted {stamp(entry.submittedAt)}
-        {entry.reviewedAt ? ` / Reviewed ${stamp(entry.reviewedAt)}` : ""}
+        <Trans>Submitted {stamp(entry.submittedAt)}</Trans>
+        {entry.reviewedAt && (
+          <>
+            {" "}
+            / <Trans>Reviewed {stamp(entry.reviewedAt)}</Trans>
+          </>
+        )}
       </p>
       {entry.notes && <p className="whitespace-pre-wrap break-words">{entry.notes}</p>}
       {entry.decisionWarnings?.length ? (
@@ -501,7 +578,11 @@ function VersionDetails({ entry }: { entry: LeaveVersion }) {
           </ul>
         </div>
       ) : null}
-      {entry.reason && <p className="break-words">Decision / {entry.reason}</p>}
+      {entry.reason && (
+        <p className="break-words">
+          <Trans>Decision / {entry.reason}</Trans>
+        </p>
+      )}
     </div>
   );
 }
@@ -731,6 +812,7 @@ function Decision({
 export function RequestRow({
   request,
   doctor,
+  possibleDuplicate,
   canReview,
   issues,
   onSaved,
@@ -745,6 +827,7 @@ export function RequestRow({
 }: {
   request: LeaveRequest;
   doctor?: HospitalDoctor;
+  possibleDuplicate?: boolean;
   canReview?: boolean;
   issues?: string[];
   onSaved: () => void;
@@ -827,23 +910,21 @@ export function RequestRow({
           <p className="whitespace-pre-wrap break-words">{previous.notes || <Trans>None</Trans>}</p>
         </details>
       )}
-      {entry.reason && <p className="break-words text-body-sm">Decision / {entry.reason}</p>}
+      {entry.reason && (
+        <p className="break-words text-body-sm">
+          <Trans>Decision / {entry.reason}</Trans>
+        </p>
+      )}
     </>
   );
-  const submitted = (
-    <p className="text-caption text-muted-foreground">
-      <Trans>
-        Submitted <time dateTime={entry.submittedAt}>{stamp(entry.submittedAt)}</time>
-      </Trans>
-    </p>
-  );
+  const submitted = <SubmittedAt date={entry.submittedAt} />;
   const history = (request.versions.length > 1 ||
     entry.reviewedAt ||
     entry.reason ||
     entry.decisionWarnings?.length) && (
     <details className="text-body-sm">
       <summary className="cursor-pointer text-muted-foreground">
-        History ({request.versions.length})
+        <Trans>History ({request.versions.length})</Trans>
       </summary>
       <div className="divide-y">
         {[...request.versions]
@@ -875,6 +956,13 @@ export function RequestRow({
         <header className="min-w-0 md:pe-4">{identity}</header>
         <div className="min-w-0 space-y-1.5 md:border-s md:border-border/70 md:px-4">
           {facts}
+          {possibleDuplicate && (
+            <p className="text-body-sm text-warning">
+              <Trans>
+                Possible duplicate. Another request for the same leave type and dates is pending.
+              </Trans>
+            </p>
+          )}
           {warnings}
           {notes}
           <div className="space-y-0.5">

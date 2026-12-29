@@ -73,8 +73,21 @@ describe("runRuntimeEnvFromProcess", () => {
     },
     { NODE_ENV: "test", INBOUND_EMAIL_DOMAIN: "  ", PIPEDREAM_ENVIRONMENT: "staging" },
   ])("reads the values the worker read before (%#)", (source) => {
-    const { maxAttachmentsPerMessage: _, ...env } = runRuntimeEnvFromProcess(source);
+    const {
+      maxAttachmentsPerMessage: _,
+      hospitalWorkflowsEnabled: _hospital,
+      ...env
+    } = runRuntimeEnvFromProcess(source);
     expect(env).toEqual(previousWorkerValues(source));
+  });
+
+  it("enables hospital tools only for a deployment with hospital workflows", () => {
+    const enabled = (value?: string) =>
+      runRuntimeEnvFromProcess({ NODE_ENV: "test", HOSPITAL_WORKFLOWS_ENABLED: value })
+        .hospitalWorkflowsEnabled;
+    expect(enabled()).toBe(false);
+    expect(enabled("false")).toBe(false);
+    expect(enabled("true")).toBe(true);
   });
 
   it("reads the configured attachment count for the worker", () => {

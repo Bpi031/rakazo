@@ -19,6 +19,7 @@ RAKAZO_COMMIT = "6191ad23ac2760687bb74ba23da9af9b276fc20e"
 INTEGRATED_CNL_PREVIEWS = {"4dcce6872dbb3a296301569a52c29185ffcd9a76"}
 INTEGRATED_CNL_PATCH = "rakazo-preview-cnl-integrated.patch"
 PREVIEW_STATUS_MODULE = "packages/adapters/src/codex-gateway-status.mjs"
+CODEX_SESSION_SETUP = "packages/adapters/src/providers/agent-cli/codex/session-setup.mjs"
 SESSION_MEDIA = "packages/core/src/codex-media.mjs"
 # SHA-256 before installation (after the CNL patch). None means new file.
 # Never overwrite an upstream change just because the destination name matches.
@@ -32,6 +33,10 @@ PREVIEW_GATEWAY_RUNTIME_SOURCES = {
     "packages/adapters/src/codex-inputs.mjs": "86b14fa018de00a49eaa44345e732c2d8ff3e411ee88de15c0d8f3f48b948acc",
     "packages/adapters/src/codex-protocol-wire.mjs": "607cae66de1815e4b17e3a8110b23b9a1fa54e1dd6a52e07b15cda6119323c0b",
     "packages/adapters/src/codex-protocol.mjs": "8b9999cf788604480e8f86b0b24224a0949f3d3fd4269f35c937d1930b41d40d",
+    "packages/adapters/src/providers/agent-cli/codex/questions.mjs": None,
+    "packages/adapters/src/providers/agent-cli/codex/review.mjs": None,
+    CODEX_SESSION_SETUP: None,
+    "packages/adapters/src/providers/agent-cli/codex/tool-results.mjs": None,
     "packages/adapters/src/codex-transport.d.mts": "6f5d55da4a8330f66bfd619ec88123a51fcbf983824c1dc54a775f16ae114b60",
     "packages/adapters/src/codex-transport.mjs": "cd8ef4e9ef4a7efc455c550e317429aea8c93ea8bb89cb76f1874c5365f28f50",
     "packages/adapters/src/native-attempt.ts": "bb1d4c12b75b27aa48680ee02a0372a049029c9c50f12b8325500c27ccb9db41",
@@ -51,7 +56,7 @@ PREVIEW_GATEWAY_RUNTIME_SOURCES = {
     "pnpm-lock.yaml": "6644fa7cf44923e682a91d926c66aef71aeff8df62ad46c3011c093b2c349fc7",
 }
 PROTOCOL_SOURCES = {
-    "packages/adapters/src/codex-protocol.mjs",
+    CODEX_SESSION_SETUP,
     "packages/adapters/src/native-protocol.mjs",
     "packages/adapters/src/native-protocol.d.mts",
 }
@@ -264,7 +269,9 @@ def apply_preview_gateway_status(tree, *, frozen=True):
                 (expected is not None and (not dest.is_file() or digest(dest) != expected))):
             raise ValueError(f"unreviewed preview worker base: {name}")
     for name in PREVIEW_GATEWAY_RUNTIME_SOURCES:
-        (tree / name).write_bytes(worker_source(name, frozen=frozen))
+        dest = tree / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(worker_source(name, frozen=frozen))
     return verify_preview_worker(tree, frozen=frozen)
 
 

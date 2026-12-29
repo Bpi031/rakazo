@@ -1,6 +1,11 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { HospitalDoctor, MonthlyDoctor } from "@rakazo/contracts";
-import { hospitalDoctorSchema, hospitalPositionSenior, monthlyDoctor } from "@rakazo/contracts";
+import {
+  emptyMonthlyDoctor,
+  hospitalDoctorSchema,
+  hospitalPositionSenior,
+  monthlyDoctor,
+} from "@rakazo/contracts";
 import {
   Button,
   Dialog,
@@ -42,13 +47,6 @@ export const emptyDoctor: HospitalDoctor = {
   verified: false,
 };
 
-export const emptyMonth: MonthlyDoctor = {
-  team: "",
-  priority: "",
-  participation: "In",
-  eligibleCall: "",
-};
-
 const newProfileFields: readonly ProfileKey[] = [
   "name",
   "corpId",
@@ -82,6 +80,7 @@ export function useDirectoryFieldLabels() {
     email: t`HA email`,
     specialty: t`Specialty`,
     employee: t`Hospital employee`,
+    rotating: t`Rotating doctor (Guest)`,
     senior: t`Senior`,
     active: t`Active`,
     verified: t`Identity verified`,
@@ -100,6 +99,7 @@ function aliases(value: string) {
 }
 
 export function DirectoryEditDialog({
+  manager,
   doctor,
   field,
   month,
@@ -113,6 +113,7 @@ export function DirectoryEditDialog({
   onCancel,
   finalFocus,
 }: {
+  manager?: boolean;
   doctor: HospitalDoctor;
   field: DirectoryField | null;
   month: string;
@@ -131,18 +132,24 @@ export function DirectoryEditDialog({
   const id = useId();
   const [invalid, setInvalid] = useState("");
   const monthly = field !== null && isMonthlyField(field);
-  const savedMonth = roster ?? emptyMonth;
+  const savedMonth = roster ?? emptyMonthlyDoctor;
   const draft = useDirectoryDrafts("field", {
     ...doctor,
+    rotating: doctor.rotating ?? false,
     ...savedMonth,
     aliases: doctor.aliases.join(", "),
   });
   const fields: readonly EditableKey[] =
-    field === null ? newProfileFields : field === "status" ? ["active", "verified"] : [field];
+    field === null
+      ? manager
+        ? [...newProfileFields, "rotating"]
+        : newProfileFields
+      : field === "status"
+        ? ["active", "verified"]
+        : [field];
   const senior = hospitalPositionSenior(draft.values.position);
   const disabled = busy || !!readError;
-  const canConfirm =
-    !disabled && !draft.conflicts.length && (draft.dirty || (field === "participation" && !roster));
+  const canConfirm = !disabled && !draft.conflicts.length && draft.dirty;
 
   function validateAndSave() {
     if (!canConfirm) return;
@@ -171,13 +178,15 @@ export function DirectoryEditDialog({
     }
     const problem = parsed.error.issues[0]?.path[0];
     setInvalid(
-      problem === "corpId"
-        ? t`Use up to 48 letters, numbers, dots, hyphens or underscores for the Corp ID.`
-        : problem === "aliases"
-          ? t`Enter up to 60 aliases, each no longer than 120 characters, separated by commas.`
-          : problem === "name"
-            ? t`Enter the doctor's name, up to 120 characters.`
-            : t`Check the profile value before confirming.`,
+      problem === "email"
+        ? t`Enter a valid email address.`
+        : problem === "corpId"
+          ? t`Use up to 48 letters, numbers, dots, hyphens or underscores for the Corp ID.`
+          : problem === "aliases"
+            ? t`Enter up to 60 aliases, each no longer than 120 characters, separated by commas.`
+            : problem === "name"
+              ? t`Enter the doctor's name, up to 120 characters.`
+              : t`Check the profile value before confirming.`,
     );
   }
 
@@ -224,6 +233,7 @@ export function DirectoryEditDialog({
                   key === "active" ||
                   key === "verified" ||
                   key === "employee" ||
+                  key === "rotating" ||
                   key === "senior"
                 )
                   return (
@@ -254,6 +264,7 @@ export function DirectoryEditDialog({
                         disabled={disabled}
                         onValueChange={(value) => draft.change(key, value)}
                         options={[
+                          { value: "", label: t`Not set` },
                           { value: "In", label: t`In` },
                           { value: "Out1", label: t`Out1 (whole month)` },
                           { value: "Out2", label: t`Out2 (weekends)` },
@@ -303,6 +314,21 @@ export function DirectoryEditDialog({
               </Button>
             </div>
           )}
+          {field === "email" &&
+            doctor.active &&
+            doctor.verified &&
+            draft.values.email.trim().toLowerCase() !== doctor.email && (
+              <p className="text-body-sm text-warning" role="status">
+                {doctor.rotating ? (
+                  <Trans>This ends the current Guest session. Use the new email next time.</Trans>
+                ) : (
+                  <Trans>
+                    Changing the email ends active sessions and invalidates the current password. A
+                    manager must issue a new one.
+                  </Trans>
+                )}
+              </p>
+            )}
           <DraftNotice draft={draft} />
           <DialogFooter>
             <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>

@@ -1,3 +1,4 @@
+import { Trans, useLingui } from "@lingui/react/macro";
 import type { LeaveSettings } from "@rakazo/contracts";
 import { leaveCategoryCodes, leaveSettingsSchema, leaveTypeLabel } from "@rakazo/contracts";
 import {
@@ -30,6 +31,7 @@ const labels: Record<string, string> = {
 
 function fields(settings: LeaveSettings): Record<string, string> {
   return {
+    deadlineDay: String(settings.deadlineDay ?? ""),
     dailyJunior: String(settings.dailyJunior),
     dailySenior: String(settings.dailySenior),
     totalDays: String(settings.totalDays),
@@ -56,6 +58,7 @@ export function Policy({
   onReload: () => Promise<{ settings: LeaveSettings; rulesVersion: string }>;
 }) {
   const id = useId();
+  const { t } = useLingui();
   const [savedVersion, setSavedVersion] = useState<string>();
   const save = useManagedOperation();
   const { values, change, conflicts } = draft;
@@ -82,7 +85,9 @@ export function Policy({
     const long = saved.length > 16;
     return (
       <fieldset className="flex min-w-0 flex-wrap items-center gap-1.5 text-body-sm">
-        <legend className="sr-only">Resolve {labels[name]}</legend>
+        <legend className="sr-only">
+          {name === "deadlineDay" ? t`Resolve monthly deadline` : `Resolve ${labels[name]}`}
+        </legend>
         {long && (
           <p className="w-full max-h-24 overflow-auto text-muted-foreground [overflow-wrap:anywhere]">
             Saved dates / {saved}
@@ -111,6 +116,7 @@ export function Policy({
     holidays: dates(values.holidays!),
     majorHolidays: dates(values.majorHolidays!),
     wardLeaveFrom: values.wardLeaveFrom || undefined,
+    deadlineDay: values.deadlineDay ? Number(values.deadlineDay) : undefined,
     dailyJunior: Number(values.dailyJunior),
     dailySenior: Number(values.dailySenior),
     totalDays: Number(values.totalDays),
@@ -174,6 +180,28 @@ export function Policy({
           </div>
         )}
         <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor={`${id}deadlineDay`}>
+              <Trans>Monthly deadline for next month’s leave</Trans>
+            </FieldLabel>
+            <Input
+              className="max-w-32"
+              id={`${id}deadlineDay`}
+              type="number"
+              min={1}
+              max={31}
+              step={1}
+              placeholder="1–31"
+              value={values.deadlineDay}
+              onChange={(event) => change("deadlineDay", event.target.value)}
+            />
+            <p className="text-xs text-muted-foreground">
+              <Trans>
+                Doctors can apply through this day in Hong Kong time. Leave blank for no deadline.
+              </Trans>
+            </p>
+            {choices("deadlineDay")}
+          </Field>
           <div className="grid gap-3 sm:grid-cols-3">
             {(
               [
@@ -288,8 +316,12 @@ export function Policy({
           limit.
         </p>
         <p>
-          Each specialty may have up to half of its junior or senior staff away, rounded down with a
-          minimum of one. Personal caps count the full period against its starting month.
+          <Trans>
+            The daily specialty limit is half the junior or senior headcount for that month, rounded
+            down to at least one. Out1 and Out2 are excluded from the headcount. Blank participation
+            counts as In. Doctors without a specialty are excluded from this check. Personal caps
+            use the starting month.
+          </Trans>
         </p>
         <p>
           Contiguous leave covering a weekend needs a full Friday or Monday, except maternity leave.

@@ -109,8 +109,9 @@ describe("official Ward Assignment", () => {
   });
   it("uses only the directory and positions in the workbook for the separate handoff", () => {
     const source = book(["River Lee", "Alex Tan|5, 6PM"], ["R. Lee"]);
-    const doctors = [
-      ...staff,
+    const doctors: HospitalWardDoctor[] = [
+      primary,
+      { ...second, participation: "", monthConfirmed: false },
       { ...second, corpId: "C", name: "=not a formula", monthConfirmed: false },
     ];
     const result = inspect(source, doctors);
@@ -126,7 +127,8 @@ describe("official Ward Assignment", () => {
       G: "Out2",
       K: "'Sun''s ward'!A2, 'Cover'!A2",
     });
-    expect(rows[2]!.cells).toMatchObject({ B: "B", K: "'Sun''s ward'!A3" });
+    expect(rows[2]!.cells).toMatchObject({ B: "B", G: "In", K: "'Sun''s ward'!A3", L: "No" });
+    expect(doctors[1]!.participation).toBe("");
     expect(rows[3]!.cells.C).toBe("=not a formula");
     expect(rows[3]!.cells).toMatchObject({ G: "Out2", L: "No", M: "No" });
     expect(JSON.stringify(rows)).not.toMatch(

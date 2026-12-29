@@ -56,10 +56,16 @@ export const ATTACHMENT_ARCHIVE_MIME_TYPES = [
   "application/x-7z-compressed",
 ] as const;
 
+const XLSX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+export function isXlsxAttachment(name: string, mimeType: string) {
+  return /\.xlsx$/iu.test(name.trim()) || mimeType.toLowerCase() === XLSX_MIME_TYPE;
+}
+
 // Open these as downloads only; allowing a MIME type does not run document macros.
 export const ATTACHMENT_OFFICE_MIME_TYPES = [
   "application/vnd.ms-excel",
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  XLSX_MIME_TYPE,
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   "application/vnd.ms-excel.sheet.macroEnabled.12",

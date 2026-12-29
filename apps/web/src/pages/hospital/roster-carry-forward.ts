@@ -10,18 +10,21 @@ export function previousRosterMonth(month: string): string | null {
 }
 
 export function planRosterCarryForward(
-  current: Pick<DirectoryView, "doctors" | "monthly">,
+  current: Pick<DirectoryView, "doctors" | "monthly" | "archivedDoctorIds">,
   previous: DirectoryView["monthly"],
 ) {
   return current.doctors.flatMap((doctor) => {
     const { id: doctorId } = doctor;
+    if (current.archivedDoctorIds?.includes(doctorId)) return [];
     if (!doctor.active || !doctor.verified || !Object.hasOwn(previous, doctorId)) return [];
     const source = previous[doctorId]!;
     const base = Object.hasOwn(current.monthly, doctorId) ? current.monthly[doctorId]! : null;
-    // A missing row has unconfirmed participation, but any stored value (including "In")
-    // is confirmed. Never replace that choice, or any nonempty text such as "No" or "0".
     const fields: MonthlyDoctor = { ...(base ?? source) };
-    let fieldCount = base ? 0 : 1;
+    let fieldCount = 0;
+    if (!base?.participation && source.participation) {
+      fields.participation = source.participation;
+      fieldCount++;
+    }
     for (const field of fillableText) {
       if (source[field] !== "" && (base === null || base[field] === "")) {
         fields[field] = source[field];

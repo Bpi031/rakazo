@@ -6,11 +6,14 @@ import type {
 } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import { ATTACHMENT_MAX_COUNT } from "@rakazo/contracts";
-import type { PrismaClient } from "@rakazo/db";
+import type { Artifact, PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
+import { HospitalStore } from "../contact-list/hospital-store.js";
+import { recordWorkbookAccess } from "../contact-list/workbook-access.js";
 import {
   attachWorkspaceFileToThread,
   createEarlierFileQueue,
+  listCurrentTurnFiles,
   listRecentThreadFiles,
   materializeCurrentTurnFiles,
   materializeEarlierFiles,
@@ -39,6 +42,93 @@ function attachHistory(spaceId = "space", userId = "owner", botId = "bot") {
 }
 
 describe("current-turn thread files", () => {
+  it("keeps private workbooks off the bot computer across turns and app removal", async () => {
+    const mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    const rows = ["contact", "ward", "generated"].map((id) => ({
+      id,
+      spaceId: "space",
+      name: "report.XLSX",
+      storageKey: id,
+      hash: id,
+      mimeType,
+      size: 1,
+      runId: id === "generated" ? "run" : null,
+      groupId: null,
+      standalone: false,
+    })) as Artifact[];
+    const blocks = rows.map(({ id, name, size, mimeType }) => ({
+      kind: "file" as const,
+      artifactId: id,
+      name,
+      size,
+      mimeType,
+    }));
+    const records = new Map<string, unknown>();
+    const prisma = {
+      hospitalRecord: {
+        findUnique: async ({ where }: { where: { spaceId_key: { key: string } } }) =>
+          records.get(where.spaceId_key.key),
+        upsert: async ({ create }: { create: { key: string } }) => records.set(create.key, create),
+        findMany: async ({ where }: { where: { key: { in: string[] } } }) =>
+          where.key.in.filter((key) => records.has(key)).map((key) => ({ key })),
+      },
+      artifact: {
+        findMany: async ({ where }: { where: { id: { in: string[] } } }) =>
+          rows.filter((row) => where.id.in.includes(row.id)),
+      },
+    } as unknown as PrismaClient;
+    const get = vi.fn().mockResolvedValue(new Uint8Array(1));
+    const writeFile = vi.fn();
+    const deps = {
+      prisma,
+      artifacts: { get } as unknown as ArtifactStore,
+      sandbox: {
+        readFile: vi.fn().mockRejectedValue(new Error("missing")),
+        writeFile,
+      } as unknown as SandboxProvider,
+    };
+    const input = {
+      context: {
+        operationId: "run",
+        traceId: "run",
+        spaceId: "space",
+        userId: "user",
+        botId: "bot",
+        signal: new AbortController().signal,
+      },
+      computer: vi.fn(
+        async () => ({ id: "computer", kind: "fake", providerRef: "fake" }) as ComputerRef,
+      ),
+      computerMode: "dedicated" as const,
+      maxTurns: 3,
+    };
+    const list = () => listCurrentTurnFiles(deps, blocks, input.context);
+    await expect(list()).resolves.toHaveLength(3);
+    const store = new HospitalStore(prisma, "space", "secret");
+    await store.put("app-installation", { active: true });
+    await recordWorkbookAccess(prisma, rows[0]!, "secret", undefined);
+    await recordWorkbookAccess(prisma, rows[1]!, "secret", true);
+    const visible = await list();
+    expect(visible.map(({ path }) => path)).toEqual([
+      "attachments/ward.xlsx",
+      "attachments/generated.xlsx",
+    ]);
+    await expect(materializeCurrentTurnFiles(deps, [blocks[0]!], input)).resolves.toEqual([]);
+    expect(input.computer).not.toHaveBeenCalled();
+    await expect(materializeCurrentTurnFiles(deps, blocks, input)).resolves.toEqual(visible);
+    await store.put("app-installation", { active: false });
+    const history = [{ id: "earlier", role: "user" }];
+    const messages = [{ id: "earlier", blocks }];
+    await expect(listRecentThreadFiles(deps, history, messages, input)).resolves.toEqual(
+      [...visible].reverse(),
+    );
+    await expect(materializeEarlierFiles(deps, blocks, input)).resolves.toEqual(visible);
+    expect(get.mock.calls.map(([key]) => key)).toEqual(["ward", "generated", "ward", "generated"]);
+    expect(writeFile).toHaveBeenCalledTimes(4);
+    rows[1]!.hash = "changed";
+    await expect(list()).resolves.toEqual([visible[1]]);
+  });
+
   it("rejects a late generated artifact from an abandoned run", async () => {
     const run = { threadId: "thread", spaceId: "space", userId: "user", botId: "bot" };
     const create = vi.fn();

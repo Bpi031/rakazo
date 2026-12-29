@@ -17,6 +17,10 @@ msgstr ""
 msgid " (unread)"
 msgstr "（未读）"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid ". Current approval stays in effect until the change is approved."
+msgstr "。修改获批前，原批准的假期仍然有效。"
+
 #. placeholder {0}: servers.length
 #: apps/web/src/pages/plugins/manage-view.tsx
 msgid "{0, plural, one {# connector} other {# connectors}}"
@@ -41,6 +45,10 @@ msgstr "{0, plural, other {# 个月免费使用期}}"
 #: apps/mobile/components/media/image-attachment-deck.tsx
 msgid "{0, plural, one {# image} other {# images}}"
 msgstr "{0, plural, other {# 张图片}}"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "{0, plural, one {# more warning} other {# more warnings}}"
+msgstr "{0, plural, other {另有 # 条警告}}"
 
 #. placeholder {0}: skills.length - shownSkills.length
 #: apps/web/src/components/integrations/plugin-marketplace.tsx
@@ -79,6 +87,18 @@ msgstr "{0, plural, other {显示全部 # 张图片}}"
 msgid "{0, plural, one {The code expires in about # minute.} other {The code expires in about # minutes.}}"
 msgstr "{0, plural, other {验证码约 # 分钟后过期。}}"
 
+#: apps/web/src/components/messages/ContactQuestion.tsx
+msgid "{0} · Header row {1} · {2} rows"
+msgstr "{0} · 表头在第 {1} 行 · 共 {2} 行"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "{0} ({1})"
+msgstr "{0}（{1}）"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "{0} ({1}) / {month}"
+msgstr "{0}（{1}）/ {month}"
+
 #. placeholder {0}: bot.name
 #: apps/web/src/pages/settings/UsageSettingsPanel.tsx
 msgid "{0} (deleted)"
@@ -94,6 +114,10 @@ msgstr "{0}（最多 {ATTACHMENT_MAX_COUNT} 个附件）"
 #: apps/web/src/pages/shell/composer/use-composer-actions.ts
 msgid "{0} (over {1})"
 msgstr "{0}（超过 {1}）"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "{0} changed from AM to full day for this multi-day request."
+msgstr "此申请跨越多天，{0} 的请假时段已从上午调整为全天。"
 
 #. placeholder {0}: block.name
 #: apps/web/src/pages/shell/chat/message-cards.tsx
@@ -329,6 +353,38 @@ msgstr "{count} 个文件"
 #: apps/mobile/app/invite.tsx
 msgid "{count} free months earned"
 msgstr "已获得 {count} 个月免费"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "{count} of {total} rows need review"
+msgstr "共 {total} 行，其中 {count} 行待核查"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "{days, plural, one {# calendar day} other {# calendar days}}"
+msgstr "{days, plural, other {# 个日历日}}"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "{days, plural, one {# day excluding configured holidays} other {# days excluding configured holidays}}"
+msgstr "{days, plural, other {# 天（已扣除系统中设置的假日）}}"
+
+#: apps/web/src/pages/hospital/leave/RequestFacts.tsx
+msgid "{days, plural, one {# day} other {# days}}"
+msgstr "{days, plural, other {# 天}}"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "{duplicatesCount} groups to review"
+msgstr "有 {duplicatesCount} 组申请待核查"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "{when}: leave limit for {group} is {limit}."
+msgstr "{when}，{group}最多可有 {limit} 人请假。"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "{when}: overlaps another request."
+msgstr "{when} 与另一份申请重叠。"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "{when}: overlaps approved leave."
+msgstr "{when} 与已批准的假期重叠。"
 
 #. js-lingui-explicit-id
 #: packages/i18n/src/billing.ts
@@ -916,6 +972,10 @@ msgstr "1 个连接器"
 msgid "1 free month earned"
 msgstr "已获得 1 个月免费"
 
+#: apps/web/src/pages/CallRequests.tsx
+msgid "1 group to review"
+msgstr "有 1 组申请待核查"
+
 #: apps/mobile/lib/inbox/inbox-swipe.ts
 #: apps/web/src/pages/shell/chat/bot-context-menu.tsx
 msgid "1 hour"
@@ -967,6 +1027,10 @@ msgstr "由模型批准常规操作，其余操作会询问你。"
 #: apps/web/src/pages/shell/host-computer-prompt.tsx
 msgid "A sandbox limits access to your computer for added security. Using {hostLabel} lets bots work with your local files and tools."
 msgstr "沙盒会限制对你电脑的访问，以提高安全性。使用 {hostLabel} 可让 Bot 使用你的本地文件和工具。"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "A selected column contains a formula. Paste its values in Excel first."
+msgstr "所选列包含公式。请先在 Excel 中将公式结果粘贴为值。"
 
 #: apps/mobile/lib/bots/bot-template-copy.ts
 #: apps/web/src/components/bot-templates/bot-template-copy.ts
@@ -1040,6 +1104,10 @@ msgstr "{name} 的账户菜单"
 msgid "Accounts"
 msgstr "账户"
 
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Action for {corpId}"
+msgstr "{corpId} 的处理方式"
+
 #. placeholder {0}: bot.name
 #. placeholder {0}: page.title
 #. placeholder {0}: section.name
@@ -1096,6 +1164,10 @@ msgstr "活动日志"
 msgid "Add"
 msgstr "添加"
 
+#: apps/web/src/pages/hospital/leave/LeaveReasonsField.tsx
+msgid "Add “{value}”"
+msgstr "添加“{value}”"
+
 #. placeholder {0}: bot.name
 #: apps/web/src/pages/space/GroupPanel.tsx
 msgid "Add {0} to the group"
@@ -1108,6 +1180,10 @@ msgstr "添加{label}"
 #: apps/web/src/components/integrations/plugin-marketplace.tsx
 msgid "Add {name}"
 msgstr "添加 {name}"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Add {name} ({corpId})"
+msgstr "添加 {name}（{corpId}）"
 
 #: apps/web/src/lib/routines/routine-draft.ts
 msgid "Add a command to run"
@@ -1157,6 +1233,10 @@ msgstr "请先在语音设置中添加语音提供商。"
 msgid "Add a voice provider key and pick a voice in Voice settings."
 msgstr "请在语音设置中添加语音提供商密钥并选择声音。"
 
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Add alias"
+msgstr "添加别名"
+
 #: apps/mobile/lib/models/model-settings.ts
 msgid "Add an AI model to keep chatting"
 msgstr "添加一个 AI 模型以继续聊天"
@@ -1193,6 +1273,11 @@ msgstr "添加额度"
 #: apps/web/src/pages/plugins/add-menu.tsx
 msgid "Add custom"
 msgstr "添加自定义"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Add doctor"
+msgstr "添加医生"
 
 #: apps/mobile/app/routine.tsx
 msgid "Add email trigger"
@@ -1327,6 +1412,14 @@ msgstr "已添加：{name}"
 msgid "Adding…"
 msgstr "正在添加…"
 
+#: apps/web/src/pages/hospital/leave/LeaveReasonsField.tsx
+msgid "Additional reasons"
+msgstr "其他原因"
+
+#: apps/web/src/pages/hospital/leave/RequestFacts.tsx
+msgid "Additional reasons changed"
+msgstr "其他原因有变动"
+
 #: apps/mobile/components/vault/vault-item-editor.tsx
 #: apps/mobile/components/vault/vault-item-sheet.tsx
 #: apps/web/src/components/vault/VaultItemDetail.tsx
@@ -1388,6 +1481,15 @@ msgstr "AI 数据共享"
 #: apps/mobile/app/(settings)/ai-data-sharing.tsx
 msgid "AI models"
 msgstr "AI 模型"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Alias"
+msgstr "别名"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Aliases (comma separated)"
+msgstr "别名（用英文逗号分隔）"
 
 #: apps/mobile/app/(settings)/integrations.tsx
 #: apps/mobile/app/(settings)/vault.tsx
@@ -1494,6 +1596,10 @@ msgstr "请在系统设置中允许 Rakazo 使用语音识别和麦克风。"
 msgid "Allow speech recognition in Settings, or connect a voice provider that transcribes."
 msgstr "请在设置中允许语音识别，或连接支持转写的语音服务。"
 
+#: apps/web/src/pages/shell/composer/composer-parts.tsx
+msgid "Allow the bot to read this entire workbook"
+msgstr "允许 Bot 读取整个工作簿"
+
 #: apps/web/src/components/models/ProviderSettingsForm.tsx
 msgid "Allow writing"
 msgstr "允许写入"
@@ -1572,6 +1678,20 @@ msgstr "始终询问"
 msgid "Always open {site}"
 msgstr "始终打开 {site}"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "AM"
+msgstr "上午"
+
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+msgid "Amend"
+msgstr "修改"
+
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Amend leave"
+msgstr "修改请假申请"
+
 #: apps/mobile/app/(settings)/spending-limit.tsx
 #: apps/web/src/components/billing/SpendingLimitSettings.tsx
 msgid "Amount"
@@ -1620,6 +1740,10 @@ msgstr "其他助手"
 msgid "Another bot"
 msgstr "另一个 Bot"
 
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "another workspace"
+msgstr "另一个工作区"
+
 #: apps/mobile/components/calls/IncomingCall.tsx
 #: apps/mobile/lib/calls/incoming-calls.ts
 msgid "Answer"
@@ -1658,6 +1782,10 @@ msgstr "Anthropic API"
 #: apps/web/src/pages/model-settings/compatible-model-fields.tsx
 msgid "Anthropic Messages"
 msgstr "Anthropic Messages"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Any existing password will stop working. The new password will be shown once."
+msgstr "原密码将失效，新密码仅显示一次。"
 
 #: apps/web/src/pages/auth/Paywall.tsx
 msgid "Any model, with your own key"
@@ -1757,6 +1885,11 @@ msgstr "下次启动时生效。"
 msgid "Apply"
 msgstr "应用"
 
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Apply for leave"
+msgstr "新增请假申请"
+
 #: apps/mobile/lib/cards/ask-action-label.ts
 #: apps/web/src/components/messages/AskCard.tsx
 msgid "Apply now"
@@ -1784,6 +1917,14 @@ msgstr "审批"
 msgid "Approve"
 msgstr "批准"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Approve cancellation"
+msgstr "批准取消请假"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Approve despite warnings"
+msgstr "仍然批准"
+
 #: packages/i18n/src/routine-approval.ts
 msgid "Approve once"
 msgstr "批准一次"
@@ -1798,11 +1939,28 @@ msgstr "请在屏幕上批准或拒绝。"
 msgid "Approve this server to let your agent use its tools."
 msgstr "批准此服务器后，智能体才能使用它的工具。"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "approved"
+msgstr "已批准"
+
 #: apps/mobile/components/cards/OutgoingDraftCard.tsx
 #: apps/web/src/components/messages/OutgoingDraftCard.tsx
 #: apps/web/src/pages/plugins/PluginSubmissionsPanel.tsx
 msgid "Approved"
 msgstr "已批准"
+
+#. placeholder {0}: exported.leave
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Approved leave records without an active, verified contact: {0}. Check Leave Management before scheduling."
+msgstr "有 {0} 条已批准的请假记录找不到已启用且已核验的医生档案。排班前请检查“请假管理”。"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "Approved leave would span a major holiday: {dates}."
+msgstr "此修改会使已批准的假期（{dates}）跨越重要节假日。"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "Approved weekend leave loses its full Friday or Monday: {dates}."
+msgstr "此修改会使已批准的周末假期（{dates}）不再包含完整的周五或周一。"
 
 #: apps/web/src/pages/plugins/PluginSubmissionsPanel.tsx
 msgid "Approving…"
@@ -1832,6 +1990,10 @@ msgstr "已归档"
 #: apps/web/src/pages/shell/sidebar/archived-chats.tsx
 msgid "Archived"
 msgstr "已归档"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Archived Guest"
+msgstr "已归档的访客"
 
 #: apps/web/src/pages/integrations/McpServerForm.tsx
 msgid "Arguments"
@@ -1870,9 +2032,21 @@ msgstr "先询问"
 msgid "Ask the bot questions"
 msgstr "向 Bot 提问"
 
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Ask the Doctor Contact List maintainer to review."
+msgstr "请联系医生通讯录维护人员核查。"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Ask the Doctor Contact List maintainer to verify this doctor's identity and active status."
+msgstr "请联系医生通讯录维护人员，核验此医生的身份及档案是否已启用。"
+
 #: apps/mobile/app/routines.tsx
 msgid "Ask this Bot in chat to set up a routine."
 msgstr "在聊天中让此 Bot 设置一个例行任务。"
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Ask your manager to resolve the duplicate Corp ID in Doctor Contact List."
+msgstr "请联系管理员处理医生通讯录中重复的 Corp ID。"
 
 #: apps/mobile/components/settings/approval-settings-rows.tsx
 #: apps/web/src/components/settings/ApprovalRulesSettings.tsx
@@ -1910,6 +2084,10 @@ msgstr "作为文件附加"
 #: apps/web/src/pages/shell/composer/composer.tsx
 msgid "Attach file"
 msgstr "附加文件"
+
+#: apps/web/src/pages/shell/composer/composer.tsx
+msgid "Attach files to bot"
+msgstr "将文件发送给机器人"
 
 #: apps/mobile/components/composer/composer-reply-preview.tsx
 #: apps/mobile/components/thread/reply-line.tsx
@@ -1994,6 +2172,11 @@ msgstr "Shell 命令可通过 {commandVariable} 使用"
 msgid "Avatar Studio"
 msgstr "头像工作室"
 
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Awaiting manager verification. Sign in again once approved."
+msgstr "正在等待管理员核验身份。通过后请重新登录。"
+
 #: apps/mobile/app/(settings)/_layout.tsx
 #: apps/mobile/app/new-group.tsx
 #: apps/mobile/app/sign-in.tsx
@@ -2021,9 +2204,17 @@ msgstr "头像工作室"
 msgid "Back"
 msgstr "返回"
 
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Back on the list ({0}). Clear previous absence flags."
+msgstr "重新出现在名单中（{0} 人）。将清除之前的缺失标记。"
+
 #: apps/web/src/pages/shell/keyboard-shortcuts-dialog.tsx
 msgid "Back or forward"
 msgstr "后退或前进"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Back to Agents"
+msgstr "返回智能体列表"
 
 #: apps/web/src/components/pages/PageNotice.tsx
 msgid "Back to chat"
@@ -2047,6 +2238,14 @@ msgstr "返回最新版本"
 #: apps/web/src/pages/shell/meetings/meetings-dialog.tsx
 msgid "Back to meetings"
 msgstr "返回会议"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Back to requests"
+msgstr "返回申请列表"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Back to review"
+msgstr "返回审核"
 
 #: apps/mobile/app/sign-in.tsx
 #: apps/web/src/pages/auth/Auth.tsx
@@ -2109,6 +2308,19 @@ msgstr "账单地址"
 #: apps/web/src/components/billing/PlanControls.tsx
 msgid "Billing period"
 msgstr "账单周期"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Blank cells and unlisted doctors stay unchanged."
+msgstr "空白单元格对应的资料和未列出的医生档案均保持不变。"
+
+#. placeholder {0}: review.doctors.length
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Blank participation ({0}). This CSV will count the following doctors as In without changing the contact list."
+msgstr "以下 {0} 名医生的排班参与状态为空。导出的 CSV 会将他们计为 In（参与排班），通讯录保持不变。"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Blank Rotate Out cells mean In."
+msgstr "Rotate Out 留空表示 In（参与排班）。"
 
 #. js-lingui-explicit-id
 #: packages/i18n/src/vault.ts
@@ -2478,6 +2690,74 @@ msgstr "无法读取图像"
 msgid "Cancel"
 msgstr "取消"
 
+#: apps/web/src/pages/hospital/leave/RequestFacts.tsx
+msgid "Cancel leave"
+msgstr "取消请假"
+
+#: apps/web/src/components/messages/ContactQuestion.tsx
+msgid "Change columns"
+msgstr "更改列匹配"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Changing email revokes access and replaces any personal password."
+msgstr "更改邮箱地址会使当前登录失效，并替换已有的个人密码。"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Changing the email ends active sessions and invalidates the current password. A manager must issue a new one."
+msgstr "更改邮箱地址会使所有当前登录和原密码失效，须由管理员发放新密码。"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Check"
+msgstr "核查结果"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Check Excel"
+msgstr "检查 Excel"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Check for duplicate columns or repeated headers."
+msgstr "请检查是否有重复的列或表头。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Check the Corp ID, date and category."
+msgstr "请核对 Corp ID、日期和申请类别。"
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Check the Corp ID."
+msgstr "请核对 Corp ID。"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Check the header row. Use a single row of column names above the doctors."
+msgstr "请检查表头。在医生名单上方用一行填写列名。"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Check the profile value before confirming."
+msgstr "请先核对医生档案资料再确认。"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Check the roster value before confirming."
+msgstr "请先核对排班资料再确认。"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Check the suggested columns for {unresolved}."
+msgstr "请核对 {unresolved} 对应的建议列。"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Check the values and format in the selected columns."
+msgstr "请检查所选列中的值和格式。"
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Check your email before continuing. Only a manager can correct it later."
+msgstr "请先核对邮箱地址。继续后，只有管理员可以更正。"
+
+#: apps/web/src/components/messages/ContactQuestion.tsx
+msgid "Checking contact list…"
+msgstr "正在检查通讯录…"
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Checking doctor…"
+msgstr "正在核对医生资料…"
+
 #. js-lingui-explicit-id
 #: apps/web/src/lib/checkpoint-i18n.ts
 msgid "checkpoint.cancel"
@@ -2743,6 +3023,10 @@ msgstr "选择"
 msgid "Choose a bot shape, color, or upload an image"
 msgstr "选择 Bot 形状和颜色，或上传图片"
 
+#: apps/web/src/pages/call-requests/DutyFields.tsx
+msgid "Choose a category"
+msgstr "请选择类别"
+
 #: apps/mobile/components/models/organization-model-settings.tsx
 msgid "Choose a connection"
 msgstr "选择连接"
@@ -2760,6 +3044,10 @@ msgstr "选择模型"
 msgid "Choose a model that can see the screen"
 msgstr "选择能看到屏幕的模型"
 
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Choose a name and a Corp ID column."
+msgstr "请选择姓名和 Corp ID 对应的列。"
+
 #: apps/web/src/pages/auth/Auth.tsx
 msgid "Choose a new password"
 msgstr "设置新密码"
@@ -2773,10 +3061,18 @@ msgstr "选择方案"
 msgid "Choose a provider"
 msgstr "选择提供商"
 
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Choose a readable .xlsx workbook up to 5 MB."
+msgstr "请选择可读取的 .xlsx 工作簿，大小不超过 5 MB。"
+
 #: apps/mobile/lib/pages/page-review-comments.tsx
 #: apps/web/src/components/pages/PageReviewComments.tsx
 msgid "Choose a section"
 msgstr "选择一个章节"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Choose a visible worksheet with a doctor list."
+msgstr "请选择包含医生名单且未隐藏的工作表。"
 
 #: apps/web/src/components/QuestionCard.tsx
 msgid "Choose an answer"
@@ -2785,6 +3081,10 @@ msgstr "Choose an answer"
 #: apps/web/src/pages/shell/bots/agent-import.tsx
 msgid "Choose backup"
 msgstr "选择备份"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Choose column"
+msgstr "选择列"
 
 #: apps/web/src/pages/shell/bots/agent-import.tsx
 #: apps/web/src/pages/shell/bots/avatar-studio-popover.tsx
@@ -2799,6 +3099,10 @@ msgstr "选择文件夹"
 #: apps/web/src/components/billing/SubscriptionGate.tsx
 msgid "Choose how to use Rakazo"
 msgstr "选择如何使用 Rakazo"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Choose which worksheet to import."
+msgstr "请选择要导入的工作表。"
 
 #: apps/web/src/pages/shell/bots/agent-import.tsx
 msgid "Choose your {home} folder, or a backup of it."
@@ -2865,6 +3169,10 @@ msgstr "清空对话"
 msgid "Clear conversation?"
 msgstr "要清除对话吗？"
 
+#: apps/web/src/pages/hospital/DoctorCombobox.tsx
+msgid "Clear doctor"
+msgstr "清除已选医生"
+
 #: apps/web/src/pages/space/ActivityList.tsx
 msgid "Clear filter {label}"
 msgstr "清除筛选 {label}"
@@ -2876,6 +3184,10 @@ msgstr "清除筛选"
 #: apps/web/src/pages/shell/create-delete-dialogs.tsx
 msgid "Clearing…"
 msgstr "正在清空…"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Clipboard access failed. Reveal the password and copy it manually."
+msgstr "无法访问剪贴板。请先显示密码，再手动复制。"
 
 #: apps/mobile/app/new-group.tsx
 #: apps/mobile/app/page.tsx
@@ -2977,6 +3289,11 @@ msgstr "关闭用户设置"
 msgid "Close voice settings"
 msgstr "关闭语音设置"
 
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Closing this window keeps your draft."
+msgstr "关闭窗口后会保留草稿。"
+
 #: apps/web/src/components/models/ProviderSettingsForm.tsx
 msgid "Cloud"
 msgstr "云端"
@@ -2989,6 +3306,18 @@ msgstr "云端智能体"
 #: apps/web/src/components/computers/CloudComputerSizes.tsx
 msgid "Cloud computers"
 msgstr "云电脑"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "CMS code"
+msgstr "CMS Code"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "CMS code issues ({codeIssues})"
+msgstr "CMS Code 问题（{codeIssues}）"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "CMS codes identify doctors by Corp ID."
+msgstr "系统将 CMS Code 作为 Corp ID 来识别医生。"
 
 #: apps/mobile/app/sign-in.tsx
 #: apps/mobile/components/thread/ask-block.tsx
@@ -3080,6 +3409,10 @@ msgstr "紧凑"
 msgid "Complete"
 msgstr "完成"
 
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Complete list"
+msgstr "完整名单"
+
 #: apps/mobile/lib/personal-calendar/device-calendar.ts
 msgid "Complete reminder?"
 msgstr "完成提醒事项？"
@@ -3161,6 +3494,30 @@ msgstr "电脑已经可用。重新加载，或打开一个 Bot 继续。"
 msgid "Computers are off on this server."
 msgstr "此服务器未开启电脑。"
 
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Confirm"
+msgstr "确认"
+
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Confirm and download"
+msgstr "确认并下载"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Confirm approval"
+msgstr "确认批准"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Confirm changes ({count})"
+msgstr "确认变更（{count}）"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Confirm columns"
+msgstr "确认列匹配"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Confirm decline"
+msgstr "确认拒绝"
+
 #: apps/web/src/pages/space/KnowledgeSection.tsx
 msgid "Confirm delete"
 msgstr "确认删除"
@@ -3169,6 +3526,14 @@ msgstr "确认删除"
 #: apps/web/src/components/account/ConfirmIdentityDialog.tsx
 msgid "Confirm it's you"
 msgstr "确认是你本人"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Confirm list review"
+msgstr "确认名单核查结果"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Confirm merge"
+msgstr "确认合并"
 
 #: apps/mobile/app/(settings)/change-password.tsx
 #: apps/web/src/pages/auth/Auth.tsx
@@ -3179,6 +3544,14 @@ msgstr "确认密码"
 #: apps/web/src/components/integrations/plugin-marketplace.tsx
 msgid "Confirm removal"
 msgstr "确认移除"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Confirm review"
+msgstr "确认核查完成"
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Confirm your details"
+msgstr "确认个人资料"
 
 #: apps/mobile/app/(settings)/integrations.tsx
 #: apps/mobile/app/(settings)/messaging.tsx
@@ -3388,6 +3761,19 @@ msgstr "连接器"
 msgid "Contact"
 msgstr "联系人"
 
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Contact list check"
+msgstr "通讯录检查"
+
+#: apps/web/src/pages/shell/composer/composer-parts.tsx
+#: apps/web/src/pages/shell/composer/composer.tsx
+msgid "Contact List only"
+msgstr "仅用于医生通讯录"
+
+#: apps/web/src/components/messages/ContactQuestion.tsx
+msgid "Contact list saved"
+msgstr "通讯录已保存"
+
 #: apps/mobile/app/(settings)/vault.tsx
 #: apps/web/src/components/vault/kinds.tsx
 msgid "Contacts"
@@ -3535,6 +3921,10 @@ msgstr "复制验证码并打开"
 msgid "Copy diagram source"
 msgstr "复制图表源代码"
 
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Copy guest link"
+msgstr "复制 Guest 链接"
+
 #: apps/web/src/components/spaces/OrganizationMembersSettings.tsx
 #: apps/web/src/components/spaces/SpaceMembersSettings.tsx
 msgid "Copy invite link"
@@ -3557,6 +3947,14 @@ msgstr "复制密钥"
 msgid "Copy link"
 msgstr "复制链接"
 
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Copy password"
+msgstr "复制密码"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Copy password for {corpId}"
+msgstr "复制 {corpId} 的密码"
+
 #: apps/web/src/pages/shell/bots/agent-import.tsx
 msgid "Copy prompt"
 msgstr "复制提示词"
@@ -3573,6 +3971,21 @@ msgstr "复制行"
 #: apps/mobile/components/thread/routine-event-row.tsx
 msgid "Copy URL"
 msgstr "复制 URL"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+#: apps/web/src/pages/hospital/leave/DoctorLogin.tsx
+msgid "Corp ID"
+msgstr "Corp ID"
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Corp ID not found. Check the ID or register for manager verification."
+msgstr "未找到此 Corp ID。请核对编号，或登记资料交由管理员核验。"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Correct Corp ID"
+msgstr "更正 Corp ID"
 
 #: apps/web/src/pages/settings/UsageSettingsPanel.tsx
 msgid "Cost"
@@ -3617,6 +4030,10 @@ msgstr "无法归档 Bot"
 #: apps/mobile/lib/thread/send/thread-attachments.ts
 msgid "Could not attach files"
 msgstr "无法添加附件"
+
+#: apps/web/src/pages/shell/composer/use-composer-actions.ts
+msgid "Could not attach the complete set of files. Check the attachment limits."
+msgstr "未能添加全部文件，请检查附件限制。"
 
 #: apps/mobile/components/cards/AppConnectCard.tsx
 #: apps/web/src/pages/shell/chat/message-cards.tsx
@@ -3674,6 +4091,10 @@ msgstr "无法更改谁可以查看此页面。请重试。"
 msgid "Could not check teaching status. Refresh the view to continue."
 msgstr "无法查看教学状态。请刷新画面后继续。"
 
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Could not check the doctor."
+msgstr "无法核对医生资料。"
+
 #: apps/mobile/lib/bots/bot-lifecycle.ts
 #: apps/web/src/pages/shell/create-delete-dialogs.tsx
 msgid "Could not clear conversation"
@@ -3706,6 +4127,14 @@ msgstr "无法完成 OAuth"
 #: apps/web/src/components/DesktopUpdates.tsx
 msgid "Could not complete the update. Try again."
 msgstr "无法完成更新。请重试。"
+
+#: apps/web/src/components/messages/ContactQuestion.tsx
+msgid "Could not confirm the changes. Reload the review to check the latest list."
+msgstr "未能确认变更，请重新加载核对结果以查看最新名单。"
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Could not confirm your details. Check your Corp ID and email or contact your manager."
+msgstr "无法确认你的资料。请核对 Corp ID 和邮箱地址，或联系管理员。"
 
 #: apps/mobile/app/(settings)/plugin.tsx
 #: apps/mobile/app/(settings)/voice.tsx
@@ -3816,6 +4245,10 @@ msgstr "无法创建 Webhook 密钥"
 #: apps/web/src/pages/onboarding/Onboarding.tsx
 msgid "Could not create your bot"
 msgstr "无法创建你的 Bot"
+
+#: apps/web/src/components/messages/ContactQuestion.tsx
+msgid "Could not decline. Try again."
+msgstr "未能拒绝此次变更，请重试。"
 
 #: apps/mobile/components/settings/account-deletion.tsx
 #: apps/mobile/lib/auth/api-auth.ts
@@ -4190,6 +4623,10 @@ msgstr "无法加载桌面。此设备无法访问屏幕地址。"
 msgid "Could not load the log."
 msgstr "无法加载日志。"
 
+#: apps/web/src/components/messages/ContactQuestion.tsx
+msgid "Could not load the review. If the list changed or the request expired, ask the bot for a new review."
+msgstr "无法加载核对结果。如果名单已变更或请求已过期，请让 Bot 重新核对。"
+
 #: apps/mobile/app/artifact.tsx
 #: apps/web/src/pages/space/Artifacts.tsx
 msgid "Could not load this artifact."
@@ -4334,6 +4771,10 @@ msgstr "无法连接服务器"
 msgid "Could not reach this model server"
 msgstr "无法连接到此模型服务器"
 
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Could not read the list. Choose a single-sheet .xlsx file up to 5 MB with up to 1,000 rows. Use the Contact List template. Store Corp IDs as text and avoid formulas."
+msgstr "无法读取名单。请使用通讯录模板，文件须为单工作表的 .xlsx，大小不超过 5 MB，最多 1,000 行。请将 Corp ID 存为文本，避免使用公式。"
+
 #: apps/web/src/pages/shell/bots/agent-import-plan.tsx
 #: apps/web/src/pages/shell/bots/use-agent-import-source.ts
 msgid "Could not read these files"
@@ -4350,6 +4791,10 @@ msgstr "无法刷新看板。{detail}"
 #: apps/web/src/pages/plugins/PluginSubmissionsPanel.tsx
 msgid "Could not reject plugin"
 msgstr "无法拒绝插件"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Could not reload Duty Requests. Retry before making another decision."
+msgstr "无法重新加载值班申请。请先重试，再继续处理。"
 
 #: apps/mobile/app/(settings)/computers.tsx
 #: apps/mobile/lib/account/user-devices.ts
@@ -4931,6 +5376,10 @@ msgstr "创建 Bot"
 msgid "Create group"
 msgstr "创建群组"
 
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Create guest access"
+msgstr "开通 Guest 登录"
+
 #: apps/web/src/components/settings/ApiKeysSettings.tsx
 msgid "Create key"
 msgstr "创建密钥"
@@ -5020,6 +5469,10 @@ msgstr "Cron"
 msgid "Cron expression"
 msgstr "Cron 表达式"
 
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "CSV download started."
+msgstr "已开始下载 CSV 文件。"
+
 #: apps/mobile/app/(settings)/spending-limit.tsx
 #: apps/web/src/components/billing/SpendingLimitSettings.tsx
 msgid "Currency"
@@ -5039,6 +5492,10 @@ msgstr "当前密码"
 #: apps/mobile/app/paywall.tsx
 msgid "Current plan"
 msgstr "当前方案"
+
+#: apps/web/src/pages/hospital/leave/RequestFacts.tsx
+msgid "Currently in effect"
+msgstr "当前生效的假期"
 
 #: apps/mobile/components/integrations/use-custom-source-form.ts
 msgid "Custom connector"
@@ -5129,6 +5586,10 @@ msgstr "日常工作"
 msgid "days"
 msgstr "天"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Decision / {0}"
+msgstr "审批理由 / {0}"
+
 #: apps/mobile/app/(settings)/messaging.tsx
 #: apps/mobile/components/calls/IncomingCall.tsx
 #: apps/mobile/components/cards/ToolQuestionCard.tsx
@@ -5140,10 +5601,22 @@ msgstr "天"
 msgid "Decline"
 msgstr "拒绝"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Decline cancellation"
+msgstr "拒绝取消请假"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "declined"
+msgstr "已拒绝"
+
 #: apps/mobile/components/cards/ToolQuestionCard.tsx
 #: apps/web/src/components/messages/ToolQuestionCard.tsx
 msgid "Declined"
 msgstr "已拒绝"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Declined change"
+msgstr "修改已被拒绝"
 
 #: apps/mobile/app/(settings)/voice.tsx
 #: apps/mobile/app/bot-settings.tsx
@@ -5475,6 +5948,10 @@ msgstr "你是不是想输入 <0>{emailSuggestion}</0>？"
 msgid "Didn't catch that."
 msgstr "没听清。"
 
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Different people"
+msgstr "并非同一人"
+
 #: apps/web/src/pages/shell/bots/bot-settings-sections.tsx
 msgid "Disable a tool"
 msgstr "禁用工具"
@@ -5496,9 +5973,17 @@ msgstr "已禁用例行任务“{name}”"
 msgid "Discard"
 msgstr "放弃"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Discard changes"
+msgstr "放弃更改"
+
 #: apps/mobile/app/(settings)/memory-note.tsx
 msgid "Discard changes?"
 msgstr "要放弃更改吗？"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Discard edits"
+msgstr "放弃修改"
 
 #: apps/web/src/pages/shell/composer/hold-to-talk.tsx
 msgid "Discard recording"
@@ -5621,6 +6106,35 @@ msgstr "显示名称"
 msgid "Docs"
 msgstr "文档"
 
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Doctor"
+msgstr "医生"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Doctor accounts"
+msgstr "医生账号"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Doctor Contact List"
+msgstr "医生通讯录"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Doctor missing from directory"
+msgstr "医生不在通讯录中"
+
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Doctor submission page"
+msgstr "医生申请页面"
+
+#: apps/web/src/pages/hospital/leave/Policy.tsx
+msgid "Doctors can apply through this day in Hong Kong time. Leave blank for no deadline."
+msgstr "医生可在此日结束前（香港时间）申请。留空表示不设截止日期。"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Doctors updated: {0}. Pending review: {1}."
+msgstr "已更新 {0} 名医生的资料，另有 {1} 名待核查。"
+
 #: apps/web/src/pages/space/KnowledgeSection.tsx
 msgid "Document changed. Reopen to edit the latest version."
 msgstr "文档已更改。请重新打开以编辑最新版本。"
@@ -5677,9 +6191,17 @@ msgstr "下载 {0}"
 msgid "Download {name}"
 msgstr "下载 {name}"
 
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Download contacts, approved leave, and duty requests in one CSV."
+msgstr "将通讯录、已批准的假期和值班申请合并下载为一个 CSV 文件。"
+
 #: apps/web/src/components/messages/markdown-copy.tsx
 msgid "Download CSV"
 msgstr "下载 CSV"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Download Excel template"
+msgstr "下载 Excel 模板"
 
 #: apps/web/src/components/pages/DownloadPdfButton.tsx
 msgid "Download PDF"
@@ -5710,6 +6232,33 @@ msgstr "拖放或粘贴图片"
 msgid "Duplicate"
 msgstr "复制"
 
+#. placeholder {0}: exported.duplicateDuty
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Duplicate submissions combined: {0}."
+msgstr "已合并 {0} 条重复提交的申请。"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Duration"
+msgstr "请假时段"
+
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/hospital/leave/Doctor.tsx
+msgid "Duty requests"
+msgstr "值班申请"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Duty Requests"
+msgstr "值班申请"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Duty requests and leave"
+msgstr "值班申请与请假"
+
+#. placeholder {0}: exported.duty
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Duty requests omitted: {0}. Check unmatched or legacy entries in Duty Requests before scheduling."
+msgstr "已跳过 {0} 条值班申请。排班前请在“值班申请”中检查未匹配的记录和旧版记录。"
+
 #: apps/web/src/pages/integrations/McpServerForm.tsx
 msgid "Each name can be used once."
 msgstr "每个名称只能使用一次。"
@@ -5731,6 +6280,14 @@ msgstr "早期版本"
 msgid "Edit"
 msgstr "编辑"
 
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Edit {0}"
+msgstr "编辑{0}"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Edit {0} for {1} ({2})"
+msgstr "编辑 {1}（{2}）的{0}"
+
 #: apps/mobile/app/bot-settings.tsx
 msgid "Edit avatar"
 msgstr "编辑头像"
@@ -5751,6 +6308,10 @@ msgstr "编辑资料"
 #: apps/mobile/app/routine.tsx
 msgid "Edit routine"
 msgstr "编辑例行任务"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Eligible call"
+msgstr "可当值（Call）"
 
 #: apps/mobile/app/(settings)/organization-members.tsx
 #: apps/mobile/app/bot-profile.tsx
@@ -5786,6 +6347,10 @@ msgstr "该邮箱不允许注册"
 #: apps/web/src/components/account/ConfirmIdentityDialog.tsx
 msgid "Email me a code"
 msgstr "把验证码发到我的邮箱"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Email updated for {0} ({1}). A new password is required."
+msgstr "已更新 {0}（{1}）的邮箱地址，须发放新密码。"
 
 #: packages/i18n/src/user-error.ts
 msgid "Email verification required"
@@ -5844,6 +6409,11 @@ msgstr "请输入服务器地址"
 msgid "Enter a valid email"
 msgstr "请输入有效的电子邮件地址"
 
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Enter a valid email address."
+msgstr "请输入有效的邮箱地址。"
+
 #: apps/web/src/pages/model-settings/model-settings-panel.tsx
 msgid "Enter a whole number from 1 to {MAX_MODEL_CONTEXT_WINDOW} for the context limit."
 msgstr "请输入 1 到 {MAX_MODEL_CONTEXT_WINDOW} 之间的整数作为上下文限制。"
@@ -5878,9 +6448,22 @@ msgstr "请输入 HTTPS URL"
 msgid "Enter each site as an HTTPS address a login can be saved for."
 msgstr "请将每个网站填写为可保存登录信息的 HTTPS 地址。"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Enter leave for a doctor"
+msgstr "代医生填写请假申请"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Enter the doctor's name, up to 120 characters."
+msgstr "请输入医生姓名，最多 120 个字符。"
+
 #: apps/web/src/components/models/SubscriptionSignInSteps.tsx
 msgid "Enter this code at {host}"
 msgstr "在 {host} 输入此验证码"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Enter up to 60 aliases, each no longer than 120 characters, separated by commas."
+msgstr "最多可输入 60 个别名，每个不超过 120 个字符，用英文逗号分隔。"
 
 #: apps/web/src/components/computers/ComputerProviderSettings.tsx
 msgid "Environment ID"
@@ -5979,6 +6562,39 @@ msgstr "例如：猎鹰计划"
 msgid "exact-model-id"
 msgstr "exact-model-id"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Exam details"
+msgstr "考试详情"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Excel row {line}. "
+msgstr "Excel 第 {line} 行。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Exclude"
+msgstr "排除"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Exclude from month table for {doctor}, {0}, {1}"
+msgstr "从月表中排除 {doctor} 的申请，{0}，{1}"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Exclude from month table for {doctor}, {0}, {1}, submission {position} of {2}"
+msgstr "从月表中排除 {doctor} 的申请，{0}，{1}，第 {position} 项，共 {2} 项"
+
+#: apps/web/src/pages/hospital/leave/RequestFacts.tsx
+msgid "Excluded dates"
+msgstr "排除的日期"
+
+#: apps/web/src/pages/hospital/leave/RequestFacts.tsx
+msgid "Excluded dates changed"
+msgstr "排除的日期有变动"
+
+#: apps/web/src/components/messages/ContactQuestion.tsx
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Excluded Excel row numbers: {0}"
+msgstr "已排除的 Excel 行号为 {0}"
+
 #: apps/web/src/pages/shell/chat/message-cards.tsx
 msgid "Expand"
 msgstr "展开"
@@ -6035,6 +6651,14 @@ msgstr "有效期"
 #: apps/web/src/pages/shell/bots/bot-panel.tsx
 msgid "Export"
 msgstr "导出"
+
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Export All Supplement"
+msgstr "导出全部排班补充资料"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Export CSV"
+msgstr "导出 CSV"
 
 #: apps/web/src/components/settings/AccountDataSettings.tsx
 msgid "Export data"
@@ -6131,6 +6755,10 @@ msgstr "文件或文件夹，每行一个"
 msgid "Files your bots create, like reports, docs and images, collect here."
 msgstr "你的 Bot 创建的文件，例如报告、文档和图片，都会汇集在这里。"
 
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Fill blanks from last month"
+msgstr "用上月资料填补空白"
+
 #: apps/mobile/components/bots/bot-member-picker.tsx
 #: apps/web/src/pages/space/GroupPanel.tsx
 msgid "Filter bots"
@@ -6210,6 +6838,14 @@ msgstr "已完成。"
 msgid "Finishing MCP connection…"
 msgstr "正在完成 MCP 连接…"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "First day"
+msgstr "首日"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Flag unlisted doctors for review."
+msgstr "未列出的医生将标记为待核查。"
+
 #: packages/i18n/src/app-icon.ts
 msgid "Flower"
 msgstr "花朵"
@@ -6277,12 +6913,20 @@ msgstr "来自 GitHub"
 msgid "Full access, nothing to pay"
 msgstr "完整功能，无需付费"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Full day"
+msgstr "全天"
+
 #: apps/mobile/components/vault/vault-item-editor.tsx
 #: apps/mobile/components/vault/vault-item-sheet.tsx
 #: apps/web/src/components/vault/VaultItemDetail.tsx
 #: apps/web/src/components/vault/VaultItemEditor.tsx
 msgid "Full name"
 msgstr "全名"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Full name and Corp ID are required. Skipped columns keep their existing values."
+msgstr "全名和 Corp ID 为必填项。跳过的列将保留原值。"
 
 #: apps/web/src/components/WindowChrome.tsx
 msgid "Fullscreen"
@@ -6308,6 +6952,14 @@ msgstr "网关 URL"
 #: apps/web/src/pages/settings/SettingsOverlay.tsx
 msgid "General"
 msgstr "通用"
+
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Generate page"
+msgstr "生成页面"
+
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Generate random password"
+msgstr "生成随机密码"
 
 #: apps/mobile/app/(settings)/billing.tsx
 msgid "Get a free month for each friend who starts a trial."
@@ -6419,6 +7071,18 @@ msgstr "合并更新"
 msgid "Groups left with fewer than two bots are deleted too, including their messages, files, and pages."
 msgstr "Bot 少于两个的群组也会被删除，包括其中的消息、文件和页面。"
 
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Guest registration is blocked. Correct the unverified Corp ID or merge the matching profiles."
+msgstr "无法通过 Guest 登记。请更正尚未核验的 Corp ID，或合并重复的医生档案。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Guest sign-in for rotating doctors"
+msgstr "轮转医生 Guest 登录"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "HA email"
+msgstr "医管局邮箱"
+
 #: apps/mobile/app/computer.tsx
 #: apps/web/src/pages/shell/computers/computer-release-actions.tsx
 msgid "Hand back control"
@@ -6468,6 +7132,10 @@ msgstr "请求头 {name}"
 #: apps/web/src/pages/plugins/source-form.tsx
 msgid "Header name"
 msgstr "请求头名称"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Header row"
+msgstr "表头行"
 
 #: apps/mobile/app/(settings)/mcp-server.tsx
 #: apps/mobile/components/integrations/header-rows-editor.tsx
@@ -6567,6 +7235,10 @@ msgstr "隐藏 Webhook 密钥"
 msgid "High"
 msgstr "高"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "History ({0})"
+msgstr "历史记录（{0}）"
+
 #: apps/web/src/pages/shell/composer/hold-to-talk.tsx
 msgid "Hold to talk"
 msgstr "按住说话"
@@ -6579,6 +7251,10 @@ msgstr "按住说话，松开发送"
 #: apps/web/src/components/vault/VaultItemEditor.tsx
 msgid "Home"
 msgstr "家"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Hospital employee"
+msgstr "医院员工"
 
 #: packages/i18n/src/cron.ts
 msgid "hour"
@@ -6645,6 +7321,10 @@ msgstr "https://example.com/mcp"
 msgid "https://example.com/openapi.json"
 msgstr "https://example.com/openapi.json"
 
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "I am {confirmedName} ({corpId})"
+msgstr "我是 {confirmedName}（{corpId}）"
+
 #: apps/mobile/app/computer.tsx
 #: apps/mobile/components/cards/ComputerCard.tsx
 #: apps/web/src/components/computers/ComputerCard.tsx
@@ -6656,6 +7336,14 @@ msgstr "我做完了"
 #: apps/web/src/pages/shell/bots/avatar-studio-popover.tsx
 msgid "Icon set"
 msgstr "图标集"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Identity awaiting verification"
+msgstr "身份待核验"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Identity verified"
+msgstr "身份已核验"
 
 #: apps/web/src/pages/settings/VoiceSettingsOverlay.tsx
 msgid "If you heard that, voice is ready."
@@ -6717,6 +7405,10 @@ msgstr "导入 CSV"
 msgid "Import data"
 msgstr "导入数据"
 
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Import scope"
+msgstr "导入范围"
+
 #: apps/web/src/pages/shell/bots/grok-bot-picker.tsx
 msgid "Imported"
 msgstr "已导入"
@@ -6724,6 +7416,10 @@ msgstr "已导入"
 #: apps/web/src/pages/shell/bots/grok-bot-picker.tsx
 msgid "Importing…"
 msgstr "正在导入…"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "In"
+msgstr "In（参与排班）"
 
 #: apps/mobile/lib/board/board.ts
 #: apps/web/src/pages/space/ticket-status.ts
@@ -6761,6 +7457,20 @@ msgstr "在浏览器中登录，并在提示时粘贴此代码。然后返回 Ra
 msgid "Inactive"
 msgstr "未启用"
 
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Inactive doctor"
+msgstr "医生档案已停用"
+
+#. placeholder {0}: exported.contacts
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Inactive or unverified contacts omitted: {0}."
+msgstr "已跳过 {0} 份已停用或未经核验的医生档案。"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Inactive, pending or duplicate Corp ID"
+msgstr "Corp ID 已停用、待核验或重复"
+
 #: apps/web/src/pages/shell/chat/message-cards.tsx
 msgid "Inbox & email"
 msgstr "收件箱和邮件"
@@ -6783,6 +7493,10 @@ msgstr "已包含"
 #: apps/web/src/components/call/VoiceChatCard.tsx
 msgid "Incoming call"
 msgstr "来电"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Incorrect username or password."
+msgstr "用户名或密码不正确。"
 
 #: apps/web/src/pages/settings/UsageSettingsPanel.tsx
 msgid "Input"
@@ -6890,6 +7604,10 @@ msgstr "间隔单位"
 msgid "Invalid code"
 msgstr "验证码无效"
 
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Invalid value or rotation code"
+msgstr "值或轮出代码无效"
+
 #: apps/web/src/components/spaces/OrganizationMembersSettings.tsx
 #: apps/web/src/components/spaces/SpaceMembersSettings.tsx
 msgid "Invitation sent"
@@ -6944,6 +7662,26 @@ msgstr "隔离"
 #: apps/web/src/pages/space/Artifacts.tsx
 msgid "Isolated preview: no access to your account"
 msgstr "隔离预览：无法访问你的账户"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Issue a new password for {0} ({1})?"
+msgstr "为 {0}（{1}）发放新密码？"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Issue initial password for existing profile"
+msgstr "为已有档案的医生发放初始密码"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Issue or reset a password for a verified doctor. Rotating doctors use the guest link for leave and duty requests."
+msgstr "为已核验身份的医生发放或重置密码。轮转医生通过 Guest 链接提交请假和值班申请。"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Issue password"
+msgstr "发放密码"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Issue temporary password"
+msgstr "发放临时密码"
 
 #: apps/web/src/components/pages/PageAppButton.tsx
 msgid "It can:"
@@ -7029,6 +7767,14 @@ msgstr "跳到最新，有新消息"
 msgid "Jump to replied message: {excerpt}"
 msgstr "跳转到回复的消息：{excerpt}"
 
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "junior {specialty} doctors"
+msgstr "{specialty}初级医生"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "junior doctors"
+msgstr "初级医生"
+
 #: apps/mobile/components/integrations/connection-owner-picker.tsx
 #: apps/web/src/components/integrations/connection-owner-picker.tsx
 #: apps/web/src/pages/integrations/McpServerForm.tsx
@@ -7038,6 +7784,10 @@ msgstr "仅我"
 #: packages/i18n/src/activity.ts
 msgid "just now"
 msgstr "刚刚"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Just submitted"
+msgstr "刚提交的申请"
 
 #: apps/web/src/pages/space/Board.tsx
 msgid "Kanban"
@@ -7049,6 +7799,10 @@ msgstr "看板"
 msgid "Keep"
 msgstr "保留"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Keep editing"
+msgstr "继续编辑"
+
 #: apps/web/src/pages/shell/composer/composer.tsx
 msgid "Keep inline"
 msgstr "保留在正文中"
@@ -7057,6 +7811,10 @@ msgstr "保留在正文中"
 #: apps/web/src/pages/shell/create-delete-dialogs.tsx
 msgid "Keep memories"
 msgstr "保留记忆"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Keep this profile"
+msgstr "保留此档案"
 
 #: apps/mobile/app/(settings)/mcp-server.tsx
 #: apps/web/src/pages/integrations/McpServerForm.tsx
@@ -7130,6 +7888,10 @@ msgstr "上次检查 {checkedAt}：有变化"
 msgid "Last check {checkedAt}: no changes"
 msgstr "上次检查 {checkedAt}：无变化"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Last day"
+msgstr "最后一天"
+
 #: apps/web/src/components/account/SocialSignInButtons.tsx
 msgid "Last used"
 msgstr "上次使用"
@@ -7149,6 +7911,12 @@ msgstr "从对话中学习"
 msgid "Leave"
 msgstr "退出"
 
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/hospital/leave/Doctor.tsx
+msgctxt "doctor time off"
+msgid "Leave"
+msgstr "请假"
+
 #. placeholder {0}: space.name
 #: apps/web/src/components/spaces/SpaceMembersSettings.tsx
 msgid "Leave {0}?"
@@ -7157,6 +7925,23 @@ msgstr "要退出 {0} 吗？"
 #: apps/mobile/app/space-members.tsx
 msgid "Leave {name}?"
 msgstr "退出 {name}？"
+
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Leave access required."
+msgstr "需要请假系统的访问权限。"
+
+#: apps/web/src/pages/hospital/leave/Doctor.tsx
+#: apps/web/src/pages/hospital/leave/DoctorLogin.tsx
+msgid "Leave and duty requests"
+msgstr "请假与值班申请"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Leave and duty sign-in link"
+msgstr "请假与值班申请登录链接"
+
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Leave Management"
+msgstr "请假管理"
 
 #: apps/mobile/app/meetings.tsx
 #: apps/web/src/pages/shell/meetings/meetings-dialog.tsx
@@ -7167,6 +7952,14 @@ msgstr "离开会议"
 #: apps/web/src/components/spaces/SpaceMembersSettings.tsx
 msgid "Leave space"
 msgstr "退出空间"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "Leave spans the major holiday starting {when}."
+msgstr "请假时段跨越了从 {when} 开始的重要节假日。"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Leave type"
+msgstr "假期类别"
 
 #. js-lingui-explicit-id
 #: packages/i18n/src/meeting.ts
@@ -7259,6 +8052,10 @@ msgstr "自动加载网络图片"
 msgid "Loading"
 msgstr "加载中"
 
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Loading access…"
+msgstr "正在加载权限…"
+
 #: apps/web/src/pages/space/ActivityList.tsx
 msgid "Loading activity…"
 msgstr "正在加载动态…"
@@ -7272,6 +8069,14 @@ msgstr "正在加载日历…"
 msgid "checkpoint.loading"
 msgstr "正在读取节点…"
 
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Loading doctor contacts…"
+msgstr "正在加载医生通讯录…"
+
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Loading doctors…"
+msgstr "正在加载医生资料…"
+
 #: apps/mobile/components/media/image-artifact-viewer.tsx
 #: apps/mobile/components/media/image-attachment-deck.tsx
 #: apps/mobile/components/media/inline-image-attachment.tsx
@@ -7281,6 +8086,10 @@ msgstr "正在加载图片…"
 #: apps/web/src/pages/plugins/PluginsOverlay.tsx
 msgid "Loading integrations…"
 msgstr "正在加载集成…"
+
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Loading leave…"
+msgstr "正在加载请假资料…"
 
 #: apps/mobile/app/meetings.tsx
 #: apps/web/src/pages/shell/meetings/meetings-dialog.tsx
@@ -7329,6 +8138,13 @@ msgstr "正在加载用量…"
 msgid "Loading voice providers…"
 msgstr "正在加载语音提供商…"
 
+#: apps/web/src/pages/hospital/leave/Doctor.tsx
+#: apps/web/src/pages/hospital/leave/DoctorDuties.tsx
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+#: apps/web/src/pages/hospital/leave/GuestLeave.tsx
+msgid "Loading your requests…"
+msgstr "正在加载你的申请…"
+
 #: apps/mobile/app/(settings)/bot-template.tsx
 #: apps/mobile/app/(settings)/bot-templates.tsx
 #: apps/mobile/app/(settings)/computers.tsx
@@ -7371,6 +8187,14 @@ msgstr "本地访问权限允许 Bot 无需询问就执行命令。请勿在共�
 #: apps/web/src/pages/shell/host-computer-prompt.tsx
 msgid "Local computer access requires the latest desktop app."
 msgstr "访问本机电脑需要最新版桌面应用。"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Local preview only. No data is uploaded."
+msgstr "仅在本地预览，不会上传任何数据。"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Local preview only. Unlock Edit before selecting the file to import changes."
+msgstr "当前仅在本地预览。如需导入变更，请先点击“解锁编辑”，再选择文件。"
 
 #: apps/web/src/components/account/AccountMenu.tsx
 #: apps/web/src/pages/shell/sidebar/sidebar-footer.tsx
@@ -7459,6 +8283,10 @@ msgstr "管理访问权限"
 msgid "Manage billing"
 msgstr "管理账单"
 
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Manage guest access"
+msgstr "管理 Guest 登录"
+
 #: apps/web/src/pages/plugins/add-menu.tsx
 #: apps/web/src/pages/plugins/manage-view.tsx
 msgid "Manage MCP servers"
@@ -7524,6 +8352,10 @@ msgstr "Markdown 表格"
 #: packages/i18n/src/plugin-catalog.ts
 msgid "Marketing"
 msgstr "营销"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Match Excel columns"
+msgstr "匹配 Excel 列"
 
 #: packages/i18n/src/thinking-level.ts
 msgid "Max"
@@ -7783,6 +8615,22 @@ msgstr "分钟"
 msgid "Missed call"
 msgstr "未接来电"
 
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Missing CMS code"
+msgstr "缺少 CMS Code"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Missing from the latest list ({0})"
+msgstr "最新名单中缺少的医生（{0} 人）"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Missing from this list ({0}). Flag for review only."
+msgstr "本次名单中缺少的医生（{0} 人）。仅标记为待核查。"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Missing full name"
+msgstr "缺少全名"
+
 #: apps/web/src/components/settings/ApprovalRulesSettings.tsx
 msgid "Mode"
 msgstr "模式"
@@ -7871,6 +8719,10 @@ msgstr "周一"
 msgid "month"
 msgstr "月"
 
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Month"
+msgstr "月份"
+
 #: apps/mobile/app/(settings)/account.tsx
 #: apps/mobile/app/(settings)/billing.tsx
 #: apps/mobile/app/(settings)/spending-limit.tsx
@@ -7881,6 +8733,10 @@ msgstr "月"
 #: packages/i18n/src/cron.ts
 msgid "Monthly"
 msgstr "每月"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "Monthly {label}: {used} days (limit {limit})."
+msgstr "本月{label}共 {used} 天，上限为 {limit} 天。"
 
 #: apps/mobile/app/(settings)/billing.tsx
 #: apps/web/src/components/billing/ModelCredits.tsx
@@ -7893,10 +8749,31 @@ msgstr "每月额度"
 msgid "Monthly credits expire at renewal. Top-ups do not expire."
 msgstr "每月额度在续订时到期。充值额度不会过期。"
 
+#: apps/web/src/pages/hospital/leave/Policy.tsx
+msgid "Monthly deadline for next month’s leave"
+msgstr "每月申请下月休假的截止日"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Monthly fields filled: {0}. Doctors updated: {1}."
+msgstr "已填补 {0} 个排班字段，更新了 {1} 名医生的资料。"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "Monthly leave: {used} days (limit {limit})."
+msgstr "本月共请假 {used} 天，上限为 {limit} 天。"
+
 #: apps/mobile/components/routines/routine-schedule-editor.tsx
 #: apps/web/src/lib/routines/cron.ts
 msgid "Monthly on the 1st"
 msgstr "每月 1 日"
+
+#. placeholder {0}: exported.monthly
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Monthly records without an active, verified contact: {0}. Check Doctor Contact List before scheduling."
+msgstr "有 {0} 条月度记录找不到已启用且已核验的医生档案。排班前请检查“医生通讯录”。"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Monthly roster editing is not available in this workspace."
+msgstr "此工作区不支持编辑月度排班资料。"
 
 #: apps/mobile/app/(settings)/vault.tsx
 #: apps/mobile/app/artifact.tsx
@@ -7922,10 +8799,18 @@ msgstr "更多审批选项"
 msgid "More apps"
 msgstr "更多应用"
 
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "More fields for {0} ({1})"
+msgstr "查看 {0}（{1}）的更多字段"
+
 #: apps/mobile/lib/bots/bot-template-copy.ts
 #: apps/web/src/components/bot-templates/bot-template-copy.ts
 msgid "Morning briefing"
 msgstr "晨间简报"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Move all leave records to {0} ({1}) and retire the other profile?"
+msgstr "将所有请假记录移至 {0}（{1}）的档案，并停用另一份档案？"
 
 #: apps/mobile/components/models/model-role-settings.tsx
 #: apps/web/src/pages/model-settings/ModelRoleSettings.tsx
@@ -7953,6 +8838,10 @@ msgstr "移动到"
 msgid "Move up"
 msgstr "上移"
 
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Multiple directory matches"
+msgstr "通讯录中有多条匹配记录"
+
 #: apps/mobile/components/calls/CallCard.tsx
 #: apps/web/src/components/call/CallCard.tsx
 msgid "Mute"
@@ -7965,6 +8854,14 @@ msgstr "已静音"
 #: apps/web/src/components/computers/ComputerProviderSettings.tsx
 msgid "My computers"
 msgstr "我的电脑"
+
+#: apps/web/src/pages/hospital/leave/DoctorDuties.tsx
+msgid "My duty requests"
+msgstr "我的值班申请"
+
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+msgid "My requests"
+msgstr "我的申请"
 
 #: apps/mobile/app/(settings)/mcp-server.tsx
 #: apps/mobile/app/(settings)/organization.tsx
@@ -8004,12 +8901,25 @@ msgstr "名称"
 msgid "checkpoint.namePlaceholder"
 msgstr "名称（可选）"
 
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Name already listed under a different ID"
+msgstr "此姓名已登记在其他 Corp ID 下"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Name differs for this Corp ID"
+msgstr "此 Corp ID 对应的姓名不一致"
+
 #: apps/mobile/components/vault/vault-item-editor.tsx
 #: apps/mobile/components/vault/vault-item-sheet.tsx
 #: apps/web/src/components/vault/VaultItemDetail.tsx
 #: apps/web/src/components/vault/VaultItemEditor.tsx
 msgid "Name on card"
 msgstr "持卡人姓名"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+#: apps/web/src/pages/hospital/DoctorCombobox.tsx
+msgid "Name or Corp ID"
+msgstr "姓名或 Corp ID"
 
 #: apps/web/src/pages/shell/bots/agent-import-plan.tsx
 msgid "Name this bot"
@@ -8141,6 +9051,10 @@ msgstr "新电脑运行于"
 msgid "New contact"
 msgstr "新建联系人"
 
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "New doctors {added} · Guests {guestCount} · Temporary passwords {passwords}"
+msgstr "新增医生 {added} 人 · Guest {guestCount} 人 · 临时密码 {passwords} 个"
+
 #: apps/web/src/pages/space/GroupPanel.tsx
 msgid "New group"
 msgstr "新建群组"
@@ -8165,6 +9079,10 @@ msgstr "新指令"
 #: apps/mobile/app/(settings)/vault.tsx
 msgid "New item"
 msgstr "新项目"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "New leave starts on or after {firstStart}. Contact your manager for exceptions."
+msgstr "新申请的休假最早可于 {firstStart} 开始。如需例外安排，请联系主管。"
 
 #: apps/web/src/components/vault/VaultSettings.tsx
 msgid "New login"
@@ -8193,6 +9111,10 @@ msgstr "新建组织"
 #: apps/web/src/pages/settings/AccountSettingsOverlay.tsx
 msgid "New password"
 msgstr "新密码"
+
+#: apps/web/src/pages/hospital/leave/DoctorLogin.tsx
+msgid "New password (12–128 characters)"
+msgstr "新密码（12 至 128 个字符）"
 
 #: apps/mobile/app/_layout.tsx
 #: apps/mobile/app/(settings)/spaces.tsx
@@ -8281,6 +9203,10 @@ msgstr "下一个思考等级"
 msgid "Next week"
 msgstr "下周"
 
+#: apps/web/src/pages/hospital/leave/LeaveReasonsField.tsx
+msgid "No additional reasons match"
+msgstr "没有匹配的其他原因"
+
 #: apps/mobile/app/(settings)/ai-data-sharing.tsx
 msgid "No AI services configured."
 msgstr "未配置 AI 服务。"
@@ -8308,6 +9234,10 @@ msgstr "无需身份验证"
 msgid "No authentication"
 msgstr "无认证"
 
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "No blanks could be filled from last month."
+msgstr "没有可用上月资料填补的空白。"
+
 #. js-lingui-explicit-id
 #: packages/i18n/src/vault.ts
 msgid "No bots"
@@ -8327,6 +9257,15 @@ msgstr "没有匹配的 Bot"
 msgid "checkpoint.empty"
 msgstr "还没有保存的节点。"
 
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/call-requests/DutyFields.tsx
+msgid "No call"
+msgstr "免当值（Call）"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "No changes found."
+msgstr "没有发现变更。"
+
 #: apps/mobile/lib/pages/page-review-comments.tsx
 msgid "No comments yet."
 msgstr "暂无评论。"
@@ -8334,6 +9273,23 @@ msgstr "暂无评论。"
 #: packages/i18n/src/computer-usage.ts
 msgid "No computer hours used yet"
 msgstr "尚未使用电脑时长"
+
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "No CSV was downloaded."
+msgstr "未下载 CSV 文件。"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "No doctors found under these headings. Check the worksheet and header row."
+msgstr "表头下方没有找到医生资料，请检查工作表和表头行。"
+
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/call-requests/DutyFields.tsx
+msgid "No duty"
+msgstr "免值班"
+
+#: apps/web/src/pages/hospital/leave/DoctorDuties.tsx
+msgid "No duty requests yet."
+msgstr "暂无值班申请。"
 
 #: apps/mobile/components/cards/OutgoingDraftCard.tsx
 #: apps/mobile/components/thread/message-bubble.tsx
@@ -8367,6 +9323,10 @@ msgstr "这一页没有匹配的产物。"
 msgid "No matching bots"
 msgstr "没有匹配的 Bot"
 
+#: apps/web/src/pages/hospital/DoctorCombobox.tsx
+msgid "No matching doctors"
+msgstr "没有匹配的医生"
+
 #: apps/mobile/components/models/connection-model-list.tsx
 #: apps/mobile/components/models/model-picker-list.tsx
 #: apps/web/src/pages/model-settings/compatible-model-fields.tsx
@@ -8395,6 +9355,10 @@ msgstr "还没有消息"
 #: apps/web/src/pages/model-settings/ModelSettingsOverlay.tsx
 msgid "No model catalog is available."
 msgstr "没有可用的模型目录。"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "No name match"
+msgstr "没有匹配的姓名"
 
 #: apps/web/src/pages/shell/bots/use-agent-import-source.ts
 msgid "No OpenClaw, Hermes or agent document found."
@@ -8432,6 +9396,14 @@ msgstr "没有找到远程 MCP 服务器"
 msgid "No reply"
 msgstr "未回复"
 
+#: apps/web/src/pages/CallRequests.tsx
+msgid "No requests this month."
+msgstr "本月没有申请。"
+
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+msgid "No requests yet."
+msgstr "暂无申请。"
+
 #: apps/mobile/app/(settings)/spending-limit.tsx
 #: apps/web/src/components/billing/SpendingLimitSettings.tsx
 msgid "No reset"
@@ -8444,6 +9416,11 @@ msgstr "不重置"
 #: apps/web/src/pages/space/SpaceSearch.tsx
 msgid "No results"
 msgstr "无结果"
+
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/call-requests/DutyFields.tsx
+msgid "No round"
+msgstr "免查房"
 
 #: apps/web/src/pages/routines/RoutineList.tsx
 msgid "No routines yet"
@@ -8618,6 +9595,10 @@ msgstr "未发送。轻点查看选项"
 msgid "Not sent. Tap to retry"
 msgstr "未发送。轻点重试"
 
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Not set"
+msgstr "未设置"
+
 #: apps/web/src/pages/shell/bots/agent-import-plan.tsx
 #: apps/web/src/pages/shell/bots/import-status.ts
 msgid "Not supported in Rakazo"
@@ -8635,6 +9616,10 @@ msgstr "无法正常工作"
 #: apps/web/src/components/integrations/McpServerHealthLine.tsx
 msgid "Not working"
 msgstr "无法正常工作"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Notes"
+msgstr "备注"
 
 #: apps/mobile/app/(settings)/memory.tsx
 #: apps/web/src/pages/space/KnowledgeSection.tsx
@@ -8736,6 +9721,10 @@ msgstr "1日 {time}"
 msgid "On the button"
 msgstr "按钮上的金额"
 
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "One name match"
+msgstr "有一条姓名匹配记录"
+
 #: packages/i18n/src/cron.ts
 msgid "One-time"
 msgstr "一次性"
@@ -8747,6 +9736,10 @@ msgstr "单次购买，额度不会过期。"
 #: apps/web/src/pages/routines/routine-editor/access-note.tsx
 msgid "Only {name} can change this routine."
 msgstr "只有 {name} 可以更改此例行任务。"
+
+#: apps/web/src/components/messages/ContactQuestion.tsx
+msgid "Only a manager can review this contact list."
+msgstr "只有管理员可以核对此通讯录。"
 
 #: apps/mobile/components/integrations/tool-permissions.tsx
 #: apps/web/src/pages/plugins/tool-permissions.tsx
@@ -8775,6 +9768,10 @@ msgstr "只有 Bot 的创建者才能查看它的 Webhook 密钥。"
 #: apps/web/src/pages/shell/use-routine-editor.ts
 msgid "Only the bot's creator can set its webhook key."
 msgstr "只有 Bot 的创建者才能设置它的 Webhook 密钥。"
+
+#: apps/web/src/pages/hospital/leave/LeaveReasonsField.tsx
+msgid "Only the leave type above counts towards the allowance."
+msgstr "只有上方选择的假期类别会计入额度。"
 
 #: apps/mobile/app/paywall.tsx
 msgid "Only the owner of this account can choose a plan."
@@ -9025,6 +10022,11 @@ msgstr "OTA {id}"
 msgid "OTA {id}, {date}"
 msgstr "OTA {id}, {date}"
 
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/call-requests/DutyFields.tsx
+msgid "Other"
+msgstr "其他"
+
 #: apps/mobile/components/integrations/tool-permissions.tsx
 #: apps/web/src/pages/plugins/tool-permissions.tsx
 msgid "Other actions"
@@ -9044,6 +10046,14 @@ msgstr "其他电脑"
 #: apps/web/src/pages/model-settings/compatible-model-fields.tsx
 msgid "Other model…"
 msgstr "其他模型…"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Out1 (whole month)"
+msgstr "Out1（整月）"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Out2 (weekends)"
+msgstr "Out2（周末）"
 
 #: apps/web/src/pages/settings/UsageSettingsPanel.tsx
 msgid "Output"
@@ -9144,6 +10154,15 @@ msgstr "此群组为你创建的页面会显示在这里。"
 msgid "Pages this group builds for you appear here. Ask for a dashboard, tracker or plan to make one."
 msgstr "此群组为你创建的页面会显示在这里。请它做一个仪表板、跟踪表或计划即可创建。"
 
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Partial update"
+msgstr "局部更新"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Participation"
+msgstr "排班参与状态"
+
 #: apps/mobile/app/(settings)/profile.tsx
 #: apps/web/src/components/account/PasskeySettings.tsx
 msgid "Passkey"
@@ -9198,6 +10217,10 @@ msgstr "密码已更新"
 msgid "Passwords do not match"
 msgstr "两次密码不一致"
 
+#: apps/web/src/pages/hospital/leave/DoctorLogin.tsx
+msgid "Passwords do not match."
+msgstr "两次输入的密码不一致。"
+
 #: apps/web/src/pages/settings/BillingSettingsPanel.tsx
 msgid "Past due"
 msgstr "逾期未付"
@@ -9249,12 +10272,20 @@ msgstr "已暂停"
 msgid "Payment failed"
 msgstr "付款失败"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "pending"
+msgstr "待审核"
+
 #: apps/mobile/app/(settings)/messaging.tsx
 #: apps/web/src/pages/auth/AdminAccessPage.tsx
 #: apps/web/src/pages/plugins/PluginSubmissionsPanel.tsx
 #: apps/web/src/pages/settings/MessagingSettingsPanel.tsx
 msgid "Pending"
 msgstr "待处理"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Pending review"
+msgstr "待审核"
 
 #: apps/mobile/app/bot-settings.tsx
 msgid "Permissions"
@@ -9383,10 +10414,32 @@ msgstr "插件提交"
 msgid "Plugins"
 msgstr "插件"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "PM"
+msgstr "下午"
+
 #: apps/mobile/lib/cards/import-setup.ts
 #: apps/web/src/pages/shell/bots/import-status.ts
 msgid "Point its source at the new webhook"
 msgstr "将其来源指向新的 Webhook"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Position"
+msgstr "职位"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Possible duplicate. Another request for the same leave type and dates is pending."
+msgstr "可能有重复申请。已有一份假期类别和日期相同的申请正在等待审核。"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Possible duplicates ({0})"
+msgstr "疑似重复档案（{0}）"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Post"
+msgstr "职位"
 
 #: apps/web/src/pages/routines/routine-editor/trigger-cards.tsx
 msgid "Post a chat message when a check finds no changes. The routine won't run."
@@ -9412,9 +10465,23 @@ msgstr "回滚前"
 msgid "checkpoint.preSolve"
 msgstr "求解监测节点"
 
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/call-requests/DutyFields.tsx
+msgid "Prefer call"
+msgstr "希望当值（Call）"
+
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/call-requests/DutyFields.tsx
+msgid "Prefer round"
+msgstr "希望查房"
+
 #: apps/web/src/pages/settings/AccountSettingsOverlay.tsx
 msgid "Preferences"
 msgstr "偏好设置"
+
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Preparing CSV…"
+msgstr "正在准备 CSV 文件…"
 
 #. js-lingui-explicit-id
 #: packages/i18n/src/meeting.ts
@@ -9459,6 +10526,10 @@ msgstr "之前的指令"
 #: apps/web/src/pages/shell/chat/chat-find-bar.tsx
 msgid "Previous match"
 msgstr "上一个匹配项"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Previous notes"
+msgstr "原备注"
 
 #: apps/web/src/components/messages/markdown-copy.tsx
 msgid "Previous page"
@@ -9663,6 +10734,10 @@ msgstr "读取日历事件？"
 msgid "Read from the page, not checked"
 msgstr "读取自页面，未核实"
 
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Read header row"
+msgstr "读取表头行"
+
 #: apps/mobile/lib/personal-calendar/device-calendar.ts
 msgid "Read reminders?"
 msgstr "读取提醒事项？"
@@ -9684,6 +10759,22 @@ msgstr "就绪"
 #: apps/web/src/pages/plugins/PluginSubmissionsPanel.tsx
 msgid "Reason"
 msgstr "原因"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Reason (required)"
+msgstr "原因（必填）"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Reason for approving despite warnings"
+msgstr "有警告仍批准的原因"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Reason for declining"
+msgstr "拒绝原因"
+
+#: apps/web/src/pages/hospital/leave/LeaveReasonsField.tsx
+msgid "Reason limit reached"
+msgstr "原因数量已达上限"
 
 #: apps/web/src/components/models/ProviderSettingsForm.tsx
 msgid "Recall and write"
@@ -9869,9 +10960,21 @@ msgstr "重定向 URI"
 msgid "Refresh"
 msgstr "刷新"
 
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Refresh contact list"
+msgstr "刷新通讯录"
+
 #: apps/web/src/components/billing/ModelCredits.tsx
 msgid "Refresh credits"
 msgstr "刷新额度"
+
+#: apps/web/src/pages/hospital/leave/GuestLeave.tsx
+msgid "Refresh requests"
+msgstr "刷新申请列表"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Refresh the contact list and check the doctor before issuing a password."
+msgstr "请刷新通讯录并核对医生资料，再发放密码。"
 
 #: apps/web/src/components/teach/TeachComputerOverlay.tsx
 msgid "Refresh view"
@@ -9887,6 +10990,10 @@ msgstr "正在刷新…"
 #: apps/web/src/pages/onboarding/model-step.tsx
 msgid "Region"
 msgstr "区域"
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Register"
+msgstr "登记"
 
 #: packages/i18n/src/user-error.ts
 msgid "Registration is closed"
@@ -9913,6 +11020,11 @@ msgstr "正在拒绝…"
 #: apps/web/src/pages/shell/bots/instruction-settings.tsx
 msgid "Reload"
 msgstr "重新加载"
+
+#: apps/web/src/components/messages/ContactQuestion.tsx
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Reload review"
+msgstr "重新加载核对结果"
 
 #: apps/mobile/components/integrations/add-custom-integration.tsx
 msgid "Remote MCP server"
@@ -10028,9 +11140,17 @@ msgstr "移除 {0} 的访问权限"
 msgid "Remove access?"
 msgstr "移除访问权限？"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Remove all days"
+msgstr "移除所有日期"
+
 #: apps/web/src/pages/routines/routine-editor/trigger-cards.tsx
 msgid "Remove change trigger"
 msgstr "移除变化触发器"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Remove dates or cancel leave"
+msgstr "移除日期或取消请假"
 
 #: apps/mobile/components/routines/routine-email-trigger.tsx
 #: apps/web/src/pages/routines/routine-editor/trigger-cards.tsx
@@ -10040,6 +11160,10 @@ msgstr "移除邮件触发器"
 #: apps/web/src/pages/routines/RoutineEditor.tsx
 msgid "Remove end date"
 msgstr "移除结束日期"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Remove from active list and disable account"
+msgstr "从在职名单中移除并停用账号"
 
 #: apps/mobile/app/(settings)/plugin.tsx
 #: apps/mobile/app/(settings)/tool-source.tsx
@@ -10071,6 +11195,10 @@ msgstr "移除组织模型"
 msgid "Remove photo"
 msgstr "移除照片"
 
+#: apps/web/src/pages/hospital/leave/LeaveReasonsField.tsx
+msgid "Remove reason {reason}"
+msgstr "移除原因“{reason}”"
+
 #: apps/mobile/components/routines/routine-schedule-editor.tsx
 #: apps/web/src/pages/routines/RoutineSchedule.tsx
 msgid "Remove schedule"
@@ -10097,6 +11225,10 @@ msgstr "移除此已保存的会话？"
 #: apps/web/src/pages/routines/routine-editor/trigger-cards.tsx
 msgid "Remove webhook"
 msgstr "移除 Webhook"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Removed {day}"
+msgstr "已移除 {day}"
 
 #: apps/mobile/app/page-share.tsx
 #: apps/web/src/components/pages/SharePopover.tsx
@@ -10155,6 +11287,14 @@ msgstr "将于 {day} 续订"
 #: apps/web/src/pages/space/ScratchpadSection.tsx
 msgid "Reopen"
 msgstr "重新打开"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Repeated CMS code"
+msgstr "CMS Code 重复"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Repeated full name"
+msgstr "全名重复"
 
 #. js-lingui-explicit-id
 #: packages/i18n/src/vault.ts
@@ -10231,14 +11371,43 @@ msgstr "请重新获取验证码"
 msgid "Request cancelled"
 msgstr "请求已取消"
 
+#: apps/web/src/pages/call-requests/DutyFields.tsx
+msgid "Request category"
+msgstr "申请类别"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Request month"
+msgstr "申请月份"
+
+#: apps/web/src/pages/hospital/leave/DoctorDuties.tsx
+msgid "Request submitted."
+msgstr "申请已提交。"
+
 #: apps/mobile/lib/computers/use-computer-boot.ts
 msgid "Request timed out"
 msgstr "请求超时"
+
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/hospital/leave/DoctorDuties.tsx
+msgid "Request withdrawn."
+msgstr "已撤销申请。"
+
+#: apps/web/src/pages/hospital/leave/RequestFacts.tsx
+msgid "Requested change"
+msgstr "申请的变更"
 
 #: apps/mobile/app/(settings)/messaging.tsx
 #: apps/web/src/pages/settings/MessagingSettingsPanel.tsx
 msgid "Requests"
 msgstr "请求"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Requests changed. Review the updated table before exporting."
+msgstr "申请有变动，请先核对最新的月表再导出。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Requests excluded from the month table ({0})"
+msgstr "已从月表中排除的申请（{0}）"
 
 #: apps/web/src/pages/shell/chat/message-cards.tsx
 msgid "Research & writing"
@@ -10269,6 +11438,10 @@ msgstr "重置电脑？"
 #: apps/web/src/pages/auth/Auth.tsx
 msgid "Reset password"
 msgstr "重置密码"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Reset password and sign out this doctor"
+msgstr "重置密码并让此医生退出登录"
 
 #: apps/mobile/app/(settings)/model-settings.tsx
 #: apps/web/src/pages/model-settings/model-settings-panel.tsx
@@ -10319,6 +11492,10 @@ msgstr "调整面板大小"
 msgid "Resolve"
 msgstr "解决"
 
+#: apps/web/src/pages/hospital/leave/Policy.tsx
+msgid "Resolve monthly deadline"
+msgstr "解决每月截止日冲突"
+
 #: packages/i18n/src/page-review.ts
 msgid "Resolved"
 msgstr "已解决"
@@ -10363,6 +11540,10 @@ msgstr "恢复节点"
 msgid "checkpoint.restoreError"
 msgstr "恢复未完成，请重试。"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Restore all days"
+msgstr "恢复所有日期"
+
 #: apps/mobile/components/computers/computer-home-versions.tsx
 #: apps/web/src/components/computers/ComputerHomeVersions.tsx
 msgid "Restore earlier version"
@@ -10396,6 +11577,14 @@ msgstr "正在恢复工作区"
 #: apps/web/src/components/computers/ComputerHomeVersions.tsx
 msgid "Restoring…"
 msgstr "正在恢复…"
+
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+msgid "Resume amendment"
+msgstr "继续修改"
+
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+msgid "Resume application"
+msgstr "继续填写申请"
 
 #: apps/mobile/components/inbox/bot-organize-modal.tsx
 #: apps/mobile/components/inbox/chat-menu-items.ios.tsx
@@ -10472,10 +11661,38 @@ msgstr "返回 Rakazo"
 msgid "Review {0}"
 msgstr "审阅 {0}"
 
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Review changes for {month}. New doctors will be verified. Guest access is independent of Rotate Out."
+msgstr "请核对 {month} 的变更。确认后，新增医生将标记为已核验。轮出状态不影响 Guest 登录权限。"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Review import for {month}"
+msgstr "核对 {month} 的导入资料"
+
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Review in Doctor Contact List"
+msgstr "前往医生通讯录核查"
+
 #: apps/mobile/app/page.tsx
 #: apps/web/src/components/pages/PageViewHost.tsx
 msgid "Review page"
 msgstr "审阅页面"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Review sends the selected month's contact data to this workspace. No changes are saved until you confirm."
+msgstr "核对时会将所选月份的通讯录资料发送到此工作区。确认后才会保存变更。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Review the existing requests before submitting again."
+msgstr "请先核对已有申请，再重新提交。"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Review the profile first. Check for missing names, inactive records, unverified IDs, duplicates or a Guest password reset."
+msgstr "请先核对医生档案。检查姓名是否缺失、档案是否停用、Corp ID 是否尚未核验、是否有重复记录，或是否尝试重置 Guest 密码。"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Reviewed {0}"
+msgstr "审核于 {0}"
 
 #: apps/mobile/lib/bots/bot-template-copy.ts
 #: apps/web/src/components/bot-templates/bot-template-copy.ts
@@ -10514,9 +11731,34 @@ msgstr "向右"
 msgid "Root filesystem"
 msgstr "根文件系统"
 
+#: apps/web/src/components/messages/ContactQuestion.tsx
+msgid "Roster month"
+msgstr "排班月份"
+
 #: apps/web/src/pages/routines/routine-editor/trigger-cards.tsx
 msgid "Rotate key"
 msgstr "轮换密钥"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Rotate out"
+msgstr "轮出"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Rotate Out"
+msgstr "轮出"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Rotate out (Out1)"
+msgstr "轮出（Out1）"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Rotate out (Out2)"
+msgstr "轮出（Out2）"
+
+#: apps/web/src/pages/hospital/ContactReview.tsx
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Rotating doctor (Guest)"
+msgstr "轮转医生（Guest）"
 
 #: apps/mobile/app/_layout.tsx
 #: apps/mobile/app/routine.tsx
@@ -10994,10 +12236,22 @@ msgstr "安全与运维"
 msgid "Security code"
 msgstr "安全码"
 
+#: apps/web/src/components/messages/ContactQuestion.tsx
+msgid "Select a roster month to review this file."
+msgstr "请选择排班月份以核对此文件。"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Select a valid period of up to 367 days."
+msgstr "请选择有效的请假时段，最长为 367 天。"
+
 #: apps/mobile/components/calls/VoiceChatCard.tsx
 #: apps/mobile/components/thread/message-row.tsx
 msgid "Select messages"
 msgstr "选择消息"
+
+#: apps/web/src/pages/hospital/leave/LeaveReasonsField.tsx
+msgid "Select or type a reason"
+msgstr "选择或输入原因"
 
 #: apps/mobile/components/thread/message-row.tsx
 msgid "Select text"
@@ -11048,6 +12302,10 @@ msgstr "发送回答"
 msgid "Send as file"
 msgstr "作为文件发送"
 
+#: apps/web/src/pages/shell/composer/use-composer-actions.ts
+msgid "Send Contact List workbooks in a private chat."
+msgstr "请在私聊中发送医生通讯录工作簿。"
+
 #: apps/mobile/lib/settings/ai-consent.ts
 msgid "Send data to {name}?"
 msgstr "向 {name} 发送数据？"
@@ -11090,6 +12348,18 @@ msgstr "Sending..."
 #: apps/web/src/components/vault/VaultItemEditor.tsx
 msgid "Sending…"
 msgstr "正在发送…"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Senior"
+msgstr "资深医生"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "senior {specialty} doctors"
+msgstr "{specialty}资深医生"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "senior doctors"
+msgstr "资深医生"
 
 #: apps/mobile/components/cards/ToolQuestionCard.tsx
 #: apps/mobile/components/thread/ask-block.tsx
@@ -11145,6 +12415,10 @@ msgstr "设置"
 #: apps/web/src/lib/checkpoint-i18n.ts
 msgid "checkpoint.set"
 msgstr "设置节点"
+
+#: apps/web/src/pages/hospital/leave/DoctorLogin.tsx
+msgid "Set your password"
+msgstr "设置密码"
 
 #: apps/mobile/app/(settings)/_layout.tsx
 #: apps/mobile/components/calls/CallCard.tsx
@@ -11286,6 +12560,15 @@ msgstr "共享记忆"
 msgid "Shared with guests"
 msgstr "已与访客共享"
 
+#: apps/web/src/components/messages/ContactColumns.tsx
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Short name"
+msgstr "简称"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Short name only"
+msgstr "仅简称匹配"
+
 #: apps/mobile/components/vault/vault-item-sheet.tsx
 #: apps/web/src/components/vault/VaultItemDetail.tsx
 #: apps/web/src/components/vault/VaultSettings.tsx
@@ -11311,6 +12594,10 @@ msgstr "显示 {label}"
 msgid "Show all"
 msgstr "显示全部"
 
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Show all rows"
+msgstr "显示所有行"
+
 #: apps/web/src/pages/shell/sidebar/sidebar-header.tsx
 msgid "Show bots"
 msgstr "显示 Bot"
@@ -11319,6 +12606,14 @@ msgstr "显示 Bot"
 msgid "Show chats"
 msgstr "显示聊天"
 
+#: apps/web/src/pages/hospital/DoctorCombobox.tsx
+msgid "Show doctor choices"
+msgstr "显示可选医生"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Show issues only"
+msgstr "只显示有问题的行"
+
 #: apps/web/src/pages/routines/routine-editor/trigger-cards.tsx
 msgid "Show key"
 msgstr "显示密钥"
@@ -11326,6 +12621,10 @@ msgstr "显示密钥"
 #: apps/mobile/components/computers/computer-keyboard-bar.tsx
 msgid "Show keyboard"
 msgstr "显示键盘"
+
+#: apps/web/src/pages/hospital/leave/LeaveReasonsField.tsx
+msgid "Show leave reasons"
+msgstr "显示请假原因"
 
 #: apps/web/src/pages/space/Artifacts.tsx
 msgid "Show list"
@@ -11376,6 +12675,10 @@ msgstr "显示文字记录：{title}，{duration}"
 #: apps/web/src/pages/shell/chat/routine-event-row.tsx
 msgid "Show webhook key"
 msgstr "显示 Webhook 密钥"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Shown once and valid for seven days. Give each doctor only their own password. They must change it at sign-in."
+msgstr "密码仅显示一次，七天内有效。请将每位医生的密码单独交给本人，医生登录时须修改密码。"
 
 #: apps/web/src/pages/settings/AccountSettingsOverlay.tsx
 msgid "Sidebar density"
@@ -11444,6 +12747,10 @@ msgstr "使用演示账号登录"
 #: apps/web/src/components/account/PasskeySignIn.tsx
 msgid "Sign in with passkey"
 msgstr "使用通行密钥登录"
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Sign in with your personal doctor account"
+msgstr "使用个人医生账号登录"
 
 #: apps/mobile/app/(settings)/account.tsx
 #: apps/mobile/app/paywall.tsx
@@ -11738,6 +13045,10 @@ msgstr "朗读消息"
 msgid "Speaking"
 msgstr "正在说话"
 
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Specialty"
+msgstr "专科"
+
 #: apps/mobile/app/page-share.tsx
 #: apps/web/src/components/pages/SharePopover.tsx
 #: packages/i18n/src/page-review.ts
@@ -11910,6 +13221,10 @@ msgstr "已停止。"
 msgid "Storage"
 msgstr "存储"
 
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Store Corp IDs as text in Excel to preserve leading zeros."
+msgstr "请在 Excel 中将 Corp ID 存为文本，以保留开头的零。"
+
 #: apps/web/src/pages/integrations/McpServerForm.tsx
 msgid "Stored encrypted"
 msgstr "已加密存储"
@@ -11938,6 +13253,35 @@ msgstr "提交"
 #: apps/web/src/pages/plugins/plugin-browse.tsx
 msgid "Submit a plugin"
 msgstr "提交插件"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Submit change"
+msgstr "提交修改"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Submit for approval"
+msgstr "提交审批"
+
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/hospital/leave/DoctorDuties.tsx
+msgid "Submit request"
+msgstr "提交申请"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Submitted {0}"
+msgstr "提交于 {0}"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Submitted <0>{0}</0>"
+msgstr "提交于 <0>{0}</0>"
+
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+msgid "Submitted for review."
+msgstr "已提交审核。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Submitted. You can withdraw here until you refresh or leave this page."
+msgstr "已提交。刷新或离开本页前，你可以在此撤销申请。"
 
 #: apps/mobile/app/paywall.tsx
 #: apps/web/src/components/billing/CreditChoice.tsx
@@ -12079,6 +13423,10 @@ msgstr "点按打开"
 msgid "Target"
 msgstr "目标"
 
+#: apps/web/src/pages/call-requests/DutyFields.tsx
+msgid "Target date"
+msgstr "值班日期"
+
 #: apps/web/src/components/teach/TeachComputerOverlay.tsx
 msgid "Teach a task"
 msgstr "示范任务"
@@ -12117,6 +13465,14 @@ msgstr "模板"
 #: apps/web/src/pages/plugins/PluginsOverlay.tsx
 msgid "Templates"
 msgstr "模板"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Temporary password for {corpId}"
+msgstr "{corpId} 的临时密码"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "Temporary passwords"
+msgstr "临时密码"
 
 #: apps/mobile/app/paywall.tsx
 msgid "Terms"
@@ -12212,6 +13568,10 @@ msgstr "节点操作未完成，请重试。"
 msgid "checkpoint.internal"
 msgstr "节点操作失败。请检查工作区状态后再试。"
 
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "The changes may have been saved. Reload the contact list and check it before retrying. If temporary passwords were lost, reset them individually in Doctor accounts."
+msgstr "更改可能已保存。请重新加载通讯录，核对后再重试。如遗失临时密码，请在“医生账号”中逐一重置。"
+
 #: apps/web/src/components/computers/ComputerHomeVersions.tsx
 msgid "The computer gets the files from the chosen time when it next starts. Its current files stay restorable."
 msgstr "电脑下次启动时会获得所选时间的文件。它当前的文件仍可恢复。"
@@ -12219,6 +13579,22 @@ msgstr "电脑下次启动时会获得所选时间的文件。它当前的文件
 #: apps/mobile/components/computers/computer-home-versions.tsx
 msgid "The computer gets these files when it next starts. Its current files stay restorable."
 msgstr "电脑下次启动时会获得这些文件。它当前的文件仍可恢复。"
+
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "The contact list contains conflicting verified IDs. Resolve them before exporting."
+msgstr "通讯录中有已核验的 Corp ID 相互冲突。请先解决冲突再导出。"
+
+#: apps/web/src/pages/hospital/leave/Policy.tsx
+msgid "The daily specialty limit is half the junior or senior headcount for that month, rounded down to at least one. Out1 and Out2 are excluded from the headcount. Blank participation counts as In. Doctors without a specialty are excluded from this check. Personal caps use the starting month."
+msgstr "各专科的初级和资深医生分别计算每日请假上限，取当月对应人数的一半，向下取整，至少 1 人。Out1 和 Out2 不计入人数，排班参与状态留空按 In 计算。未填写专科的医生不参与这项检查。个人上限按假期开始的月份计算。"
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "The doctor details changed. Check the current name before continuing."
+msgstr "医生资料已变更。请核对最新的姓名后再继续。"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "The file is too large. Keep up to 1,000 doctors and remove unused sheets or columns."
+msgstr "文件过大。请最多保留 1,000 名医生，并移除未使用的工作表或列。"
 
 #: packages/i18n/src/bot-removal.ts
 msgid "The group {names} will be deleted too, including its messages, files, and pages."
@@ -12251,6 +13627,14 @@ msgstr "所有者可能已关闭其链接或删除了它。"
 msgid "The page and selected comment are sent to draft a revision."
 msgstr "页面和所选评论将被发送，用于起草修订。"
 
+#: apps/web/src/pages/hospital/leave/DoctorLogin.tsx
+msgid "The password change could not be confirmed. Sign in with your new password. If that fails, ask your manager for a new temporary password."
+msgstr "无法确认密码是否已更改。请用新密码登录。如仍无法登录，请联系管理员重新发放临时密码。"
+
+#: apps/web/src/pages/hospital/DoctorAccounts.tsx
+msgid "The password may have changed. Refresh the list and issue a new password if you did not receive it."
+msgstr "密码可能已更改。请刷新通讯录。如果没有收到新密码，请重新发放。"
+
 #: apps/mobile/lib/cards/run-error-presentation.ts
 msgid "The provider couldn't serve the model selected for this bot."
 msgstr "提供商无法提供为此 Bot 选择的模型。"
@@ -12266,6 +13650,11 @@ msgstr "提供商拒绝了此 Bot 用于回复的密钥。"
 #: apps/web/src/lib/bots/agent-import-errors.ts
 msgid "The reply looks cut off. Ask the Bot for the rest, then paste both."
 msgstr "回复似乎被截断了。请让该 Bot 发送剩余部分，然后把两段都粘贴进来。"
+
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "The request could not be completed."
+msgstr "未能完成此操作。"
 
 #: apps/mobile/app/computer.tsx
 #: apps/web/src/lib/computers/computer-screen.ts
@@ -12307,6 +13696,14 @@ msgstr "服务器出现问题。请稍后重试。"
 msgid "The shared link stops working"
 msgstr "共享链接将失效"
 
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "The sources did not return the same workspace and month. Reopen the export and try again."
+msgstr "各项资料的工作区或月份不一致。请重新打开导出窗口后重试。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "The submission may have been saved. Retry on this page. If you leave or sign in again, ask the manager to check before submitting it again."
+msgstr "申请可能已保存。请在本页重试。如果已离开本页或重新登录，请先联系管理员核实，再重新提交。"
+
 #: apps/mobile/app/meeting-transcript.tsx
 #: apps/web/src/pages/shell/meetings/meeting-transcript.tsx
 msgid "The transcript will be removed from Rakazo."
@@ -12326,6 +13723,14 @@ msgstr "工作区正忙或不可用。请检查其状态后再试。"
 #: apps/web/src/lib/checkpoint-i18n.ts
 msgid "checkpoint.offline"
 msgstr "机器人的计算机已离线。启动后即可使用检查点操作。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "The workspace changed. Reopen Duty Requests."
+msgstr "工作区已切换，请重新打开值班申请。"
+
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "The workspace changed. Reopen the export and try again."
+msgstr "工作区已更改。请重新打开导出窗口后重试。"
 
 #: apps/mobile/components/settings/space-bots-model.tsx
 msgid "Their own model is cleared. You can pick one again in each bot."
@@ -12493,9 +13898,21 @@ msgstr "这将删除此制品的全部 {count} 个版本，且无法撤销。"
 msgid "This device"
 msgstr "本设备"
 
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "This doctor is inactive. Contact your manager."
+msgstr "此医生的档案已停用，请联系管理员。"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "This doctor is not in the Doctor Contact List."
+msgstr "此医生不在医生通讯录中。"
+
 #: apps/web/src/components/pages/PageReviewHost.tsx
 msgid "This draft isn't available"
 msgstr "此草稿不可用"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "This ends the current Guest session. Use the new email next time."
+msgstr "此操作会结束当前 Guest 登录。下次请使用新邮箱地址。"
 
 #: apps/web/src/lib/bots/agent-import-errors.ts
 msgid "This export is newer than Rakazo can read. Update Rakazo and try again."
@@ -12602,6 +14019,10 @@ msgstr "无法加载此页面"
 msgid "This page isn't available"
 msgstr "此页面不可用"
 
+#: apps/web/src/pages/CallRequests.tsx
+msgid "This page was cleared. The server could not confirm sign-out."
+msgstr "本页内容已清除。服务器未能确认是否已退出登录。"
+
 #: apps/mobile/app/routine.tsx
 #: apps/mobile/app/routines.tsx
 msgid "This permanently deletes the routine and its run history."
@@ -12631,6 +14052,10 @@ msgstr "这会从所有空间移除这个连接。"
 #: apps/mobile/app/index.tsx
 msgid "This removes the space for everyone."
 msgstr "这将为所有人删除此空间。"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "This request changed while you were editing. Your draft is kept. Discard these edits to load the current version."
+msgstr "你编辑期间，此申请有变动。草稿已保留。放弃本次修改即可加载最新版本。"
 
 #: apps/web/src/pages/auth/Auth.tsx
 msgid "This reset link is invalid or expired"
@@ -12671,6 +14096,10 @@ msgstr "此空间使用自己的保管库，因此其 Bot 无法使用账户项�
 #: packages/i18n/src/vault.ts
 msgid "This Space keeps its own vault. Its bots save and use items there, not here: open the Space's settings, then Vault."
 msgstr "此空间有自己的保管库。其中的 Bot 会在那里保存和使用条目，而不是这里：请打开该空间的设置，然后进入保管库。"
+
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "This submission page belongs to {0}. Switch to that workspace to copy its link or manage its password."
+msgstr "此申请页面属于{0}。请切换到相应工作区，再复制链接或管理密码。"
 
 #: apps/mobile/app/(settings)/model-connection.tsx
 #: apps/web/src/pages/model-settings/connection-controls.tsx
@@ -12725,6 +14154,10 @@ msgstr "时区"
 msgid "Timing may differ"
 msgstr "运行时间可能不同"
 
+#: apps/web/src/pages/hospital/SupplementExport.tsx
+msgid "Tip: If leave spans months, export each relevant month so the Bot can schedule across the boundary."
+msgstr "如有跨月假期，请分别导出涉及的每个月份，方便 Bot 跨月排班。"
+
 #: apps/mobile/components/vault/vault-item-editor.tsx
 #: apps/web/src/pages/space/Board.tsx
 msgid "Title"
@@ -12750,6 +14183,10 @@ msgstr "待添加"
 #: apps/web/src/pages/space/ticket-status.ts
 msgid "To do"
 msgstr "待办"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "To merge, verify which email to keep and clear the obsolete email in the other profile first."
+msgstr "合并前，请先核实要保留的邮箱地址，再清除另一份档案中不再使用的邮箱地址。"
 
 #: apps/mobile/lib/settings/ai-consent.ts
 msgid "To turn this off, use Withdraw all permissions in Account → AI data sharing."
@@ -12785,6 +14222,14 @@ msgstr "明天"
 #: apps/mobile/lib/api/user-error.ts
 msgid "Too many attempts. Try again in a few minutes."
 msgstr "尝试次数过多。请过几分钟再试。"
+
+#: apps/web/src/pages/call-requests/GuestRegistration.tsx
+msgid "Too many attempts. Try again later."
+msgstr "尝试次数过多，请稍后再试。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Too many sign-in attempts. Try again later."
+msgstr "登录尝试次数过多，请稍后再试。"
 
 #: apps/mobile/lib/thread/send/thread-feedback.ts
 msgid "Too many unsent messages"
@@ -13016,6 +14461,14 @@ msgstr "直接输入，不录制"
 msgid "Type your answer"
 msgstr "输入你的回答"
 
+#: apps/web/src/pages/hospital/ContactReview.tsx
+msgid "Unable to complete review."
+msgstr "无法完成核查。"
+
+#: apps/web/src/pages/hospital/ContactCheck.tsx
+msgid "Unable to review the list."
+msgstr "无法核查名单。"
+
 #: apps/mobile/components/inbox/bot-organize-modal.tsx
 #: apps/mobile/components/inbox/chat-menu-items.ios.tsx
 #: apps/mobile/lib/inbox/inbox-spaces.ts
@@ -13052,6 +14505,14 @@ msgstr "取消关联"
 msgid "Unlisted model"
 msgstr "未列出的模型"
 
+#: apps/web/src/pages/hospital/UnlockEdit.tsx
+msgid "Unlock Edit"
+msgstr "解锁编辑"
+
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Unlock editing to enter leave for a doctor."
+msgstr "请先解锁编辑，再代医生填写请假申请。"
+
 #: apps/mobile/components/calls/CallCard.tsx
 #: apps/web/src/components/call/CallCard.tsx
 msgid "Unmute"
@@ -13073,6 +14534,10 @@ msgstr "未读"
 #: apps/web/src/pages/space/ActivityList.tsx
 msgid "Unread"
 msgstr "未读"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Unsaved changes"
+msgstr "有未保存的修改"
 
 #: apps/mobile/lib/thread/send/unsent-send-warning.ts
 msgid "Unsent messages"
@@ -13117,6 +14582,11 @@ msgstr "最多 {limit} 个网站。"
 #: packages/i18n/src/computer-usage.ts
 msgid "Up to {vcpus} vCPU and {memoryGb} GB, {hours} Standard computer hours a month"
 msgstr "最高 {vcpus} vCPU 和 {memoryGb} GB，每月 {hours} 小时标准电脑时长"
+
+#: apps/web/src/pages/CallRequests.tsx
+#: apps/web/src/pages/hospital/leave/DoctorDuties.tsx
+msgid "Up to 5 requests per month."
+msgstr "每月最多提交 5 项申请。"
 
 #: apps/web/src/components/DesktopUpdates.tsx
 msgid "Up to date"
@@ -13186,6 +14656,10 @@ msgstr "已更新例行任务“{name}”"
 #: apps/web/src/pages/settings/settings-nav.ts
 msgid "Updates"
 msgstr "更新"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Updates not confirmed: {0}. Check the refreshed list before trying again."
+msgstr "有 {0} 项更新尚未确认。请核对刷新后的名单再重试。"
 
 #. placeholder {0}: update.name
 #: apps/web/src/components/computers/ComputerUpdateProgress.tsx
@@ -13292,9 +14766,17 @@ msgstr "请使用相同邮箱地址的账户"
 msgid "Use an http or https URL"
 msgstr "请使用 http 或 https 地址"
 
+#: apps/web/src/pages/call-requests/PortalSettings.tsx
+msgid "Use at least 12 characters."
+msgstr "密码至少需要 12 个字符。"
+
 #: apps/mobile/app/server.tsx
 msgid "Use default server"
 msgstr "使用默认服务器"
+
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Use each Excel column only once."
+msgstr "每个 Excel 列只能选择一次。"
 
 #: apps/mobile/app/(settings)/plugin.tsx
 #: apps/web/src/components/integrations/plugin-marketplace.tsx
@@ -13344,6 +14826,10 @@ msgstr "使用已保存的主模型"
 #: apps/mobile/components/settings/space-bots-model.tsx
 msgid "Use space default"
 msgstr "使用空间默认"
+
+#: apps/web/src/pages/hospital/DirectoryEditDialog.tsx
+msgid "Use up to 48 letters, numbers, dots, hyphens or underscores for the Corp ID."
+msgstr "Corp ID 最多 48 个字符，只能包含字母、数字、点、连字符或下划线。"
 
 #: apps/web/src/components/models/ProviderSettingsForm.tsx
 msgid "Use up to 512 letters, digits, _ or -."
@@ -13450,10 +14936,30 @@ msgstr "保管库"
 msgid "Vault full"
 msgstr "保管库已满"
 
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Verified"
+msgstr "已核验"
+
+#: apps/web/src/pages/hospital/DoctorDirectory.tsx
+msgid "Verified (Guest)"
+msgstr "已核验（Guest）"
+
+#: apps/web/src/pages/hospital/leave/index.tsx
+msgid "Verify an active doctor in the Doctor Contact List first."
+msgstr "请先在医生通讯录中核验一名已启用档案的医生。"
+
 #: apps/mobile/components/integrations/add-custom-integration.tsx
 #: apps/web/src/pages/plugins/source-form.tsx
 msgid "Verify and add"
 msgstr "校验并添加"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "Verify the doctor's identity and active status."
+msgstr "请核验医生的身份，并确认其档案已启用。"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Verify this doctor in the Doctor Contact List."
+msgstr "请在医生通讯录中核验此医生的身份。"
 
 #: apps/web/src/pages/plugins/source-form.tsx
 msgid "Verifying…"
@@ -13462,6 +14968,10 @@ msgstr "正在校验…"
 #: apps/web/src/pages/space/Artifacts.tsx
 msgid "Version"
 msgstr "版本"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Version {0}"
+msgstr "版本 {0}"
 
 #: apps/mobile/app/artifact.tsx
 msgid "Versions"
@@ -13565,6 +15075,10 @@ msgstr "唤醒"
 msgid "Wallet"
 msgstr "钱包"
 
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Warnings acknowledged at approval"
+msgstr "批准时已确认的警告"
+
 #: apps/web/src/components/billing/CreditChoice.tsx
 msgid "Web, desktop and mobile"
 msgstr "Web、桌面和移动端"
@@ -13596,6 +15110,10 @@ msgstr "周"
 #: packages/i18n/src/cron.ts
 msgid "Weekdays"
 msgstr "工作日"
+
+#: apps/web/src/pages/hospital/leave/leave-warning.tsx
+msgid "Weekend leave needs a full Friday or Monday."
+msgstr "周末请假须连同相邻的周五或周一请足一天。"
 
 #: packages/i18n/src/cron.ts
 msgid "Weekends"
@@ -13799,6 +15317,10 @@ msgstr "配合使用的应用"
 msgid "Works with your ChatGPT or Claude plan."
 msgstr "可使用你的 ChatGPT 或 Claude 套餐。"
 
+#: apps/web/src/components/messages/ContactColumns.tsx
+msgid "Worksheet"
+msgstr "工作表"
+
 #: apps/web/src/components/models/ProviderSettingsForm.tsx
 msgid "Workspace"
 msgstr "工作区"
@@ -13869,6 +15391,10 @@ msgstr "如果没有自动跳转，可以关闭此标签页。"
 msgid "You can close this window."
 msgstr "可以关闭此窗口。"
 
+#: apps/web/src/pages/hospital/leave/GuestLeave.tsx
+msgid "You can review and amend requests made in this session. For earlier requests, contact your manager."
+msgstr "你可以查看和修改本次登录后提交的申请。如需处理更早的申请，请联系管理员。"
+
 #: apps/web/src/components/call/VoiceChatCard.tsx
 msgid "You declined"
 msgstr "你已拒接"
@@ -13891,6 +15417,10 @@ msgstr "你的账户"
 #: packages/i18n/src/run-error.ts
 msgid "Your Anthropic"
 msgstr "你的 Anthropic"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Your approved leave stays unchanged."
+msgstr "已批准的假期保持不变。"
 
 #: apps/web/src/pages/plugins/manage-view.tsx
 msgid "Your apps"
@@ -13959,6 +15489,10 @@ msgstr "你的邮箱"
 msgid "Your free trial has started"
 msgstr "你的免费试用已开始"
 
+#: apps/web/src/pages/hospital/leave/DoctorLeaveRequests.tsx
+msgid "Your manager updated this request. Contact them to confirm the current dates."
+msgstr "管理员已更新此申请，请联系管理员确认最新日期。"
+
 #. js-lingui-explicit-id
 #: packages/i18n/src/run-error.ts
 msgid "Your model provider"
@@ -14011,6 +15545,10 @@ msgstr "试用结束后，你的方案将变为 {tierTargetLabel}。"
 msgid "Your plan does not include this size."
 msgstr "你的方案不包含此规格。"
 
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Your profile is no longer available. Sign out and ask your manager to check the Corp ID."
+msgstr "你的医生档案已不可用。请退出登录，并联系管理员核对 Corp ID。"
+
 #: apps/mobile/lib/settings/ai-consent.ts
 msgid "Your recordings and the text you play are sent for transcription and speech."
 msgstr "你的录音和播放的文本会被发送，用于语音转文字和语音合成。"
@@ -14019,6 +15557,14 @@ msgstr "你的录音和播放的文本会被发送，用于语音转文字和语
 #: apps/web/src/components/call/AiDataConsentDialog.tsx
 msgid "Your recordings are sent for transcription, and text you play is sent to generate speech."
 msgstr "你的录音会被发送用于转录，你播放的文本会被发送用于生成语音。"
+
+#: apps/web/src/pages/hospital/leave/Requests.tsx
+msgid "Your request may have been saved. Retry here without changing it. If you leave this page, check with your manager before submitting again."
+msgstr "申请可能已保存。请保留原内容并在此重试。如果已离开本页，请先联系管理员核实，再重新提交。"
+
+#: apps/web/src/pages/CallRequests.tsx
+msgid "Your session ended. Sign in again."
+msgstr "登录已失效，请重新登录。"
 
 #: apps/mobile/components/inbox/inbox-error-state.tsx
 msgid "Your session expired"

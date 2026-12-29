@@ -534,6 +534,8 @@ async function chat() {
     case "late-tool-inventory":
     case "tool-inventory-shrinks":
     case "foreign-mcp-server":
+    case "tool-archived":
+    case "tool-first":
     case "tool": {
       process.on("SIGTERM", () => {});
       if (scenario === "late-tool-inventory") init();
@@ -548,11 +550,15 @@ async function chat() {
       }
       const wireToolName =
         {
+          "tool-first": names[0],
+          "tool-archived": names[0],
           "unoffered-tool": "mcp__rakazo__feedback",
           "wrong-prefix": "mcp__other__lookup",
           "bare-tool": "lookup",
         }[scenario] ?? "mcp__rakazo__lookup";
       const injectedJson = {
+        "tool-first": '{"month":"2027-02"}',
+        "tool-archived": '{"month":"2020-02","corpId":"TEST"}',
         "tool-args-nested-duplicate": '{"city":"Taipei","nested":[{"city":"A","c\\u0069ty":"B"}]}',
         "tool-args-lone-surrogate": '{"city":"\\ud800"}',
         "tool-args-nonfinite": '{"city":"Taipei","limit":1e999}',

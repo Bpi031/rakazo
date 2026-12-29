@@ -26,11 +26,24 @@ def disabled_routes(path):
         raise ValueError("this smoke requires every inference route to remain disabled")
 
 
+def check_hospital_services(run, states, enabled):
+    # Read only the effective flag from each running replica. Compose defaults
+    # alone cannot detect an older worker or a service-specific override.
+    probe = "process.stdout.write(String(process.env.HOSPITAL_WORKFLOWS_ENABLED === 'true'))"
+    for row in states:
+        if row["Service"] in ("api", "worker"):
+            actual = run(["docker", "exec", row["ID"], "node", "-e", probe]).strip()
+            if actual != ("true" if enabled else "false"):
+                raise ValueError(f"Hospital Workflows setting differs on {row['Service']}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compose", type=Path, required=True)
     parser.add_argument("--routes", type=Path, required=True)
     parser.add_argument("--build-report", type=Path, required=True)
+    parser.add_argument("--hospital-workflows", action="store_true",
+                        help="Expect Hospital Workflows on both API and worker (default: off)")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     args.out.mkdir(mode=0o700, exist_ok=False)
@@ -70,6 +83,8 @@ def main():
                     or "platform_id" in expected_image and actual != expected_image["id"]
                     or image["Architecture"] != "amd64" or image["Os"] != "linux"):
                 raise ValueError("running image identity differs from the checked build")
+        check_hospital_services(run, states, args.hospital_workflows)
+        report["hospital_workflows_enabled"] = args.hospital_workflows
         if "worker ready" not in run([*compose, "logs", "--no-color", "--tail", "50", "worker"]):
             raise ValueError("worker readiness was not observed")
         checks = [json.loads(line) for line in run([*compose, "exec", "-T", "web", "node", "--input-type=module", "-e", HTTP_CHECK]).splitlines()]

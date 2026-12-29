@@ -83,7 +83,7 @@ export function PluginsOverlay({
   activeBotId?: string;
 }) {
   const { t } = useLingui();
-  const hospitalAppName = t`TKO app`;
+  const hospitalAppName = t`Leave and duty requests`;
   const [confirmingSource, setConfirmingSource] = useState<string | null>(null);
   const boundSpaceId = useBoundSpaceId();
   const { organizations, activeOrganizationId } = useOrganizations();

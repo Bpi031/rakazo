@@ -27,9 +27,14 @@ it("keeps public requests independent from Rakazo session credentials and Space"
     sessionToken: "doctor-session",
   });
   await callRequestApi("/manage?month=2026-12", { manager: true });
+  await callRequestApi("/clinic/sign-in", { body: {} });
 
   const publicOptions = fetch.mock.calls[0]![1] as RequestInit;
   const managerOptions = fetch.mock.calls[1]![1] as RequestInit;
+  const loginOptions = fetch.mock.calls[2]![1] as RequestInit;
+  expect(loginOptions.credentials).toBe("same-origin");
+  expect(new Headers(loginOptions.headers).has("authorization")).toBe(false);
+  expect(new Headers(loginOptions.headers).has("x-rakazo-space-id")).toBe(false);
   expect(new Headers(publicOptions.headers).has("x-rakazo-space-id")).toBe(false);
   expect(new Headers(publicOptions.headers).get("authorization")).toBe("Bearer doctor-session");
   expect(new Headers(managerOptions.headers).get("x-rakazo-space-id")).toBe("selected-space");
@@ -193,6 +198,9 @@ it("freezes only the matching effective group and treats unlinked legacy rows se
   ];
   const snapshot = callRequestGroup(row, rows).map((item) => item.id);
   expect(snapshot).toEqual(["a", "b"]);
+  const past = { ...row, id: "former", identity: "missing" as const };
+  expect(callRequestGroup(row, [...rows, past]).map((item) => item.id)).toEqual(snapshot);
+  expect(callRequestGroup(past, [...rows, past])).toEqual([past]);
   expect(rows[0]!.id).toBe("b");
   rows.push({ ...row, id: "c" });
   expect(snapshot).toEqual(["a", "b"]);

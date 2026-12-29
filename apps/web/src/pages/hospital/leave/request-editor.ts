@@ -9,6 +9,7 @@ type Range = Dates &
 
 export type RequestEditorDraft = {
   entry: LeaveEntry;
+  doctorId?: string;
   corpId: string;
   expectedVersion?: number;
   // A single day can be moved or previewed as a range. Keep its duration until
@@ -29,9 +30,11 @@ export function requestEditorDraft(
   entry: LeaveEntry,
   corpId: string,
   expectedVersion?: number,
+  doctorId?: string,
 ): RequestEditorDraft {
   return {
     entry,
+    doctorId,
     corpId,
     expectedVersion,
     singlePart: entry.start === entry.end ? entry.startHalf : undefined,
@@ -142,6 +145,7 @@ export function isFullLeaveCancellation(entry: LeaveEntry): boolean {
 
 export function requestDraftChanged(draft: RequestEditorDraft, base: RequestEditorDraft): boolean {
   return (
+    draft.doctorId !== base.doctorId ||
     draft.corpId !== base.corpId ||
     draft.expectedVersion !== base.expectedVersion ||
     JSON.stringify(draft.entry) !== JSON.stringify(base.entry)

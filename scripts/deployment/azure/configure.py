@@ -18,8 +18,10 @@ from inference_gateway import load_routes
 def configure(out, base, models, license_path, admin_email, postgres_image, credential=None, *, team_data=None, storage_control=None,
               provider="azure", upstream_model=None, reasoning_effort=None, endpoint_fallbacks=False, buffered_responses=False,
               public_origin=None, computer_default_mode="team", max_computers_per_user=0,
-              max_computers_per_space=0):
+              max_computers_per_space=0, hospital_workflows=False):
     host = None
+    if type(hospital_workflows) is not bool:
+        raise ValueError("hospital workflows must be a boolean")
     if computer_default_mode not in ("team", "dedicated"):
         raise ValueError("default computer mode must be team or dedicated")
     for name, limit in (("user", max_computers_per_user), ("space", max_computers_per_space)):
@@ -80,6 +82,7 @@ def configure(out, base, models, license_path, admin_email, postgres_image, cred
               "SANDBOX_MAX_COMPUTERS_PER_SPACE": str(max_computers_per_space),
               "TEAM_MANAGEMENT_ENABLED": "1" if team_data is not None else "0",
               "TEAM_MESSAGING_ENABLED": "1",
+              "HOSPITAL_WORKFLOWS_ENABLED": "true" if hospital_workflows else "false",
               "ROST_DATA_ROOT": str(team_data or out.absolute() / "data"),
               "ROST_STORAGE_CONTROL_ROOT": str(storage_control or out.absolute() / "storage-control")}
     origin = public_origin or "http://127.0.0.1:5173"
@@ -121,6 +124,8 @@ def main():
     parser.add_argument("--public-origin", help="Canonical HTTPS browser/auth origin; the Compose listener remains loopback")
     parser.add_argument("--postgres-image", required=True)
     parser.add_argument("--credential-file", type=Path)
+    parser.add_argument("--hospital-workflows", action="store_true",
+                        help="Offer hospital app installation and its worker tools in this deployment")
     parser.add_argument("--team-data", type=Path, help="Existing host XFS project-quota root; never formatted by this command")
     parser.add_argument("--computer-default-mode", choices=("team", "dedicated"), default="team",
                         help="Computer mode for new bots that do not choose one")
@@ -135,7 +140,8 @@ def main():
               provider=args.provider, upstream_model=args.upstream_model, reasoning_effort=args.reasoning_effort,
               endpoint_fallbacks=args.endpoint_fallbacks, buffered_responses=args.buffered_responses,
               public_origin=args.public_origin, computer_default_mode=args.computer_default_mode,
-              max_computers_per_user=args.max_computers_per_user, max_computers_per_space=args.max_computers_per_space)
+              max_computers_per_user=args.max_computers_per_user, max_computers_per_space=args.max_computers_per_space,
+              hospital_workflows=args.hospital_workflows)
     print(f"Configured {args.out}; inference remains disabled until explicit qualification.")
 
 

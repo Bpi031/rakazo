@@ -6,7 +6,6 @@ import { captureScreenshot } from "./helpers/helpers";
 
 const spaceId = "clinic";
 const month = "2031-01";
-const readKinds = ["directory", "plannedLeave", "duty"];
 const header =
   "Corp ID,Doctor Name,Position,Team,Priority,Participation,Planned Leave,Duty Requests";
 const doctors: HospitalDoctor[] = ["A", "B"].map((id) => ({
@@ -104,7 +103,7 @@ async function mockSources(page: Page, access = { directory: true, leave: true, 
     email: "fixture@example.test",
     managedServices: true,
     billingEnabled: false,
-    canManageCallRequests: access.duty,
+    hospitalWorkflowsAvailable: true,
     ticketBoardEnabled: false,
     labs: [],
     labsAvailable: [],
@@ -184,9 +183,13 @@ async function mockSources(page: Page, access = { directory: true, leave: true, 
     },
   );
   const reads: string[] = [];
-  const state = { denyDuty: false, otherSpace: false };
+  const state = { denyDuty: false, otherSpace: false, confirmed: false, swap: false };
   await page.route("**/api/hospital/**", (route) => {
     const action = new URL(route.request().url()).pathname.split("/").at(-1);
+    if (action === "appStatus")
+      return route.fulfill({
+        json: { installed: true, canManage: false, canManageDutyRequests: access.duty },
+      });
     if (action === "permissions") {
       return route.fulfill({
         json: {
@@ -201,49 +204,27 @@ async function mockSources(page: Page, access = { directory: true, leave: true, 
     }
     expect(route.request().method()).toBe("POST");
     expect(route.request().postDataJSON()).toEqual({ month });
-    if (action === "directory") {
-      reads.push(action);
-      return route.fulfill({
-        json: {
+    expect(action).toBe("supplement");
+    expect(route.request().headers()["x-rakazo-space-id"]).toBe(spaceId);
+    reads.push(action ?? "");
+    if (state.denyDuty)
+      return route.fulfill({ status: 403, json: { error: "Roster manager access required." } });
+    const requests = records.filter((row) => !row.removed);
+    return route.fulfill({
+      json: {
+        directory: {
           spaceId,
           doctors,
-          canEdit: false,
-          canSchedule: true,
-          revision: 1,
-          plannedLeave: {},
           monthly: {
-            A: {
-              team: "A",
-              priority: "0",
-              eligibleCall: "Private eligibility",
-              participation: "Out2",
-            },
-            retired: { team: "Old", priority: "", eligibleCall: "", participation: "In" },
+            [state.swap ? "B" : "A"]: { team: "A", priority: "0", participation: "Out2" },
+            ...(state.confirmed ? { B: { team: "", priority: "", participation: "In" } } : {}),
+            retired: { team: "Old", priority: "", participation: "In" },
           },
-          duplicates: [],
-          members: [],
         },
-      });
-    }
-    expect(action).toBe("plannedLeave");
-    expect(route.request().headers()["x-rakazo-space-id"]).toBe(spaceId);
-    reads.push("plannedLeave");
-    return route.fulfill({
-      json: { spaceId: state.otherSpace ? "other" : spaceId, entries: approved, doctors },
+        leave: { spaceId: state.otherSpace ? "other" : spaceId, entries: approved },
+        duty: { spaceId, month, requests },
+      },
     });
-  });
-  await page.route("**/api/call-requests/**", (route) => {
-    expect(route.request().method()).toBe("GET");
-    const url = new URL(route.request().url());
-    expect(url.pathname).toBe("/api/call-requests/manage");
-    expect(url.searchParams.get("month")).toBe(month);
-    expect(route.request().headers()["x-rakazo-space-id"]).toBe(spaceId);
-    reads.push("duty");
-    if (state.denyDuty)
-      return route.fulfill({ status: 403, json: { error: "Manager access required." } });
-    // Same active manager result as the service: withdrawn/excluded records have been filtered.
-    const requests = records.filter((row) => !row.removed);
-    return route.fulfill({ json: { spaceId, month, requests } });
   });
   return { reads, state };
 }
@@ -271,14 +252,19 @@ test("one CSV downloads from the active Bot with approved leave, same-name docto
   await picker.fill(month);
   await captureScreenshot(page, testInfo, "export-supplement-month");
   expect(reads).toHaveLength(0);
-  const event = page.waitForEvent("download");
   await modal.getByRole("button", { name: "Download CSV", exact: true }).click();
+  await expect(modal.getByRole("status")).toContainText("Blank participation");
+  await expect(modal.getByText(/DR-B/)).toBeVisible();
+  expect(downloads).toHaveLength(0);
+  await captureScreenshot(page, testInfo, "supplement-review");
+  const event = page.waitForEvent("download");
+  await modal.getByRole("button", { name: "Confirm and download" }).click();
   const download = await event;
   expect(downloads).toEqual(["Roster-supplement-2031-01.csv"]);
   expect(await readFile(await download.path(), "utf8")).toBe(
-    `\uFEFF${header}\r\nDR-A,同名醫生,RS,A,0,Out2,"1-4, 5am","12-prefer-call, 18-no-duty"\r\nDR-B,同名醫生,RS,,,,"6-7, 9-10",3-no-round`,
+    `\uFEFF${header}\r\nDR-A,同名醫生,RS,A,0,Out2,"1-4, 5am","12-prefer-call, 18-no-duty"\r\nDR-B,同名醫生,RS,,,In,"6-7, 9-10",3-no-round`,
   );
-  expect(reads.toSorted()).toEqual(readKinds.toSorted());
+  expect(reads).toEqual(["supplement", "supplement"]);
   await expect(modal.getByRole("status")).toContainText("Duty requests omitted: 1.");
   await expect(modal.getByRole("status")).toContainText(
     "Monthly records without an active, verified contact: 1.",
@@ -301,7 +287,7 @@ test("a denied or cross-workspace source prevents any download; retry works when
   const download = modal.getByRole("button", { name: "Download CSV", exact: true });
   await modal.getByLabel("Roster month", { exact: true }).fill(month);
   await download.click();
-  await expect(modal.getByRole("alert")).toContainText("Could not read Duty Requests.");
+  await expect(modal.getByRole("alert")).toContainText("Roster manager access required.");
   await expect(modal.getByRole("alert")).toContainText("No CSV was downloaded.");
   expect(downloads).toHaveLength(0);
   state.denyDuty = false;
@@ -312,11 +298,27 @@ test("a denied or cross-workspace source prevents any download; retry works when
   );
   expect(downloads).toHaveLength(0);
   state.otherSpace = false;
+  state.confirmed = true;
   const event = page.waitForEvent("download");
   await download.click();
   await event;
   await expect(modal.getByRole("alert")).toHaveCount(0);
   expect(downloads).toHaveLength(1);
+});
+
+test("export asks again if a different doctor would default to In", async ({ page }) => {
+  const { state } = await mockSources(page);
+  const downloads: string[] = [];
+  page.on("download", (d) => downloads.push(d.suggestedFilename()));
+  await page.goto("/app/roster-bot");
+  const modal = await openExport(page);
+  await modal.getByLabel("Roster month").fill(month);
+  await modal.getByRole("button", { name: "Download CSV" }).click();
+  await expect(modal.getByText(/DR-B/)).toBeVisible();
+  state.swap = true;
+  await modal.getByRole("button", { name: "Confirm and download" }).click();
+  await expect(modal.getByText(/DR-A/)).toBeVisible();
+  expect(downloads).toEqual([]);
 });
 
 for (const source of ["directory", "leave", "duty"] as const) {

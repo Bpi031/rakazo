@@ -2776,12 +2776,20 @@ class AzureDeploymentTests(unittest.TestCase):
         args = (out, "https://resource.openai.azure.com/openai/v1", ["deployment"],
                 Path("/srv/licenses/gurobi.lic"), "operator@example.com", "postgres:16@sha256:" + "a" * 64)
         configure.configure(*args)
+        self.assertIn("HOSPITAL_WORKFLOWS_ENABLED=false", (out / ".env").read_text().splitlines())
         self.assertFalse(json.loads((out / "config/routes.json").read_text())["routes"][0]["enabled"])
         self.assertFalse(stat.S_IMODE((out / "secrets/capability_key").stat().st_mode) & 0o007)
         self.assertNotEqual((out / "secrets/capability_key").read_text(), (out / ".env").read_text())
         before = (out / ".env").read_bytes()
         with self.assertRaises(ValueError): configure.configure(*args)
         self.assertEqual(before, (out / ".env").read_bytes())
+
+    def test_hospital_workflows_opt_in(self):
+        out = self.root / "hospital"
+        configure.configure(out, "https://resource.openai.azure.com/openai/v1", ["deployment"],
+                            Path("/license"), "operator@example.com", "postgres@sha256:" + "a" * 64,
+                            hospital_workflows=True)
+        self.assertIn("HOSPITAL_WORKFLOWS_ENABLED=true", (out / ".env").read_text().splitlines())
 
     def test_actual_docker_postgres_repo_digest_is_accepted(self):
         configure.configure(self.root / "deployment", "https://resource.openai.azure.com/openai/v1", ["deployment"],
@@ -2801,6 +2809,26 @@ class AzureDeploymentTests(unittest.TestCase):
         path.write_text(json.dumps({"schema": "rost/foundry-routes/v1", "routes": [{"enabled": False}]}))
         startup.disabled_routes(path)
 
+    def test_hospital_smoke_checks_each_running_replica_against_expected_scope(self):
+        states = [{"Service": role, "ID": container} for role, container in
+                  [("api", "a"), ("worker", "b"), ("worker", "c"), ("web", "w")]]
+        def run(command):
+            self.assertEqual(command[:2], ["docker", "exec"])
+            self.assertEqual(command[3:5], ["node", "-e"])
+            self.assertIn("HOSPITAL_WORKFLOWS_ENABLED", command[5])
+            return flags[command[2]]
+        for enabled in (True, False):
+            flags = dict.fromkeys("abc", str(enabled).lower())
+            startup.check_hospital_services(run, states, enabled)
+            with self.assertRaises(ValueError):
+                startup.check_hospital_services(run, states, not enabled)
+            for target, role in [("a", "api"), ("c", "worker")]:
+                with self.subTest(enabled=enabled, target=target):
+                    flags[target] = str(not enabled).lower()
+                    with self.assertRaisesRegex(ValueError, role):
+                        startup.check_hospital_services(run, states, enabled)
+                    flags[target] = str(enabled).lower()
+
     def test_startup_smoke_compares_running_image_ids_not_tags(self):
         routes = self.root / "routes.json"
         routes.write_text(json.dumps({"schema": "rost/foundry-routes/v1", "routes": [{"enabled": False}]}))
@@ -2814,6 +2842,7 @@ class AzureDeploymentTests(unittest.TestCase):
         def docker(command, **_kwargs):
             if "ps" in command: body = "\n".join(json.dumps(row) for row in states)
             elif "logs" in command: body = "worker ready"
+            elif command[1] == "exec": body = "false"
             elif "exec" in command: body = "\n".join(json.dumps({"passed": True}) for _ in range(4))
             elif command[1] == "inspect": body = "running-" + roles[command[-1]]
             elif command[1:3] == ["image", "inspect"]:
