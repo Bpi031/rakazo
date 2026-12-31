@@ -229,9 +229,30 @@ OpenRouter to try another endpoint for that same exact model; it never enables
 a different model or an Azure/direct-provider API fallback. It forwards Responses history and streamed output
 items unchanged, including opaque reasoning items when returned. Azure's legacy
 65-second quota pacing must not be carried over without a measured need; existing
-finite body, output, concurrency, run and daily request caps still apply. Test a
+finite body, output, concurrency, run and daily request caps apply by default. Test a
 tool round trip and an actual read-only Codex/Rakazo turn before client solves.
 Do not recreate a machine-licensed computer just to switch inference routes.
+
+### Metering without local usage limits
+
+The inference service defaults to `ROST_INFERENCE_USAGE_MODE=enforced`.
+For an installation that should record usage without enforcing local quotas,
+set `ROST_INFERENCE_USAGE_MODE: meter_only` in **only** the inference service
+environment. Deploy the updated usage panel first. This is an operator setting,
+not a model, client or user preference. Invalid modes fail startup. Do not use
+it with guarded sessions, which require their qualified limits.
+
+This mode removes the gateway's per-run calls, daily Space calls, and daily
+per-user/model calls and output quotas. It omits the per-response token cap
+unless the client requested one. Provider limits, timeouts, transport size and
+concurrency bounds, authentication and roster approvals still apply. This
+can increase provider charges. No retry or model change is implied.
+
+The existing ledger still records requests and reported usage. The usage API
+returns zero for both limit fields in this mode (a configured quota must be
+positive). Unresolved requests retain a reservation for rollback, not an
+estimate of actual usage. Restore `enforced` on the same state volume to
+reinstate the configured limits, including usage accrued while metering.
 
 The 2026-10-18 staging route explicitly enables same-model endpoint failover
 after capturing an upstream 503 capacity rejection. Required parameter support

@@ -27,7 +27,7 @@ afterEach(async () => {
   vi.resetAllMocks();
   vi.unstubAllGlobals();
 });
-async function render(node: ReactNode) {
+async function render(node: ReactNode, limits = { calls: 1000, output_tokens: 8192000 }) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async () =>
@@ -41,7 +41,7 @@ async function render(node: ReactNode) {
             knownUsageCalls: 1,
             inputTokens: 200,
             outputTokens: 25,
-            limits: { calls: 1000, output_tokens: 8192000 },
+            limits,
           },
         ],
       }),
@@ -79,6 +79,23 @@ it("shows only provided models and saves an exact per-bot choice", async () => {
   expect(container.textContent).toContain("Active roster jobs are unchanged");
   expect(container.textContent).toContain("1 of 2 calls reported");
   expect(container.textContent).toContain("Provider fallback: Disabled");
+});
+it("shows metered usage without a false zero quota", async () => {
+  mocks.list.mockResolvedValue([{ id: "DeepSeek-V4.1-Flash", label: "Test model" }]);
+  mocks.bots.mockResolvedValue([]);
+  const page = await render(<ManagedModelsPanel />, { calls: 0, output_tokens: 0 });
+  expect(page.textContent).toContain("No local usage limits");
+  expect(page.textContent).toContain("1 of 2 calls reported");
+  expect(page.textContent).not.toContain("Limit reached");
+  expect(page.textContent).not.toContain("/ Limit");
+  expect(page.querySelector("tbody tr")?.children[1]?.textContent).toBe("2");
+});
+it("still shows an exhausted configured allowance", async () => {
+  mocks.list.mockResolvedValue([{ id: "DeepSeek-V4.1-Flash", label: "Test model" }]);
+  mocks.bots.mockResolvedValue([]);
+  const page = await render(<ManagedModelsPanel />, { calls: 2, output_tokens: 50000 });
+  expect(page.textContent).toContain("Limit reached");
+  expect(page.textContent).not.toContain("No local usage limits");
 });
 it("does not expose provider-key inputs in native memory", async () => {
   const container = await render(<ManagedMemoryPanel />);

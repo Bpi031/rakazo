@@ -2002,6 +2002,61 @@ class AzureDeploymentTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gateway.checked_request({"model": "deployment", "max_output_tokens": 2049}, self.scope)
 
+    def test_meter_only_preserves_history_beyond_all_four_admission_limits(self):
+        path = self.root / "usage.sqlite"
+        with self.assertRaises(ValueError):
+            gateway.Ledger(path, usage_mode="typo")
+        ledger = gateway.Ledger(path, usage_mode="meter_only")
+        with closing(ledger.connect()) as db:
+            db.executemany("INSERT INTO reservations(id,space,user,run,model,day,status,output_reserved) "
+                           "VALUES(?, 's','u','r','deployment',0,'unknown',32768)",
+                           [(str(i),) for i in range(1000)])
+        receipt = ledger.reserve(self.scope, now=1000)
+        self.assertTrue(ledger.settle(receipt, "transport_completed", {"input_tokens": 7, "output_tokens": 50000}))
+        row = ledger.view(self.scope, ["deployment"], now=1000)["models"][0]
+        self.assertEqual((row["calls"], row["knownUsageCalls"], row["outputTokens"]), (1001, 1, 50000))
+        self.assertEqual(row["limits"], {"calls": 0, "output_tokens": 0})
+        restored = gateway.Ledger(path)
+        with self.assertRaises(gateway.InferenceQuotaDenied):
+            restored.reserve(self.scope, now=1000)
+        self.assertEqual(restored.view(self.scope, ["deployment"], now=1000)["models"][0]["calls"], 1001)
+
+    def test_meter_only_does_not_inject_response_limits_or_bypass_scope(self):
+        ledger = gateway.Ledger(self.root / "usage.sqlite", run_limit=1, daily_limit=1,
+                                model_limits={"deployment": {"calls": 1, "output_tokens": 1}},
+                                usage_mode="meter_only")
+        with self.assertRaisesRegex(ValueError, "guarded routes"):
+            gateway.handler({}, self.key, ledger, guarded_contracts=(object(),))
+        for chat in (False, True):
+            for requested in (None, 65536):
+                scope = {**self.scope, "nativeLane": "helper"}
+                handler = self.request_handler(ledger, scope)
+                row = self.chat_route() if chat else self.requesty_route()
+                row.update(model="deployment", enabled=True, max_output_tokens=32768,
+                           credential_file=str(self.root / "synthetic-key"))
+                handler.__class__ = gateway.handler({"deployment": row}, self.key, ledger)
+                body = {"model": "deployment", "input": "test"}
+                if requested: body["max_output_tokens"] = requested
+                raw = json.dumps(body).encode()
+                handler.rfile = io.BytesIO(raw)
+                handler.headers["Content-Length"] = str(len(raw))
+                upstream = Mock(side_effect=TimeoutError())
+                with patch.object(gateway.time, "time", lambda: 1000), patch.object(gateway, "MIN_INTERVAL", 0), \
+                        patch.object(gateway, "FAILURE_LOG", self.root / "log"), \
+                        patch.object(gateway.urllib.request, "build_opener", return_value=SimpleNamespace(open=upstream)):
+                    handler.do_POST()
+                upstream.assert_called_once()
+                sent = json.loads(upstream.call_args.args[0].data)
+                if requested is None:
+                    self.assertTrue({"max_tokens", "max_output_tokens"}.isdisjoint(sent))
+                else:
+                    self.assertEqual(sent["max_tokens" if chat else "max_output_tokens"], requested)
+        for value in (0, -1, False, None, "unlimited"):
+            with self.assertRaises(ValueError):
+                gateway.checked_request({"model": "deployment", "max_output_tokens": value}, self.scope, meter_only=True)
+        with self.assertRaisesRegex(ValueError, "scope mismatch"):
+            gateway.checked_request({"model": "other"}, self.scope, meter_only=True)
+
     def test_managed_route_output_budgets_validate_as_bounded_integers(self):
         document = json.loads((AZURE / "managed-models.requesty.example.json").read_text())
         neon, sol, flash = document["models"]

@@ -147,8 +147,8 @@ def requesty_chat_request(body, *, accepts_images):
         if tool.get('type') != 'function': raise ValueError('Chat adapter requires flat functions')
         tools.append({'type': 'function', 'function': {
             field: tool[field] for field in ('name', 'description', 'parameters', 'strict') if field in tool}})
-    result = {'model': body['model'], 'messages': messages, 'stream': False,
-              'max_tokens': body['max_output_tokens']}
+    result = {'model': body['model'], 'messages': messages, 'stream': False}
+    if 'max_output_tokens' in body: result['max_tokens'] = body['max_output_tokens']
     if tools: result['tools'] = tools
     for field in ('temperature', 'top_p', 'parallel_tool_calls'):
         if field in body: result[field] = body[field]

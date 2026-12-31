@@ -59,7 +59,7 @@ export function ManagedModelsPanel() {
       setBudgetError("");
     } catch {
       setBudget(null);
-      setBudgetError("Usage unavailable; existing limits remain enforced.");
+      setBudgetError("Usage unavailable.");
     } finally {
       setRefreshing(false);
     }
@@ -89,6 +89,9 @@ export function ManagedModelsPanel() {
     setSaved("");
     save.run({ botId, modelId });
   }
+  const usageOnly = budget?.models.every(
+    ({ limits }) => limits.calls === 0 && limits.output_tokens === 0,
+  );
   return (
     <section className="space-y-5 p-5 text-body">
       <h2 className="text-body-lg font-semibold">Available Models</h2>
@@ -149,7 +152,7 @@ export function ManagedModelsPanel() {
         </>
       )}
       <div className="flex items-center justify-between gap-3">
-        <h3 className="font-medium">Your Daily Model Allowance</h3>
+        <h3 className="font-medium">Daily Model Usage</h3>
         <button
           type="button"
           title="Refresh model usage"
@@ -170,8 +173,8 @@ export function ManagedModelsPanel() {
               <thead>
                 <tr>
                   <th className="py-2 pr-3">Model</th>
-                  <th className="pr-3">Calls / Limit</th>
-                  <th className="pr-3">Output Reserved / Limit</th>
+                  <th className="pr-3">{usageOnly ? "Calls" : "Calls / Limit"}</th>
+                  {!usageOnly && <th className="pr-3">Output Reserved / Limit</th>}
                   <th>Reported Input / Output</th>
                 </tr>
               </thead>
@@ -182,18 +185,23 @@ export function ManagedModelsPanel() {
                     <tr key={row.model} className="border-t border-border">
                       <td className="py-3 pr-3">
                         {models.find((model) => model.id === row.model)?.label}
-                        {(row.calls >= row.limits.calls ||
-                          row.outputReserved >= row.limits.output_tokens) && (
-                          <span className="block text-red-700">Limit reached</span>
+                        {((row.limits.calls > 0 && row.calls >= row.limits.calls) ||
+                          (row.limits.output_tokens > 0 &&
+                            row.outputReserved >= row.limits.output_tokens)) && (
+                          <span className="block text-destructive">Limit reached</span>
                         )}
                       </td>
                       <td className="pr-3">
-                        {row.calls.toLocaleString()} / {row.limits.calls.toLocaleString()}
+                        {row.calls.toLocaleString()}
+                        {row.limits.calls > 0 && ` / ${row.limits.calls.toLocaleString()}`}
                       </td>
-                      <td className="pr-3">
-                        {row.outputReserved.toLocaleString()} /{" "}
-                        {row.limits.output_tokens.toLocaleString()}
-                      </td>
+                      {!usageOnly && (
+                        <td className="pr-3">
+                          {row.outputReserved.toLocaleString()}
+                          {row.limits.output_tokens > 0 &&
+                            ` / ${row.limits.output_tokens.toLocaleString()}`}
+                        </td>
+                      )}
                       <td>
                         {row.inputTokens?.toLocaleString() ?? "Unavailable"} /{" "}
                         {row.outputTokens?.toLocaleString() ?? "Unavailable"}
@@ -207,6 +215,7 @@ export function ManagedModelsPanel() {
             </table>
           </div>
           <p className="text-label text-muted-foreground">
+            {usageOnly && "No local usage limits. "}
             Resets {new Date(budget.resetsAt * 1000).toLocaleString()} <span>(UTC day)</span>
           </p>
         </>

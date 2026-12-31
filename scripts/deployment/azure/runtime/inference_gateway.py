@@ -301,7 +301,7 @@ def capability(token, key, now=None, purpose=None):
     return value
 
 
-def native_tools(body, scope):
+def native_tools(body, scope, *, meter_only=False):
     """Only host-dispatched tools; native builtins cannot bypass workspace gates."""
     if 'nativeLane' not in scope: return body, None
     allowed = {'update_plan', 'request_user_input'}
@@ -322,7 +322,8 @@ def native_tools(body, scope):
         if name in allowed or scope['nativeLane'] == 'execute' and name.startswith('rakazo__'):
             tools.append(tool)
     result={**body, 'tools': tools}
-    if scope['nativeLane']=='helper':result['max_output_tokens']=min(result.get('max_output_tokens',1024),1024)
+    if scope['nativeLane']=='helper' and not meter_only:
+        result['max_output_tokens']=min(result.get('max_output_tokens',1024),1024)
     return result, {t['name'] for t in tools}
 
 
@@ -566,7 +567,7 @@ def requesty_chat_response(document, *, upstream_model=''):
     return convert_chat_response(document, upstream_model=upstream_model)
 
 
-def checked_request(body, scope, *, output_cap=None):
+def checked_request(body, scope, *, output_cap=None, meter_only=False):
     if not isinstance(body, dict) or body.get("model") != scope["model"]: raise ValueError("model scope mismatch")
     if "effort" in scope and (not isinstance(body.get("reasoning"), dict)
                               or body["reasoning"].get("effort") != scope["effort"]):
@@ -589,9 +590,15 @@ def checked_request(body, scope, *, output_cap=None):
                 raise ValueError('inline provider configuration is not enabled')
     elif history is not None and not isinstance(history, str):
         raise ValueError('invalid Responses history')
+    # With no operator cap, let the provider choose unless the client explicitly
+    # requested a positive token count. Never turn an omitted limit into null.
     limit = MAX_OUTPUT if output_cap is None else output_cap
-    maximum = body.get("max_output_tokens", limit)
-    if type(maximum) is not int or not 1 <= maximum <= limit: raise ValueError("output allowance exceeds cap")
+    if "max_output_tokens" in body:
+        maximum = body["max_output_tokens"]
+        if type(maximum) is not int or maximum < 1 or (not meter_only and maximum > limit):
+            raise ValueError("output allowance exceeds cap")
+    elif not meter_only:
+        body = {**body, "max_output_tokens": limit}
     def tool(row, depth=0):
         if depth > 2: raise ValueError("nested tool namespaces exceed cap")
         if not isinstance(row, dict) or row.get("type") not in ("function", "custom", "namespace"):
@@ -602,7 +609,7 @@ def checked_request(body, scope, *, output_cap=None):
             for child in row["tools"]: tool(child, depth + 1)
     if not isinstance(body.get("tools", []), list) or len(body.get("tools", [])) > 256: raise ValueError("invalid tools")
     for row in body.get("tools", []): tool(row)
-    return {**body, "max_output_tokens": maximum, "store": False, "background": False}
+    return {**body, "store": False, "background": False}
 
 
 def upstream_request(body, row):
@@ -625,9 +632,9 @@ def upstream_request(body, row):
     return result
 
 
-def scoped_upstream_request(body, scope, row, *, contract=None):
-    result = upstream_request(checked_request(body, scope, output_cap=(
-        contract.output_tokens if contract else row.get("max_output_tokens"))), row)
+def scoped_upstream_request(body, scope, row, *, contract=None, meter_only=False):
+    cap = contract.output_tokens if contract else row.get("max_output_tokens")
+    result = upstream_request(checked_request(body, scope, output_cap=cap, meter_only=meter_only), row)
     if "effort" in scope and result.get("reasoning", {}).get("effort") != scope["effort"]:
         raise ValueError("route cannot preserve signed reasoning effort")
     if contract:
@@ -887,6 +894,9 @@ def response_error_details(reason):
 
 def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_guarded, guarded_contracts=(),
             timing_samples=None, offline_qualification=False):
+    meter_only = ledger is not None and ledger.meter_only
+    if meter_only and guarded_contracts:
+        raise ValueError("guarded routes require their qualified output and budget settings")
     # A private, explicitly bound contract is the only way to expose a guarded session alias.
     if offline_qualification and (len(routes) != 1 or len(guarded_contracts) != 1
                                   or guarded_transport is open_guarded):
@@ -1023,12 +1033,12 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                 request_reason = "request_json"
                 document = json.loads(raw)
                 request_reason = "request_scope"
-                body = scoped_upstream_request(document, scope, row, contract=contract)
+                body = scoped_upstream_request(document, scope, row, contract=contract, meter_only=meter_only)
                 capture_history_shape(body)
                 request_reason = "reasoning_history"
                 body = restore_reasoning(body, scope, row, key, continuations)
                 request_reason = "native_tools"
-                body, native_allowed = native_tools(body, scope)
+                body, native_allowed = native_tools(body, scope, meter_only=meter_only)
                 if guarded and (native_allowed is None or body.get('stream') is not True
                         or type(body.get('parallel_tool_calls', True)) is not bool):
                     raise ValueError('guarded Responses requires a managed native stream')
@@ -1061,7 +1071,10 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                     receipt = ledger.reserve({**scope, "model": row["model"]}, output_tokens=body["max_output_tokens"],
                                              guarded_session_model=contract.session_model)
                 else:
-                    receipt = ledger.reserve(scope, output_tokens=body["max_output_tokens"])
+                    # Keep the legacy hold for ambiguous outcomes if enforcement
+                    # resumes. It is not a wire limit; known usage settles as usual.
+                    hold = row.get("max_output_tokens", MAX_OUTPUT) if meter_only else body["max_output_tokens"]
+                    receipt = ledger.reserve(scope, output_tokens=hold)
                 self.inference_request_id = receipt
                 phase = "dispatch"
                 route_id = hashlib.sha256(json.dumps([row["base_url"], row["credential_file"], row["model"]]).encode()).hexdigest()
@@ -1406,7 +1419,8 @@ def main():
                                        default_output=MAX_OUTPUT)
     key = Path("/run/secrets/capability_key").read_text().strip()
     if len(key.encode()) < 32: raise ValueError("short signing key")
-    ledger = Ledger("/state/inference.sqlite3", model_limits=budgets)
+    ledger = Ledger("/state/inference.sqlite3", model_limits=budgets,
+                    usage_mode=os.environ.get("ROST_INFERENCE_USAGE_MODE", "enforced"))
     continuations = Continuations("/state/continuations.sqlite3")
     contracts = activation.contracts if activation is not None else ()
     metrics = None

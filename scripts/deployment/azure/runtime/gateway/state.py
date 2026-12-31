@@ -111,7 +111,10 @@ class Ledger:
             THEN output_tokens
         WHEN status IN ('pacing_denied_not_sent','dispatch_rejected_not_sent') THEN 0
         ELSE output_reserved END"""
-    def __init__(self, path, run_limit=128, daily_limit=1000, model_limits=None):
+    def __init__(self, path, run_limit=128, daily_limit=1000, model_limits=None, *, usage_mode="enforced"):
+        if usage_mode not in ("enforced", "meter_only"):
+            raise ValueError("invalid inference usage mode")
+        self.meter_only = usage_mode == "meter_only"
         self.path = str(path); self.run_limit = run_limit; self.daily_limit = daily_limit
         self.model_limits = model_limits or {}
         for model, limits in self.model_limits.items():
@@ -132,24 +135,29 @@ class Ledger:
     def connect(self):
         return sqlite3.connect(self.path, timeout=5, isolation_level=None)
     def limits(self, model):
+        # The existing usage API accepts nonnegative integers. Configured limits
+        # must be positive, so a pair of zeroes uniquely identifies metering only.
+        if self.meter_only: return {"calls": 0, "output_tokens": 0}
         return self.model_limits.get(model, {"calls": 1000, "output_tokens": 8_192_000})
+    def _check_limits(self, db, scope, day, output_tokens):
+        run = db.execute("SELECT count(*) FROM reservations WHERE space=? AND user=? AND run=?",
+                         (scope["space"], scope["user"], scope["run"])).fetchone()[0]
+        if run >= self.run_limit: raise InferenceQuotaDenied("run_calls", run, self.run_limit)
+        daily = db.execute("SELECT count(*) FROM reservations WHERE space=? AND day=?", (scope["space"], day)).fetchone()[0]
+        if daily >= self.daily_limit: raise InferenceQuotaDenied("space_daily_calls", daily, self.daily_limit)
+        used = db.execute(f"SELECT count(*),coalesce(sum({self.OUTPUT_CHARGE}),0) FROM reservations WHERE space=? AND user=? AND model=? AND day=?",
+                          (scope["space"], scope["user"], scope["model"], day)).fetchone()
+        limits = self.limits(scope["model"])
+        if used[0] >= limits["calls"]:
+            raise InferenceQuotaDenied("model_daily_calls", used[0], limits["calls"])
+        if used[1] + output_tokens > limits["output_tokens"]:
+            raise InferenceQuotaDenied("model_daily_output", used[1], limits["output_tokens"], output_tokens)
     def reserve(self, scope, now=None, output_tokens=MAX_OUTPUT, *, guarded_session_model=None):
         if type(output_tokens) is not int or not 1 <= output_tokens <= MAX_ROUTE_OUTPUT: raise ValueError("invalid reservation")
         day = int(time.time() if now is None else now) // 86400
         with closing(self.connect()) as db:
             db.execute("BEGIN IMMEDIATE")
-            run = db.execute("SELECT count(*) FROM reservations WHERE space=? AND user=? AND run=?",
-                             (scope["space"], scope["user"], scope["run"])).fetchone()[0]
-            daily = db.execute("SELECT count(*) FROM reservations WHERE space=? AND day=?", (scope["space"], day)).fetchone()[0]
-            if run >= self.run_limit: raise InferenceQuotaDenied("run_calls", run, self.run_limit)
-            if daily >= self.daily_limit: raise InferenceQuotaDenied("space_daily_calls", daily, self.daily_limit)
-            used = db.execute(f"SELECT count(*),coalesce(sum({self.OUTPUT_CHARGE}),0) FROM reservations WHERE space=? AND user=? AND model=? AND day=?",
-                              (scope["space"], scope["user"], scope["model"], day)).fetchone()
-            limits = self.limits(scope["model"])
-            if used[0] >= limits["calls"]:
-                raise InferenceQuotaDenied("model_daily_calls", used[0], limits["calls"])
-            if used[1] + output_tokens > limits["output_tokens"]:
-                raise InferenceQuotaDenied("model_daily_output", used[1], limits["output_tokens"], output_tokens)
+            if not self.meter_only: self._check_limits(db, scope, day, output_tokens)
             receipt = str(uuid.uuid4())
             db.execute("INSERT INTO reservations(id,space,user,run,day,status,model,output_reserved) VALUES(?,?,?,?,?,?,?,?)",
                        (receipt, scope["space"], scope["user"], scope["run"], day, "unknown", scope["model"], output_tokens))
