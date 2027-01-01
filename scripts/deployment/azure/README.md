@@ -254,6 +254,33 @@ positive). Unresolved requests retain a reservation for rollback, not an
 estimate of actual usage. Restore `enforced` on the same state volume to
 reinstate the configured limits, including usage accrued while metering.
 
+### Resource-aware gateway buffers
+
+Set `ROST_INFERENCE_RESOURCE_MODE: adaptive` on the inference service only.
+This is independent of usage metering. The default `fixed` profile retains
+the previous settings. Adaptive mode requires Linux cgroup v2 with a finite
+memory maximum or high watermark. Do not enable it for guarded routes, which
+must run with their qualified settings.
+
+Adaptive mode replaces fixed message, image transport, reply, replay, route
+and tool count limits with memory-based admission. It uses the smaller finite
+cgroup bound, reserves a quarter for overhead, and budgets 16 working bytes
+per payload byte. For example, a 512 MiB container can buffer at most 24 MiB
+in one document. Concurrent requests, dense JSON, replay, reply growth and
+live memory pressure reduce the available space. An oversized document can
+return 413; temporary capacity pressure can return 503. Never automatically
+repeat a tool action after either response.
+
+Continuation storage reserves 10% free space plus journal headroom. One bot
+can use up to 1% of the filesystem and all bots together up to 5%. Records
+are never evicted automatically. Keep the same state volume and signing key.
+Before reducing memory or rolling back, check that all existing records and
+histories fit the target profile; an older binary may reject larger records.
+Timeouts, connection and concurrency controls, signed capability checks,
+permitted tools and provider-specific limits still apply.
+
+### Endpoint behavior
+
 The 2026-10-18 staging route explicitly enables same-model endpoint failover
 after capturing an upstream 503 capacity rejection. Required parameter support
 is still enforced; unsupported flags are not silently dropped. The relay

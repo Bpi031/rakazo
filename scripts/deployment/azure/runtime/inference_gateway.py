@@ -25,6 +25,7 @@ import uuid
 # Direct-file callers use Python isolated mode, which does not add this directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
+    from gateway import resources
     from gateway.activation import configured_activation
     from gateway.errors import InferenceImageError, InferenceResponseError
     from gateway.images import inline_image
@@ -42,7 +43,7 @@ try:
 finally:
     sys.path.pop(0)
 
-MAX_BODY = bounded_setting("ROST_INFERENCE_MAX_BODY_BYTES", 1024 * 1024, 64 * 1024, 2 * 1024 * 1024)
+MAX_BODY = resources.buffer_bytes(bounded_setting("ROST_INFERENCE_MAX_BODY_BYTES", 1024 * 1024, 64 * 1024, 2 * 1024 * 1024))
 MIN_INTERVAL = bounded_setting("ROST_INFERENCE_MIN_INTERVAL_SECONDS", 0, 0, 120)
 UPSTREAM_TIMEOUT = bounded_setting("ROST_INFERENCE_UPSTREAM_TIMEOUT_SECONDS", 300, 5, 300)
 GUARDED_LIMITS = Limits(
@@ -51,9 +52,9 @@ GUARDED_LIMITS = Limits(
     bounded_setting("ROST_INFERENCE_GUARDED_IDLE_SECONDS", UPSTREAM_TIMEOUT, 1, 300),
     bounded_setting("ROST_INFERENCE_GUARDED_DRAIN_SECONDS", 10, 1, 60),
 )
-BUFFERED_REPLY_LIMIT = 1024**2
-STREAM_REPLY_LIMIT = 16 * 1024**2
-FRAMED_REPLY_LIMIT = 8 * 1024**2
+BUFFERED_REPLY_LIMIT = resources.buffer_bytes(1024**2)
+STREAM_REPLY_LIMIT = resources.buffer_bytes(16 * 1024**2)
+FRAMED_REPLY_LIMIT = resources.buffer_bytes(8 * 1024**2)
 ERROR_DIAGNOSTICS = bounded_setting("ROST_INFERENCE_ERROR_DIAGNOSTICS", 0, 0, 1)
 TIMING_DIAGNOSTICS = bounded_setting("ROST_INFERENCE_TIMING_DIAGNOSTICS", 0, 0, 1)
 ERROR_LOG = Path("/state/inference-errors-private.jsonl")
@@ -64,10 +65,10 @@ REASONING_REFERENCE_PREFIX = 'rost-requesty-reasoning-ref-v2.'
 GUARDED_REFERENCE_PREFIX = 'rost-guarded-responses-ref-v1.'
 INLINE_REPLAY_BYTES = 65536
 INLINE_TOKEN_CHARS = 90000
-CONTINUATION_HISTORY_BYTES = 8 * 1024**2
+CONTINUATION_HISTORY_BYTES = resources.buffer_bytes(8 * 1024**2)
 # Bound the whole JSON document, including base64. Ordinary context limits still
 # apply to everything except validated inline media on a qualified route.
-SESSION_WIRE_BYTES = 32 * 1024**2
+SESSION_WIRE_BYTES = resources.buffer_bytes(32 * 1024**2)
 OVERLOAD_DRAIN_SECONDS = 0.5
 
 
@@ -397,7 +398,7 @@ def wrap_reasoning(document, scope, row, key, continuations=None):
     return {**document, 'output': output}
 
 
-def restore_reasoning(body, scope, row, key, continuations=None):
+def restore_reasoning(body, scope, row, key, continuations=None, *, lease=None):
     guarded = row.get('guarded_responses', False)
     history = body.get('input')
     if not isinstance(history, list): return body
@@ -429,6 +430,9 @@ def restore_reasoning(body, scope, row, key, continuations=None):
             if continuations is None:
                 raise InferenceResponseError('continuation_unavailable')
             payload = continuations.get(record_id)
+            if lease is not None:
+                lease.take(len(payload) * resources.COPIES)
+                lease.document(payload)
             resolved_bytes += len(payload)
             if resolved_bytes > CONTINUATION_HISTORY_BYTES:
                 raise InferenceResponseError('continuation_history_limit', size=resolved_bytes,
@@ -600,14 +604,14 @@ def checked_request(body, scope, *, output_cap=None, meter_only=False):
     elif not meter_only:
         body = {**body, "max_output_tokens": limit}
     def tool(row, depth=0):
-        if depth > 2: raise ValueError("nested tool namespaces exceed cap")
+        if not resources.ADAPTIVE and depth > 2: raise ValueError("nested tool namespaces exceed cap")
         if not isinstance(row, dict) or row.get("type") not in ("function", "custom", "namespace"):
             raise ValueError("provider-hosted tools are disabled")
         if row["type"] == "namespace":
             if not isinstance(row.get("tools"), list): raise ValueError("invalid namespace")
-            if len(row["tools"]) > 256: raise ValueError("namespace tool cap")
+            if resources.too_many(len(row["tools"])): raise ValueError("namespace tool cap")
             for child in row["tools"]: tool(child, depth + 1)
-    if not isinstance(body.get("tools", []), list) or len(body.get("tools", [])) > 256: raise ValueError("invalid tools")
+    if not isinstance(body.get("tools", []), list) or resources.too_many(len(body.get("tools", []))): raise ValueError("invalid tools")
     for row in body.get("tools", []): tool(row)
     return {**body, "store": False, "background": False}
 
@@ -685,7 +689,7 @@ def completed_response_stream(document):
     if (not isinstance(document, dict) or document.get("object") != "response"
             or document.get("status") != "completed" or has_completion_blocker(document)
             or not isinstance(document.get("id"), str) or not document["id"]
-            or not isinstance(document.get("output"), list) or len(document["output"]) > 256):
+            or not isinstance(document.get("output"), list) or resources.too_many(len(document["output"]))):
         raise ValueError("incomplete buffered response")
     items = []; ids = set(); calls = set(); nonce = uuid.uuid4().hex
     for index, original in enumerate(document["output"]):
@@ -895,7 +899,7 @@ def response_error_details(reason):
 def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_guarded, guarded_contracts=(),
             timing_samples=None, offline_qualification=False):
     meter_only = ledger is not None and ledger.meter_only
-    if meter_only and guarded_contracts:
+    if (meter_only or resources.ADAPTIVE) and guarded_contracts:
         raise ValueError("guarded routes require their qualified output and budget settings")
     # A private, explicitly bound contract is the only way to expose a guarded session alias.
     if offline_qualification and (len(routes) != 1 or len(guarded_contracts) != 1
@@ -997,12 +1001,15 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
             guarded = dispatched = False
             timing = None
             self.inference_request_id = None
+            lease = resources.Lease()
+            unread = False
             request_reason = "request_encoding"
             try:
                 self.connection.settimeout(15)
                 if self.headers.get("Transfer-Encoding") or self.headers.get("Content-Encoding"): raise ValueError("unqualified encoding")
                 request_reason = "request_length"
                 size = int(self.headers.get("Content-Length", "0"))
+                unread = True
                 if size > SESSION_WIRE_BYTES: raise InferenceContextBytes(size, SESSION_WIRE_BYTES)
                 if size <= 0: raise ValueError("invalid request body length")
                 request_reason = "capability_rejected"
@@ -1028,15 +1035,18 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                 if size > MAX_BODY and not media_enabled:
                     raise InferenceContextBytes(size)
                 request_reason = "request_truncated"
+                lease.take(size * resources.COPIES)
+                unread = False
                 raw = self.rfile.read(size)
                 if len(raw) != size: raise ValueError("incomplete body")
                 request_reason = "request_json"
+                lease.document(raw)
                 document = json.loads(raw)
                 request_reason = "request_scope"
                 body = scoped_upstream_request(document, scope, row, contract=contract, meter_only=meter_only)
                 capture_history_shape(body)
                 request_reason = "reasoning_history"
-                body = restore_reasoning(body, scope, row, key, continuations)
+                body = restore_reasoning(body, scope, row, key, continuations, lease=lease)
                 request_reason = "native_tools"
                 body, native_allowed = native_tools(body, scope, meter_only=meter_only)
                 if guarded and (native_allowed is None or body.get('stream') is not True
@@ -1061,6 +1071,7 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                     raise InferenceContextBytes(size - media_bytes)
                 request_reason = "request_serialization"
                 upstream_bytes = json.dumps(request_body, allow_nan=False).encode()
+                lease.take(max(0, len(upstream_bytes) - size) * 2)
                 if len(upstream_bytes) > SESSION_WIRE_BYTES:
                     raise InferenceContextBytes(len(upstream_bytes), SESSION_WIRE_BYTES)
                 if chat and len(upstream_bytes) - media_bytes > CONTINUATION_HISTORY_BYTES:
@@ -1126,6 +1137,8 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                     if time.monotonic() >= deadline: raise TimeoutError("upstream allowance exhausted")
                     if length is not None and length > limit:
                         raise InferenceResponseError('response_body_limit', size=length, limit=limit)
+                    if length is not None:
+                        lease.grow_reply(length)
                     if guarded:
                         content_type = response.headers.get('Content-Type', '').partition(';')[0].strip().lower()
                         if content_type != 'text/event-stream' or response.headers.get('Content-Encoding', 'identity').lower() != 'identity':
@@ -1203,12 +1216,15 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                             total += len(chunk)
                             if total > limit:
                                 raise InferenceResponseError('response_body_limit', size=total, limit=limit)
+                            lease.grow_reply(total)
                             chunks.append(chunk)
                         if length is not None and total != length: raise IncompleteRead(b'')
                         phase = "response_check"
                         activity.advance(receipt, "checking_reply")
                         try:
-                            document = strict_object(b"".join(chunks).decode('utf-8-sig'))
+                            raw_reply = b"".join(chunks)
+                            lease.document(raw_reply)
+                            document = strict_object(raw_reply.decode('utf-8-sig'))
                         except (ValueError, RecursionError) as exc:
                             raise InferenceResponseError('response_json') from exc
                         if chat or document.get('object') == 'response' and document.get('status') == 'failed':
@@ -1270,6 +1286,7 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                             total += len(chunk)
                             if total > limit:
                                 raise InferenceResponseError('response_body_limit', size=total, limit=limit)
+                            lease.grow_reply(total)
                             capture.extend(chunk)
                             phase = "publish"
                             if total == len(chunk): activity.advance(receipt, "streaming", publication="possible")
@@ -1288,8 +1305,15 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                             if code: terminal_error = ("upstream", phase, code)
                         else:
                             terminal_error = ("protocol", "response_check", "INFERENCE_TERMINAL_MISSING_OR_INVALID")
+            except resources.CapacityError:
+                outcome = "outcome_unknown" if dispatched else "rejected"
+                terminal_error = ("gateway", phase, "INFERENCE_UNAVAILABLE")
+                if unread: discard_busy_upload(self)
+                if not sent:
+                    self.error(503, public_error=("INFERENCE_UNAVAILABLE", "Gateway capacity is temporarily unavailable."))
             except InferenceContextBytes as exc:
-                capture_request_failure(exc, phase, receipt, started)
+                capture_request_failure(exc, phase, receipt, started, run_id=scope.get("run"))
+                if unread and resources.ADAPTIVE: discard_busy_upload(self)
                 self.error(413)
             except InferenceImageError as exc:
                 capture_request_failure(exc, phase, receipt, started, run_id=scope.get("run"))
@@ -1407,6 +1431,7 @@ def handler(routes, key, ledger, continuations=None, *, guarded_transport=open_g
                         if timing is not None:
                             timing_samples.record(timing.done(outcome, terminal_error[1] if terminal_error else None))
                     finally:
+                        lease.close()
                         slots.release(); self.close_connection = True
     return Handler
 

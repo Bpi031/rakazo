@@ -11,13 +11,14 @@ import stat
 import time
 import uuid
 
+from . import resources
 from .errors import InferenceResponseError
 from .rollback import initialize as initialize_guarded_admissions, record as record_guarded_admission
 from .routes import MAX_ROUTE_OUTPUT
 from .settings import MAX_OUTPUT
 
 
-CONTINUATION_RECORD_BYTES = 4 * 1024**2
+CONTINUATION_RECORD_BYTES = resources.buffer_bytes(4 * 1024**2)
 CONTINUATION_BOT_BYTES = 128 * 1024**2
 CONTINUATION_STORE_BYTES = 512 * 1024**2
 
@@ -75,9 +76,11 @@ class Continuations:
         try:
             with closing(self.connect()) as db:
                 db.execute("BEGIN IMMEDIATE")
+                bot_limit, store_limit = resources.disk_allowances(
+                    self.path, size, CONTINUATION_BOT_BYTES, CONTINUATION_STORE_BYTES)
                 for query, params, limit in (
-                    ("SELECT coalesce(sum(size),0) FROM continuations WHERE bot=?", (bot,), CONTINUATION_BOT_BYTES),
-                    ("SELECT coalesce(sum(size),0) FROM continuations", (), CONTINUATION_STORE_BYTES),
+                    ("SELECT coalesce(sum(size),0) FROM continuations WHERE bot=?", (bot,), bot_limit),
+                    ("SELECT coalesce(sum(size),0) FROM continuations", (), store_limit),
                 ):
                     occupied = db.execute(query, params).fetchone()[0]
                     if occupied + size > limit:

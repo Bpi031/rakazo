@@ -3,6 +3,7 @@
 import json
 import uuid
 
+from . import resources
 from .errors import InferenceImageError, InferenceResponseError
 from .images import inline_image
 from .responses import strict_object
@@ -225,7 +226,7 @@ def requesty_chat_response(document, *, upstream_model=''):
         raise InferenceResponseError('chat_message')
     calls = message.get('tool_calls')
     if calls is None: calls = []
-    if not isinstance(calls, list) or len(calls) > 256 or bool(calls) != (finish == 'tool_calls'):
+    if not isinstance(calls, list) or resources.too_many(len(calls)) or bool(calls) != (finish == 'tool_calls'):
         raise InferenceResponseError('chat_tool_batch')
     output = [{'type': 'reasoning', 'id': 'rost_chat_history_' + uuid.uuid4().hex,
                'summary': [], 'status': 'completed', 'chat_message': message}]

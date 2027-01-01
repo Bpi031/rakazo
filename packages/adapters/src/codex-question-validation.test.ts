@@ -1517,6 +1517,17 @@ describe("model reply failures", () => {
     expect(f.events.at(-1)).toEqual({ type: "done" });
   });
 
+  it("classifies an HTTP 413 even when the gateway response body was lost", async () => {
+    const f = scenario([], null, {
+      message: "Request Entity Too Large",
+      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 413 } },
+      additionalDetails: null,
+    });
+    await expect(f.run()).rejects.toThrow(/^ROST_MODEL_CONTEXT_LIMIT:/);
+    expect(f.sent.filter((event) => event.method === "turn/start")).toHaveLength(1);
+    expect(f.finished).toEqual([expect.objectContaining({ completed: false })]);
+  });
+
   it.each([
     ["The model reached its output limit before completing its reply.", "ROST_MODEL_OUTPUT_LIMIT"],
     ["The model service did not deliver a complete reply.", "ROST_MODEL_RESPONSE_FILTERED"],

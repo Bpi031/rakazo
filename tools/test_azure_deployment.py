@@ -2403,6 +2403,87 @@ class AzureDeploymentTests(unittest.TestCase):
             gateway.capture_request_failure(TimeoutError(), "provider_wait", None, gateway.time.monotonic())
         self.assertEqual(untouched.read_text(), "private existing data")
 
+    def adaptive(self):
+        r = gateway.resources
+        patchers = [patch.object(r, 'ADAPTIVE', True), patch.object(r, 'POOL', 192 * r.MIB),
+                    patch.object(r, 'memory_bounds', return_value=(256 * r.MIB, 40 * r.MIB))]
+        for p in patchers:
+            p.start()
+            self.addCleanup(p.stop)
+        return r
+
+    def test_adaptive_context_and_large_buffered_reply(self):
+        r = self.adaptive()
+        ledger = gateway.Ledger(self.root / 'adaptive.sqlite', usage_mode='meter_only')
+        h = self.request_handler(ledger, {**self.scope, 'nativeLane': 'helper'})
+        raw = b'{"model":"deployment","input":""}'
+        raw = raw[:-2] + b'a' * (1209571 - len(raw)) + raw[-2:]
+        h.headers["Content-Length"] = str(len(raw))
+        h.rfile = io.BytesIO(raw)
+        doc = self.buffered_document()
+        doc['output'] = [doc['output'][1]]
+        doc['output'][0]['content'][0]['text'] = 'r' * (r.MIB + 1)
+        response = io.BytesIO(json.dumps(doc).encode())
+        response.headers = {}
+        upstream = Mock(return_value=response)
+        with patch.object(gateway, 'MAX_BODY', r.buffer_bytes(0)), patch.object(gateway, 'BUFFERED_REPLY_LIMIT', r.buffer_bytes(0)), \
+                patch.object(gateway.time, 'time', lambda: 1000), \
+                patch.object(gateway.urllib.request, 'build_opener', return_value=SimpleNamespace(open=upstream)):
+            h.do_POST()
+        upstream.assert_called_once()
+        self.assertEqual(h.statuses, [200])
+        self.assertIn(b'response.completed', h.wfile.getvalue())
+        self.assertEqual(r._reserved, 0)
+
+    def test_adaptive_rejects_pressure_before_dispatch_and_recovers(self):
+        r = self.adaptive()
+        ledger = gateway.Ledger(self.root / 'pressure.sqlite', usage_mode='meter_only')
+        h = self.request_handler(ledger, self.scope)
+        h.connection = Mock()
+        headers = HTTPMessage()
+        for key, value in h.headers.items(): headers[key] = value
+        h.headers = headers
+        other = r.Lease()
+        try:
+            other.take(r.POOL // 2)
+            other.take(r.POOL // 2 - 1)
+            with patch.object(gateway.time, 'time', lambda: 1000), patch.object(gateway.urllib.request, 'build_opener') as upstream:
+                h.do_POST()
+            self.assertEqual(h.statuses, [503])
+            upstream.assert_not_called()
+            self.assertEqual(r._reserved, r.POOL - 1)
+        finally:
+            other.close()
+        lease = r.Lease()
+        lease.take(4096)
+        lease.grow_reply(4096)
+        with patch.object(r, 'memory_bounds', return_value=(256*r.MIB, 250*r.MIB)):
+            with self.assertRaises(r.CapacityError): lease.grow_reply(2*r.MIB)
+        lease.close()
+        self.assertEqual(r._reserved, 0)
+
+    def test_adaptive_storage_preserves_old_record_on_disk_pressure(self):
+        r = self.adaptive()
+        store = gateway.Continuations(self.root / 'state.db')
+        owner = ['space','user','bot']
+        record = store.put(owner, b'prior')
+        fs = SimpleNamespace(f_blocks=1000, f_bavail=99, f_frsize=r.MIB)
+        with patch.object(r.os, 'statvfs', return_value=fs):
+            with self.assertRaises(r.CapacityError): store.put(owner, b'new')
+        self.assertEqual(store.get(record), b'prior')
+
+    def test_adaptive_cgroup_requires_finite_memory_and_respects_high(self):
+        r = gateway.resources
+        with patch.object(r, 'CGROUP', self.root):
+            with self.assertRaises(r.CapacityError): r.memory_bounds()
+            (self.root / 'memory.max').write_text('max')
+            (self.root / 'memory.high').write_text('max')
+            (self.root / 'memory.current').write_text('1024')
+            with self.assertRaises(r.CapacityError): r.memory_bounds()
+            (self.root / 'memory.max').write_text('4096')
+            (self.root / 'memory.high').write_text('2048')
+            self.assertEqual(r.memory_bounds(), (2048, 1024))
+
     def test_excess_context_is_rejected_before_reading_or_dispatch_and_explains_failure(self):
         ledger = gateway.Ledger(self.root / "context-limit.sqlite")
         handler = self.request_handler(ledger, self.scope)

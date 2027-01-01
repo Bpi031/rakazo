@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
+from . import resources
+
 
 EFFORTS = frozenset(("minimal", "low", "medium", "high", "xhigh", "max", "ultra"))
 MAX_ROUTE_OUTPUT = 32_768
@@ -14,7 +16,8 @@ def load_routes(path):
     document = json.loads(Path(path).read_text())
     if (not isinstance(document, dict) or set(document) != {"schema", "routes"}
             or document["schema"] not in ("rost/foundry-routes/v1", "rost/inference-routes/v2")
-            or not isinstance(document["routes"], list) or not 1 <= len(document["routes"]) <= 4):
+            or not isinstance(document["routes"], list) or not document["routes"]
+            or resources.too_many(len(document["routes"]), 4)):
         raise ValueError("invalid route registry")
     extended = document["schema"] == "rost/inference-routes/v2"
     result = {}

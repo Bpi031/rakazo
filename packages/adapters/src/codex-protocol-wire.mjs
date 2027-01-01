@@ -145,6 +145,8 @@ export function runtimeFailure(error) {
       "Rost's model service is busy or rate limited. Wait for service capacity or cooldown before retrying.";
   } else if (
     /\binference_context_(limit|bytes)\b/.test(replySignal) ||
+    error?.codexErrorInfo?.httpConnectionFailed?.httpStatusCode === 413 ||
+    message.startsWith("unexpected status 413 ") ||
     message.includes("context length") ||
     message.includes("context window") ||
     error?.codexErrorInfo === "contextWindowExceeded"
