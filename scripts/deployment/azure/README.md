@@ -153,8 +153,14 @@ Use the upstream settings in the private Compose environment:
 | `COMPUTER_DEFAULT_MODE` | `team` | Applies to newly created bots unless the user explicitly selects a mode. |
 | `SANDBOX_MAX_COMPUTERS_PER_USER` | `0` (no cap) | Caps computer records that back live bots for each user. |
 | `SANDBOX_MAX_COMPUTERS_PER_SPACE` | `0` (no cap) | Caps provisioned Docker computers per space. |
+| `SANDBOX_COMMAND_TIMEOUT_MS` | `0` | Managed Docker shells have no fixed duration. Set a positive limit in milliseconds (up to 3600000) to restore a deadline. Upgrade the supervisor before API and worker. |
 
-`configure.py` exposes these settings as `--computer-default-mode`,
+The supervisor keeps quiet command streams open with a blank line every 15 seconds.
+These lines are not command output or evidence of progress. Connected shells need
+`/usr/bin/python3` in the computer. Stop or a lost connection terminates the
+foreground process group. Independent job budgets and internal probe deadlines still apply.
+
+`configure.py` exposes the first three settings as `--computer-default-mode`,
 `--max-computers-per-user`, and `--max-computers-per-space`. Count computers,
 not bots: several Team bots can use one Team computer. Default and quota
 changes do not migrate existing bots. Leave pinned solver computers Dedicated,

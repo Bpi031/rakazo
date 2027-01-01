@@ -18,7 +18,7 @@ function shell(ctx: RunContext, call: ToolCall) {
 
 type Recorded = { status: string; exitCode: number | null; output: string };
 
-function setup(stream: AsyncIterable<ProcessEvent>) {
+function setup(stream: AsyncIterable<ProcessEvent>, kind = "fake") {
   const events: Recorded[] = [];
   const ctx = {
     deps: {
@@ -45,9 +45,9 @@ function setup(stream: AsyncIterable<ProcessEvent>) {
     computer: {
       mode: "personal",
       graphical: false,
-      stored: { id: "computer-1", kind: "fake" },
+      stored: { id: "computer-1", kind },
       checkpoint: { markDirty: () => undefined },
-      get: async () => ({ kind: "fake" }),
+      get: async () => ({ kind }),
     },
   } as unknown as RunContext;
   const onShellStillRunning = vi.fn();
@@ -66,10 +66,27 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.useRealTimers();
 });
 
 describe("shell Activity events", () => {
+  it.each([
+    ["docker", "0", 0],
+    ["docker", "", 300_000],
+    ["docker", "75000", 75_000],
+    ["fake", "0", 300_000],
+  ] as const)("uses the shell deadline for %s with setting %s", async (kind, setting, expected) => {
+    vi.stubEnv("SANDBOX_COMMAND_TIMEOUT_MS", setting);
+    async function* stream(): AsyncGenerator<ProcessEvent> {
+      yield { type: "exit", code: 0 };
+    }
+    const { ctx, call } = setup(stream(), kind);
+    const execute = vi.spyOn(ctx.deps.sandbox, "execute");
+    await shell(ctx, call);
+    expect(execute.mock.calls[0]?.[1]?.timeoutMs).toBe(expected);
+  });
+
   it("ends on done when the stream throws after output, with no later running", async () => {
     async function* stream(): AsyncGenerator<ProcessEvent> {
       yield { type: "stdout", data: "a\n" };

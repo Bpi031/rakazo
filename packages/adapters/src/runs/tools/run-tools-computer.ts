@@ -644,7 +644,11 @@ export const computerTools: ToolHandlers = {
             env:
               Object.keys(commandEnvironment.env).length > 0 ? commandEnvironment.env : undefined,
             unsetEnv: commandEnvironment.unsetEnv,
-            timeoutMs: sandboxCommandTimeoutMs(),
+            // Only a managed Docker shell supports cancellation on connection loss.
+            timeoutMs:
+              computer.kind === "docker" && process.env.SANDBOX_COMMAND_TIMEOUT_MS === "0"
+                ? 0
+                : sandboxCommandTimeoutMs(),
           },
           context,
         ),

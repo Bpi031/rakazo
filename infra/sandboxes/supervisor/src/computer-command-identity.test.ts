@@ -79,7 +79,8 @@ describe("computer command identity", () => {
     expectContainerUser();
   });
 
-  it("keeps a silent command's response alive until it exits", async () => {
+  it("keeps an opted-in silent shell alive beyond both old deadlines", async () => {
+    vi.stubEnv("SANDBOX_COMMAND_TIMEOUT_MS", "0");
     vi.useFakeTimers();
     try {
       const exited = deferred<number>();
@@ -98,11 +99,19 @@ describe("computer command identity", () => {
         },
         inspect: async () => ({ ExitCode: await exited.promise }),
       }));
-      const response = await post("/computers/computer-exec/exec", { argv: ["sleep", "600"] });
+      const response = await post("/computers/computer-exec/exec", {
+        argv: ["sleep", "7200"],
+        timeoutMs: 0,
+      });
+      expect(execs().at(-1)?.Cmd.slice(-2)).toEqual(["sleep", "7200"]);
+      expect(execs().at(-1)?.Cmd[0]).toBe("/usr/bin/python3");
+      expect(execs().at(-1)).toHaveProperty("AttachStdin", true);
       const reader = response.body?.getReader();
       const decoder = new TextDecoder();
-      await vi.advanceTimersByTimeAsync(15_000);
-      expect(decoder.decode((await reader?.read())?.value)).toBe("\n");
+      for (let tick = 0; tick < 241; tick++) {
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(decoder.decode((await reader?.read())?.value)).toBe("\n");
+      }
       exited.resolve(0);
       let rest = "";
       for (;;) {
@@ -113,13 +122,32 @@ describe("computer command identity", () => {
       expect(rest.trim().split("\n").at(-1)).toBe(JSON.stringify({ type: "exit", code: 0 }));
     } finally {
       vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    ["300000", 0],
+    ["0", undefined],
+    ["0", 4500],
+  ] as const)("keeps bounded commands with config %s and request %s", async (value, timeoutMs) => {
+    vi.stubEnv("SANDBOX_COMMAND_TIMEOUT_MS", value);
+    try {
+      const response = await post("/computers/computer-exec/exec", { argv: ["true"], timeoutMs });
+      await response.text();
+      expect(execs().at(-1)?.Cmd.join(" ")).toContain("timeout");
+      expect(execs().at(-1)).not.toHaveProperty("AttachStdin");
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 
   it("stops the keep-alive when the caller cancels a command that never exits", async () => {
     vi.useFakeTimers();
+    vi.stubEnv("SANDBOX_COMMAND_TIMEOUT_MS", "0");
     const clear = vi.spyOn(globalThis, "clearInterval");
     try {
+      const destroyed = vi.spyOn(Duplex.prototype, "destroy");
       mock.exec.mockImplementation(async () => ({
         start: async () =>
           Duplex.from({
@@ -132,16 +160,21 @@ describe("computer command identity", () => {
           }),
         inspect: async () => ({ ExitCode: 0 }),
       }));
-      const response = await post("/computers/computer-exec/exec", { argv: ["sleep", "600"] });
+      const response = await post("/computers/computer-exec/exec", {
+        argv: ["sleep", "600"],
+        timeoutMs: 0,
+      });
       const reader = response.body?.getReader();
       await vi.advanceTimersByTimeAsync(15_000);
       await reader?.read();
       const before = vi.getTimerCount();
       await reader?.cancel();
+      expect(destroyed).toHaveBeenCalled();
       expect(clear).toHaveBeenCalled();
       expect(vi.getTimerCount()).toBe(before - 1);
     } finally {
-      clear.mockRestore();
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
       vi.useRealTimers();
     }
   });

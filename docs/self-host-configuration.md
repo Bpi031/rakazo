@@ -48,7 +48,11 @@ SANDBOX_IDLE_MS=600000    # pause or stop after 10 minutes idle; 0 disables idle
 # E2B, CreateOS and Boat still apply their own timeouts.
 COMPUTER_MAX_ACTIVE_MS=7200000 # uptime cap for providers that bill while running; minimum 60000; 0 disables
 COMPUTER_MAX_ACTIVE_UNBILLED_MS=0 # uptime cap for providers that do not bill while running (Docker, Kubernetes, Incus); minimum 60000; 0 (default) disables; needs SANDBOX_IDLE_MS on
-SANDBOX_COMMAND_TIMEOUT_MS=300000 # stop a shell command after 5 minutes; values above 3600000 (1 hour) use 3600000
+SANDBOX_COMMAND_TIMEOUT_MS=300000 # default 5 minutes, maximum 1 hour for positive limits
+## Set exactly 0 on the API, worker and supervisor for Docker shells with no fixed duration.
+## Update the supervisor first. Computers need /usr/bin/python3. The supervisor sends
+## a blank line every 15 seconds. Stop and disconnect still end the foreground command.
+## Other providers, internal checks and explicit job time limits are unchanged.
 MAX_TOOL_CALLS_PER_TURN=  # optional Pi turn tool-call fuse; unset/0 = unlimited; any non-integer fails at startup
 RAKAZO_MESSAGE_USER_MAX_CHARS=500 # message_user length cap; narration stays at 500
 E2B_API_KEY=              # when SANDBOX_PROVIDER=e2b

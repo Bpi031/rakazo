@@ -435,6 +435,27 @@ app.get("/computers/:id", async (c) => {
 
 const EXEC_KEEP_ALIVE_MS = 15_000;
 
+// Closing Docker exec's socket alone does not stop its process. Reserve stdin
+// for the connection lifetime and only signal this foreground process group.
+const connectedShell = `
+import os, select, signal, subprocess, sys
+child = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, start_new_session=True)
+while child.poll() is None:
+    if select.select([0], [], [], 0.05)[0] and not os.read(0, 1):
+        try:
+            os.killpg(child.pid, signal.SIGTERM)
+            try:
+                child.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        child.wait()
+        sys.exit(130)
+sys.exit(child.returncode if child.returncode >= 0 else 128 - child.returncode)
+`;
+
 app.post("/computers/:id/exec", async (c) => {
   const headers = identityHeaders(c);
   const id = c.req.param("id");
@@ -443,10 +464,13 @@ app.post("/computers/:id/exec", async (c) => {
       argv: z.array(z.string()),
       cwd: z.string().optional(),
       env: z.record(z.string(), z.string()).optional(),
-      timeoutMs: z.number().int().positive().optional(),
+      timeoutMs: z.number().int().nonnegative().optional(),
     })
     .parse(await c.req.json());
-  const timeoutMs = boundedSandboxCommandTimeoutMs(body.timeoutMs);
+  const connected = body.timeoutMs === 0 && process.env.SANDBOX_COMMAND_TIMEOUT_MS === "0";
+  const timeoutMs = connected ? undefined : boundedSandboxCommandTimeoutMs(body.timeoutMs);
+  const command = body.argv.length ? body.argv : ["/bin/echo", "ready"];
+  const connection = connected ? new AbortController() : undefined;
   let container: Docker.Container;
   let layout: ReturnType<typeof screenPorts> | undefined;
   try {
@@ -466,9 +490,9 @@ app.post("/computers/:id/exec", async (c) => {
   const encoder = new TextEncoder();
   let stopKeepAlive = () => {};
   const stream = new ReadableStream({
-    // A caller that stops reading may leave a stuck command running; its keep-alive ends now.
     cancel() {
       stopKeepAlive();
+      connection?.abort();
     },
     async start(controller) {
       let closed = false;
@@ -491,6 +515,7 @@ app.post("/computers/:id/exec", async (c) => {
           controller.enqueue(encoder.encode("\n"));
         } catch {
           stopKeepAlive();
+          connection?.abort();
         }
       }, EXEC_KEEP_ALIVE_MS);
       stopKeepAlive = () => {
@@ -501,8 +526,9 @@ app.post("/computers/:id/exec", async (c) => {
         let streamedStderr = "";
         const result = await runContainerCommand(
           container,
-          body.argv.length ? body.argv : ["/bin/echo", "ready"],
+          connected ? ["/usr/bin/python3", "-I", "-c", connectedShell, ...command] : command,
           {
+            signal: connection?.signal,
             workingDir: body.cwd ?? "/home/rakazo",
             env: [
               ...computerCommandEnv(layout),

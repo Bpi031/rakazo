@@ -33,6 +33,7 @@ const context = {
 describe("Docker sandbox", () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   });
 
@@ -204,6 +205,40 @@ describe("Docker sandbox", () => {
     expect(exitSeen).toBe(false);
     exitGate.resolve();
     await expect(rest).resolves.toEqual({ value: { type: "exit", code: 0 }, done: false });
+  });
+
+  it("only opts in to an unlimited shell explicitly, ignores heartbeats and honours Stop", async () => {
+    vi.stubEnv("SANDBOX_COMMAND_TIMEOUT_MS", "0");
+    const abort = new AbortController();
+    const cancel = vi.fn();
+    const fetchMock = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('\n\n{"type":"stdout","data":"ready"}\n'));
+          },
+          cancel,
+        }),
+        { headers: { "content-type": "application/x-ndjson" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const provider = new DockerSandboxProvider("http://supervisor.test", "test-token");
+    const iterator = provider
+      .execute(
+        { id: "computer", botId: "bot", kind: "docker", providerRef: "computer" },
+        { argv: ["sleep", "7200"], timeoutMs: 0 },
+        { ...context, signal: abort.signal },
+      )
+      [Symbol.asyncIterator]();
+    expect((await iterator.next()).value).toEqual({ type: "stdout", data: "ready" });
+    const opts = fetchMock.mock.calls[0]?.[1];
+    expect(JSON.parse(String(opts?.body)).timeoutMs).toBe(0);
+    expect(opts?.signal).toBe(abort.signal);
+    const pending = iterator.next();
+    abort.abort();
+    await expect(pending).rejects.toBe(abort.signal.reason);
+    expect(cancel).toHaveBeenCalledOnce();
   });
 
   it("ends a stalled streaming exec at its stream deadline and cancels the body", async () => {

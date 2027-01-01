@@ -293,9 +293,16 @@ export class DockerSandboxProvider implements SandboxProvider {
     request: CommandRequest,
     context: AdapterContext,
   ): AsyncIterable<ProcessEvent> {
-    const timeoutMs = boundedSandboxCommandTimeoutMs(request.timeoutMs);
-    // The supervisor enforces timeoutMs; this only ends a command it never answers for.
-    const streamSignal = AbortSignal.any([context.signal, AbortSignal.timeout(timeoutMs + 15_000)]);
+    // Omitted deadlines (including probes) are still bounded. An opted-in shell
+    // follows the run's cancellation signal and the HTTP connection's idle timeout.
+    const timeoutMs =
+      request.timeoutMs === 0 && process.env.SANDBOX_COMMAND_TIMEOUT_MS === "0"
+        ? 0
+        : boundedSandboxCommandTimeoutMs(request.timeoutMs);
+    const streamSignal =
+      timeoutMs === 0
+        ? context.signal
+        : AbortSignal.any([context.signal, AbortSignal.timeout(timeoutMs + 15_000)]);
     const res = await fetch(this.url(`/computers/${computer.id}/exec`), {
       method: "POST",
       headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },
