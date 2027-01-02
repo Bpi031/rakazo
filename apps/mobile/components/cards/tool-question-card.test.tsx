@@ -27,6 +27,7 @@ vi.mock("../../lib/native/native", () => ({ native: {}, useMobileTokens: () => (
 vi.mock("react-native", () => ({
   StyleSheet: { create: <T,>(styles: T) => styles },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  ScrollView: ({ children }: { children?: ReactNode }) => <section>{children}</section>,
   Text: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => (
     <span data-role={accessibilityRole}>{children}</span>
   ),
@@ -47,7 +48,30 @@ vi.mock("../native/native-action-button", () => ({
   ),
 }));
 vi.mock("../native/native-switch", () => ({ NativeSwitch: () => null }));
-vi.mock("../ui/menu-picker", () => ({ MenuPicker: () => null }));
+vi.mock("../ui/menu-picker", () => ({
+  MenuPicker: ({
+    choices,
+    value,
+    onChange,
+  }: {
+    choices: { key: string; label: string }[];
+    value: string;
+    onChange: (value: string) => void;
+  }) => (
+    <div>
+      {choices.map((choice) => (
+        <button
+          key={choice.key}
+          type="button"
+          aria-pressed={value === choice.key}
+          onClick={() => onChange(choice.key)}
+        >
+          {choice.label}
+        </button>
+      ))}
+    </div>
+  ),
+}));
 
 const block = {
   kind: "tool_question",
@@ -95,4 +119,42 @@ it("announces a failed answer as an alert", async () => {
   );
   expect(failure?.dataset.role).toBe("alert");
   expect(button("Accept")!.disabled).toBe(false);
+});
+
+it("shows every review detail and sends the person's structured choice", async () => {
+  const details = `First proposed record\n${"Record\n".repeat(100)}Last proposed record <b>plain text</b>`;
+  await render({
+    block: {
+      ...block,
+      question: {
+        source: "Leave System",
+        message: "Choose how to record this batch.",
+        fields: [
+          {
+            name: "decision",
+            type: "review",
+            label: "Record this batch",
+            required: true,
+            details,
+            default: "cancel",
+            options: [
+              { value: "approved", label: "Direct entry" },
+              { value: "pending", label: "Send for review" },
+              { value: "cancel", label: "Cancel" },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  expect(container.textContent).toContain(details);
+  expect(container.querySelector("b")).toBeNull();
+  expect(button("Cancel")?.getAttribute("aria-pressed")).toBe("true");
+  await act(async () => button("Direct entry")!.click());
+  await act(async () => button("Accept")!.click());
+  expect(rpc).toHaveBeenCalledWith(
+    "threads/answerToolQuestion",
+    expect.objectContaining({ action: "accept", values: { decision: { choice: "approved" } } }),
+    expect.anything(),
+  );
 });

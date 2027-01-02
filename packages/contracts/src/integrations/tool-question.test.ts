@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { ToolQuestionField } from "./tool-question.js";
 import {
   checkToolQuestionValues,
+  TOOL_QUESTION_REVIEW_MAX,
+  ToolQuestionFieldSchema,
+  ToolQuestionSchema,
   toolQuestionInitialDraft,
   toolQuestionSentValues,
   toolQuestionShownStatus,
@@ -89,5 +92,73 @@ describe("tool question forms", () => {
     expect(toolQuestionShownStatus("pending", "accept")).toBe("accepted");
     expect(toolQuestionShownStatus("pending", undefined)).toBe("pending");
     expect(toolQuestionShownStatus("expired", "accept")).toBe("expired");
+  });
+});
+
+describe("tool question reviews", () => {
+  const field: ToolQuestionField = {
+    type: "review",
+    name: "decision",
+    label: "Batch decision",
+    required: true,
+    details: "Every proposed record is shown here.",
+    options: [
+      { value: "approved", label: "Direct entry" },
+      { value: "pending", label: "Send for review" },
+      { value: "cancel", label: "Cancel" },
+    ],
+    default: "cancel",
+  };
+
+  it("does not infer a review decision from the first option", () => {
+    const { default: _default, ...withoutDefault } = field;
+    expect(toolQuestionInitialDraft([withoutDefault]).decision).toBeUndefined();
+    expect(toolQuestionInitialDraft([field]).decision).toBe("cancel");
+    expect(checkToolQuestionValues([field], {}).ok).toBe(false);
+  });
+
+  it("checks the submitted review against only its offered choices", () => {
+    expect(checkToolQuestionValues([field], { decision: { choice: "pending" } })).toEqual({
+      ok: true,
+      values: { decision: { choice: "pending" } },
+    });
+    expect(checkToolQuestionValues([field], { decision: { choice: "other" } }).ok).toBe(false);
+    expect(
+      checkToolQuestionValues([field], { decision: { choice: "approved", approved: true } }).ok,
+    ).toBe(false);
+    expect(
+      checkToolQuestionValues([field], { decision: { choice: "approved" }, approved: true }).ok,
+    ).toBe(false);
+  });
+
+  it("refuses old-client text answers that never displayed the review", () => {
+    expect(checkToolQuestionValues([field], { decision: "approved" }).ok).toBe(false);
+    expect(checkToolQuestionValues([field], { decision: '{"choice":"approved"}' }).ok).toBe(false);
+    expect(toolQuestionSentValues([field], { decision: "approved" })).toEqual({
+      decision: { choice: "approved" },
+    });
+  });
+
+  it("rejects an oversized review rather than truncating its contents", () => {
+    expect(
+      ToolQuestionFieldSchema.safeParse({ ...field, details: "x".repeat(TOOL_QUESTION_REVIEW_MAX) })
+        .success,
+    ).toBe(true);
+    expect(
+      ToolQuestionFieldSchema.safeParse({
+        ...field,
+        details: "x".repeat(TOOL_QUESTION_REVIEW_MAX + 1),
+      }).success,
+    ).toBe(false);
+  });
+
+  it("refuses a question with a field the client cannot render", () => {
+    expect(
+      ToolQuestionSchema.safeParse({
+        source: "Records",
+        message: "Choose how to record this batch.",
+        fields: [{ ...field, type: "unsupported-review" }],
+      }).success,
+    ).toBe(false);
   });
 });
