@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
+import { leaveBatchQuestion } from "@rakazo/adapters";
 import type { HospitalDoctor, MonthlyDoctor } from "@rakazo/contracts";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { captureScreenshot } from "./helpers/helpers";
@@ -1182,3 +1183,117 @@ for (const custom of [false, true]) {
     },
   );
 }
+
+test("a manager reviews a complete leave batch and chooses its destination", async ({
+  page,
+}, testInfo) => {
+  const createdAt = new Date().toISOString();
+  const rows = Array.from({ length: 20 }, (_, index) => ({
+    doctorId: `doctor-${index + 1}`,
+    corpId: `EXAMPLE${index + 1}`,
+    name: `Example Doctor ${index + 1}`,
+    application: {
+      type: "L6",
+      start: "2031-02-05",
+      end: "2031-02-05",
+      startHalf: "FULL" as const,
+      endHalf: "FULL" as const,
+      notes: index === 19 ? "Final record <b>plain text</b>" : "Fictional leave",
+    },
+    warnings: index === 19 ? ["Review the daily staffing limit"] : [],
+  }));
+  const question = leaveBatchQuestion({
+    status: "prepared",
+    actorId: "manager",
+    spaceId: "clinic",
+    revision: 1,
+    input: { operationId: "10000000-0000-4000-8000-000000000001", rows },
+    payloadHash: "fixture",
+    basis: "fixture",
+    rulesVersion: "fixture",
+    rows,
+    legacyMonths: ["2031-02"],
+    canApprove: true,
+    directIssues: [],
+  });
+  const ref = { threadId: "thread", botId: "chief", runId: "run", createdAt };
+  const thread = {
+    ...ref,
+    cursor: 1,
+    olderCursor: null,
+    run: {
+      ...ref,
+      id: "run",
+      userId: "manager",
+      status: "running",
+      trigger: "user",
+      startedAt: createdAt,
+    },
+    messages: [
+      {
+        ...ref,
+        id: "request",
+        seq: 0,
+        role: "user",
+        blocks: [{ kind: "text", text: "Record this fictional leave batch." }],
+      },
+      {
+        ...ref,
+        id: "question",
+        seq: 1,
+        role: "bot",
+        blocks: [
+          {
+            kind: "tool_question",
+            status: "pending",
+            expiresAt: "2099-01-01T00:00:00.000Z",
+            publicKey: "fixture",
+            question,
+          },
+        ],
+      },
+    ],
+  };
+  await page.setViewportSize({ width: 1280, height: 960 });
+  await page.route("**/api/**", (route) =>
+    route.fulfill({ status: 404, json: { error: "Offline fixture" } }),
+  );
+  await signIn(page, "manager", thread);
+  const answers: unknown[] = [];
+  await page.route("**/rpc/threads/answerToolQuestion", async (route) => {
+    answers.push(route.request().postDataJSON());
+    await route.fulfill({ json: { json: { ok: true } } });
+  });
+  await page.goto("/app/chief");
+  const card = page.getByTestId("tool-question-card");
+  await expect(card).toBeVisible();
+  await expect(card).toContainText("Either entry option switches 1 whole month(s)");
+  await expect(card).toContainText("20. Example Doctor 20");
+  await expect(card).toContainText("Review the daily staffing limit");
+  await expect(card.locator("b")).toHaveCount(0);
+  await expect(card.getByRole("combobox", { name: "Record this batch" })).toContainText("Cancel");
+  await captureScreenshot(page, testInfo, "leave-batch-review");
+  const details = card.locator('[data-slot="scroll-area-viewport"]');
+  await details.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await captureScreenshot(page, testInfo, "leave-batch-review-last-row");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await captureScreenshot(page, testInfo, "leave-batch-review-dark");
+  await card.getByRole("combobox", { name: "Record this batch" }).click();
+  await expect(page.getByRole("option")).toHaveText(["Direct entry", "Send for review", "Cancel"]);
+  await page.getByRole("option", { name: "Send for review", exact: true }).click();
+  await card.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect
+    .poll(() => answers)
+    .toEqual([
+      {
+        json: {
+          botId: "chief",
+          messageId: "question",
+          action: "accept",
+          values: { decision: { choice: "pending" } },
+        },
+      },
+    ]);
+});

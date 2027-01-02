@@ -102,6 +102,8 @@ export * from "./integrations/integration-provider-settings.js";
 export * from "./integrations/plugin-connectors.js";
 export * from "./integrations/plugin-marketplace.js";
 export * from "./integrations/third-party-connector-emulator.js";
+export { leaveBatchQuestion } from "./leave-system/leave-confirmation.js";
+export * from "./leave-system/leave-connector.js";
 export {
   leaveAction,
   leaveReviewState,
