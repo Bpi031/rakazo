@@ -1,12 +1,15 @@
 import { phoneCallSettings, uploadSizeFromEnv } from "@rakazo/core";
 import { resolveEncryptionKey } from "@rakazo/core/node/secrets-guard";
-import { describe, expect, it } from "vitest";
+import { createThreadEvents } from "@rakazo/db";
+import { describe, expect, it, vi } from "vitest";
+import { setupLeaves } from "../../leave-system/leave-connector.test-support.js";
 import { mcpStdioOptionsFromEnv } from "../../mcp/mcp-connector.js";
 import { resolveDeploymentModel } from "../../models/deployment-model.js";
+import { EncryptedSecretStore } from "../../secrets/secrets.js";
 import { webOriginFromEnv } from "../../server/server-foundation.js";
 import { workspaceSaveLimits } from "../../storage/workspace-save-policy.js";
 import { deploymentLabsFromEnv } from "../labs-env.js";
-import { runRuntimeEnvFromProcess } from "./run-runtime.js";
+import { createConnectorRuntime, runRuntimeEnvFromProcess } from "./run-runtime.js";
 
 // What the worker read inline before it shared the runtime builder with the API.
 function previousWorkerValues(source: NodeJS.ProcessEnv) {
@@ -88,6 +91,74 @@ describe("runRuntimeEnvFromProcess", () => {
     expect(enabled()).toBe(false);
     expect(enabled("false")).toBe(false);
     expect(enabled("true")).toBe(true);
+  });
+
+  it("registers the Leave MCP in the run connector only when hospital workflows are enabled", async () => {
+    const { prisma, context, tools } = await setupLeaves();
+    Object.assign(prisma, {
+      integrationProviderConfig: { findUnique: vi.fn(async () => null) },
+    });
+    const tool = tools.find((item) => item.route?.toolName === "list_leave_doctors")!;
+    const fetch = vi.fn(async () => {
+      throw new Error("Unexpected network access");
+    });
+    const unexpected = vi.fn(() => {
+      throw new Error("Unexpected artifact or job operation");
+    });
+    for (const enabled of [false, true]) {
+      const runtime = createConnectorRuntime(
+        {
+          ...runRuntimeEnvFromProcess({ NODE_ENV: "test" }),
+          hospitalWorkflowsEnabled: enabled,
+          encryptionKey: "synthetic-secret",
+        },
+        {
+          prisma,
+          artifacts: {
+            describe: unexpected,
+            put: unexpected,
+            get: unexpected,
+            remove: unexpected,
+          },
+          secrets: new EncryptedSecretStore("synthetic-secret"),
+          events: createThreadEvents(prisma),
+          jobs: {
+            enqueue: unexpected,
+            enqueueIn: unexpected,
+            cancel: unexpected,
+            cancelIn: unexpected,
+          },
+        },
+        { network: { fetch } },
+      );
+      try {
+        const events = [];
+        for await (const event of runtime.stack.connector.execute(
+          {
+            tool: tool.name,
+            route: tool.route,
+            executionId: "runtime-registration",
+            args: { month: "2027-04" },
+          },
+          context,
+        ))
+          events.push(event);
+        expect(events).toMatchObject(
+          enabled
+            ? [
+                {
+                  type: "result",
+                  data: { scope: "leave_doctors", doctors: [{ doctorId: "doctor" }] },
+                },
+              ]
+            : [{ type: "error", message: "unknown connector leave_system" }],
+        );
+      } finally {
+        await runtime.mcp.close();
+      }
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    expect(unexpected).not.toHaveBeenCalled();
   });
 
   it("reads the configured attachment count for the worker", () => {

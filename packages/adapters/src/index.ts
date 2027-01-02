@@ -81,6 +81,7 @@ export * from "./computers/screens/computer-support.js";
 export { teamWorkspaceInstruction } from "./computers/screens/computer-support.prompt.js";
 export * from "./computers/screens/computer-tools.js";
 export * from "./contact-list/contact-connector.js";
+export * from "./contact-list/hospital-access.js";
 export * from "./contact-list/hospital-store.js";
 export { recordWorkbookAccess } from "./contact-list/workbook-access.js";
 export * from "./email/email-emulator.js";
@@ -101,6 +102,15 @@ export * from "./integrations/integration-provider-settings.js";
 export * from "./integrations/plugin-connectors.js";
 export * from "./integrations/plugin-marketplace.js";
 export * from "./integrations/third-party-connector-emulator.js";
+export { leaveBatchQuestion } from "./leave-system/leave-confirmation.js";
+export * from "./leave-system/leave-connector.js";
+export {
+  leaveAction,
+  leaveReviewState,
+  saveApplication,
+  usesLeaveSystem,
+  withReasons,
+} from "./leave-system/leave-domain.js";
 export * from "./locks/advisory-lock.js";
 export * from "./managed-reasoning.mjs";
 export * from "./mcp/mcp-connector.js";

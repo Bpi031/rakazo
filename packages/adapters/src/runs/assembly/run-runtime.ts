@@ -37,6 +37,7 @@ import { createConnectorStack } from "../../integrations/connector-registry.js";
 import type { RemoteConnectorDependencies } from "../../integrations/installed-connectors.js";
 import { InstalledConnectorProvider } from "../../integrations/installed-connectors.js";
 import { IntegrationProviderSettings } from "../../integrations/integration-provider-settings.js";
+import { LeaveSystemConnector } from "../../leave-system/leave-connector.js";
 import { McpConnector, mcpStdioOptionsFromEnv } from "../../mcp/mcp-connector.js";
 import { McpOAuthBroker } from "../../mcp/mcp-oauth.js";
 import { reconcileMediaVideos } from "../../media/media-video-poll.js";
@@ -217,7 +218,10 @@ export function createConnectorRuntime(
   });
   const stack = createConnectorStack(composio, [
     ...(env.hospitalWorkflowsEnabled
-      ? [new ContactListConnector(prisma, env.encryptionKey, deps.artifacts)]
+      ? [
+          new ContactListConnector(prisma, env.encryptionKey, deps.artifacts),
+          new LeaveSystemConnector(prisma, env.encryptionKey),
+        ]
       : []),
     installed,
     ...integrationSettings

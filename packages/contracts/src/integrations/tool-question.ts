@@ -10,6 +10,7 @@ export const TOOL_QUESTION_LABEL_MAX = 120;
 export const TOOL_QUESTION_DESCRIPTION_MAX = 300;
 export const TOOL_QUESTION_FIELDS_MAX = 10;
 export const TOOL_QUESTION_OPTIONS_MAX = 25;
+export const TOOL_QUESTION_REVIEW_MAX = 128 * 1_024;
 /** Longest text answer a field takes, whatever the server allows. */
 export const TOOL_QUESTION_TEXT_MAX = 2_000;
 
@@ -22,6 +23,14 @@ const FieldBase = {
   label: Label,
   description: Description.optional(),
   required: z.boolean(),
+};
+
+const ChoiceFields = {
+  options: z
+    .array(z.object({ value: z.string().max(TOOL_QUESTION_TEXT_MAX), label: Label }))
+    .min(1)
+    .max(TOOL_QUESTION_OPTIONS_MAX),
+  default: z.string().max(TOOL_QUESTION_TEXT_MAX).optional(),
 };
 
 export const ToolQuestionFieldSchema = z.discriminatedUnion("type", [
@@ -42,14 +51,13 @@ export const ToolQuestionFieldSchema = z.discriminatedUnion("type", [
     default: z.number().optional(),
   }),
   z.object({ ...FieldBase, type: z.literal("boolean"), default: z.boolean().optional() }),
+  z.object({ ...FieldBase, type: z.literal("choice"), ...ChoiceFields }),
+  // Review choices have a distinct answer shape, so old clients cannot submit a plain value.
   z.object({
     ...FieldBase,
-    type: z.literal("choice"),
-    options: z
-      .array(z.object({ value: z.string().max(TOOL_QUESTION_TEXT_MAX), label: Label }))
-      .min(1)
-      .max(TOOL_QUESTION_OPTIONS_MAX),
-    default: z.string().max(TOOL_QUESTION_TEXT_MAX).optional(),
+    type: z.literal("review"),
+    details: z.string().min(1).max(TOOL_QUESTION_REVIEW_MAX),
+    ...ChoiceFields,
   }),
 ]);
 export type ToolQuestionField = z.infer<typeof ToolQuestionFieldSchema>;
@@ -96,10 +104,13 @@ export const ToolQuestionSchema = z.object({
 });
 export type ToolQuestion = z.infer<typeof ToolQuestionSchema>;
 
+const ReviewChoice = z.strictObject({ choice: z.string().max(TOOL_QUESTION_TEXT_MAX) });
+
 export const ToolQuestionValueSchema = z.union([
   z.string().max(TOOL_QUESTION_TEXT_MAX),
   z.number(),
   z.boolean(),
+  ReviewChoice,
 ]);
 export type ToolQuestionValue = z.infer<typeof ToolQuestionValueSchema>;
 
@@ -175,6 +186,13 @@ function fieldProblem(field: ToolQuestionField, value: unknown): string | undefi
       return typeof value === "string" && field.options.some((option) => option.value === value)
         ? undefined
         : "not one of the options";
+    case "review": {
+      const choice = ReviewChoice.safeParse(value);
+      // Older clients render unknown fields as text without showing the review.
+      return choice.success && field.options.some((option) => option.value === choice.data.choice)
+        ? undefined
+        : "review and choose an option in an updated app";
+    }
   }
 }
 
@@ -184,7 +202,7 @@ export type ToolQuestionDraft = Record<string, string | boolean | undefined>;
 /**
  * What a form starts with on every client: the server's defaults. A required yes/no field starts
  * off and a required choice on its first option; an optional one the server gave no default
- * starts unset, so an untouched form sends nothing for it.
+ * starts unset, so an untouched form sends nothing for it. A review never infers a decision.
  */
 export function toolQuestionInitialDraft(fields: readonly ToolQuestionField[]): ToolQuestionDraft {
   return Object.fromEntries(
@@ -192,11 +210,13 @@ export function toolQuestionInitialDraft(fields: readonly ToolQuestionField[]): 
       field.name,
       field.type === "boolean"
         ? (field.default ?? (field.required ? false : undefined))
-        : field.type === "choice"
-          ? (field.default ?? (field.required ? field.options[0]?.value : undefined))
-          : field.default === undefined
-            ? undefined
-            : String(field.default),
+        : field.type === "review"
+          ? field.default
+          : field.type === "choice"
+            ? (field.default ?? (field.required ? field.options[0]?.value : undefined))
+            : field.default === undefined
+              ? undefined
+              : String(field.default),
     ]),
   );
 }
@@ -213,7 +233,9 @@ export function toolQuestionSentValues(
   for (const field of fields) {
     const value = draft[field.name];
     if (value === undefined || value === "") continue;
-    if (typeof value === "string" && field.type === "number") {
+    if (typeof value === "string" && field.type === "review") {
+      out.push([field.name, { choice: value }]);
+    } else if (typeof value === "string" && field.type === "number") {
       // A comma-decimal keyboard types 1,5: one comma and no point reads as the decimal mark.
       const typed = value.trim();
       const number = Number(/^-?\d*,\d+$/.test(typed) ? typed.replace(",", ".") : typed);

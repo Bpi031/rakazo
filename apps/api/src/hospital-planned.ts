@@ -1,3 +1,4 @@
+import { usesLeaveSystem } from "@rakazo/adapters";
 import type {
   HospitalApprovedLeave,
   HospitalPlannedLeave,
@@ -56,11 +57,4 @@ export function plannedLeave(
   return known ? [...leave.keys()].sort().map((date) => ({ date, part: leave.get(date)! })) : null;
 }
 
-export function usesLeaveSystem(state: HospitalState, month: string) {
-  if (state.settings.wardLeaveFrom && month >= state.settings.wardLeaveFrom) return true;
-  return state.requests.some((request) =>
-    request.versions.some(
-      (version) => version.start.slice(0, 7) <= month && version.end.slice(0, 7) >= month,
-    ),
-  );
-}
+export { usesLeaveSystem };

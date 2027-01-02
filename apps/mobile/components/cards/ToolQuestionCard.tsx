@@ -7,7 +7,7 @@ import {
 } from "@rakazo/contracts";
 import { fontWeight, typeScale } from "@rakazo/ui-tokens";
 import { useState } from "react";
-import { StyleSheet, Text, TextInput, View } from "react-native";
+import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { errorText } from "../../lib/api/user-error";
 import type { MobileArtifactTarget } from "../../lib/artifacts/artifact-open";
 import { native, useMobileTokens } from "../../lib/native/native";
@@ -31,6 +31,7 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
   },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  review: { maxHeight: 280 },
 });
 
 const KEYBOARDS = {
@@ -74,9 +75,20 @@ function QuestionField({
         {description}
       </View>
     );
-  if (field.type === "choice")
+  if (field.type === "choice" || field.type === "review")
     return (
       <View style={styles.field}>
+        {field.type === "review" && (
+          <ScrollView
+            accessibilityLabel={t`Review details`}
+            nestedScrollEnabled
+            style={styles.review}
+          >
+            <Text selectable style={[typeScale.secondary, { color: tokens.mutedForeground }]}>
+              {field.details}
+            </Text>
+          </ScrollView>
+        )}
         <MenuPicker
           label={field.label}
           plain

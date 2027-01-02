@@ -123,6 +123,15 @@ describe("MCP elicitation", () => {
     expect(JSON.parse(answerOf(result))).toEqual({ action: "decline" });
   });
 
+  it("does not send an internal review answer through primitive-only MCP elicitation", async () => {
+    const server = open();
+    const result = await call(server, async () => ({
+      action: "accept",
+      values: { decision: { choice: "approved" } },
+    }));
+    expect(JSON.parse(answerOf(result))).toEqual({ action: "decline" });
+  });
+
   it("declines at once when the run has nobody to ask", async () => {
     const server = open();
     const result = await call(server, undefined);

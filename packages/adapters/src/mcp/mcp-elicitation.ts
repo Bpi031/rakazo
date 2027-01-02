@@ -354,7 +354,15 @@ export class McpElicitationRouter {
       )) ?? {
         action: "cancel",
       };
-      if (answer.action === "accept") return { action: "accept", content: answer.values };
+      if (answer.action === "accept") {
+        const entries: Array<[string, string | number | boolean]> = [];
+        for (const [name, value] of Object.entries(answer.values)) {
+          if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean")
+            return decline("unsupported_answer");
+          entries.push([name, value]);
+        }
+        return { action: "accept", content: Object.fromEntries(entries) };
+      }
       return { action: answer.action };
     } finally {
       callsEnded.stop();

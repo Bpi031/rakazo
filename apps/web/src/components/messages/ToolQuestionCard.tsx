@@ -13,6 +13,7 @@ import {
   FieldLabel,
   Input,
   OptionSelect,
+  ScrollArea,
 } from "@rakazo/ui-web";
 import { Check } from "lucide-react";
 import { lazy, Suspense, useId, useState } from "react";
@@ -61,7 +62,14 @@ function QuestionField({
   return (
     <Field>
       <FieldLabel htmlFor={id}>{field.label}</FieldLabel>
-      {field.type === "choice" ? (
+      {field.type === "review" && (
+        <ScrollArea aria-label={t`Review details`} className="h-48 rounded-md border border-border">
+          <p className="whitespace-pre-wrap break-words p-3 text-body-sm text-muted-foreground">
+            {field.details}
+          </p>
+        </ScrollArea>
+      )}
+      {field.type === "choice" || field.type === "review" ? (
         <OptionSelect
           id={id}
           value={typeof value === "string" ? value : null}
