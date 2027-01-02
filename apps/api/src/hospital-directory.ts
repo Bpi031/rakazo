@@ -1,9 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { managerRole, memberScope, TeamMembershipError } from "@rakazo/adapters";
+import { hospitalAccessFor as accessFor, managerRole } from "@rakazo/adapters";
 import type { Actor, HospitalAction, HospitalDoctor } from "@rakazo/contracts";
 import { hospitalActions, hospitalPositionSenior } from "@rakazo/contracts";
-import type { PrismaClient } from "@rakazo/db";
 import { missingForMonth } from "./contact-list/absence.js";
 import { repeatFrom } from "./contact-list/monthly.js";
 import { passwordReviewKeys, revokeDoctorAccount } from "./doctor-account.js";
@@ -74,27 +73,7 @@ export function duplicatePairs(state: HospitalState) {
   }
   return result;
 }
-export async function accessFor(store: HospitalStore, state: HospitalState, actor: Actor) {
-  try {
-    const member = await memberScope(store.tx as PrismaClient, actor.userId, actor.spaceId);
-    const admin = managerRole(member.role);
-    const role = state.roles[actor.userId];
-    return {
-      admin,
-      canManageDirectory: admin || role === "manager",
-      canEdit: admin || role === "maintainer" || role === "manager",
-      canReview: admin || role === "approver" || role === "manager",
-      canProxy: admin || role === "approver" || role === "manager" || role === "secretary",
-      canSchedule: admin || role === "roster" || role === "manager",
-      canPublish: admin || role === "secretary",
-      canDownload: admin || role === "roster",
-    };
-  } catch (err) {
-    if (err instanceof TeamMembershipError)
-      throw new HospitalError("Space membership required", 403);
-    throw err;
-  }
-}
+export { accessFor };
 export type HospitalRights = Awaited<ReturnType<typeof accessFor>>;
 export async function directoryAction(
   store: HospitalStore,
